@@ -20,5 +20,5 @@
     "forceConsistentCasingInFileNames": true,
     "noEmit": true
   },
-  "include": ["cli", "api", "engine", "provider", "shell", "storage", "config", "test"]
+  "include": ["cli", "api", "engine", "provider", "shell", "storage", "config", "types", "test"]
 }

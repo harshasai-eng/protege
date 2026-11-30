@@ -6,6 +6,6 @@
     "outDir": "dist",
     "sourceMap": true
   },
-  "include": ["cli", "api", "engine", "provider", "shell", "storage", "config"],
+  "include": ["cli", "api", "engine", "provider", "shell", "storage", "config", "types"],
   "exclude": ["**/test/**"]
 }
