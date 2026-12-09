@@ -35,7 +35,7 @@ export type SetupEvent =
 // ── 2. createEngine() and the Engine ──
 
 /** Starts Protege. Runs the same checks as setup().
- *  Fails with setup_needed (the message: the problem lines) or busy (setup is running) */
+ *  Fails with setup_needed (the message: the problem lines) */
 export async function createEngine(): Promise<Engine> {
   throw new Error("not built yet");
 }
@@ -52,7 +52,7 @@ export interface Engine {
 
   /** Starts a new session. Nothing is saved until its first run
    *  interactive: starts in Ask mode
-   *  worker: runs in Auto mode, no prompts/mode changes/listing/resuming, closes on completion
+   *  worker: runs in Auto mode, no prompts/mode changes/listing/resuming, one run, then it ends
    *  Fails with not_found (no such domain) */
   openSession(options: OpenSessionOptions): Promise<Session>;
 
@@ -86,7 +86,8 @@ export interface Session {
 
   /** Sends a message and runs until the run ends.
    *  The first event is user's message as an item, last is always run_result
-   *  Fails, before any event, with too_long or invalid_request (empty message, run already going) */
+   *  Fails, before any event, with busy (nothing saved; try again), too_long or invalid_request
+   *  (empty message, run already going) */
   run(message: string): AsyncIterable<RunEvent>;
 
   /** Stops the run, it ends cancelled */
@@ -119,7 +120,7 @@ export type ClientItem =
   | { id: number; kind: "assistant"; text: string }
   // The model called a tool; sent before it runs. title: one line ("Read src/totals.ts")
   | { id: number; kind: "tool_call"; tool: string; title: string }
-  // The tool finished. output: the text the model saw. artifact: the path to the full output
+  // The tool finished. output: the text the model saw. artifact: the key of the full output
   // or an image copy. error: none = success
   | { id: number; kind: "tool_output"; callItemId: number; output: string; artifact?: string; error?: ToolError }
   // The provider searched the web. title: the query
@@ -143,7 +144,7 @@ export type ToolError =
 export type EndReason =
   | "completed" //            the model answered without calling a tool
   | "cancelled" //            you stopped it (Esc, release, disconnect)
-  | "interrupted" //          Protege couldn't end it (crashed, killed, or the database stayed busy)
+  | "interrupted" //          Protege couldn't end it (crashed, killed, or the database stayed busy); the session lets go: resume it
   | "turn_limit" //           reached the turn limit
   | "context_limit" //        the conversation got too long, even after compacting
   | "output_limit" //         the model's reply hit the output limit
@@ -194,7 +195,7 @@ export type Answer =
 /** Why a call failed */
 export type ErrorCode =
   | "setup_needed" //     the checks found problems; the message has one line per problem
-  | "busy" //             setup is running or the database is busy: try again shortly
+  | "busy" //             setup is already running (setup()) or the database is busy: try again shortly
   | "not_found" //        no such domain (openSession) or session (resumeSession)
   | "in_use" //           another client holds the session
   | "invalid_name" //     a domain name that's empty, over 64 characters, or taken (ignoring case)
