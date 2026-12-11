@@ -1,7 +1,7 @@
 // storage/index.ts: everything Protege keeps, behind one contract
 //
 // Callers see only these functions and types, never the database. Every call returns a Promise.
-// Only History (and the repair on resume) writes runs and items. Storage sets every time itself: callers never pass one
+// Only History (and the repair on resume) writes runs and items. Storage sets every timestamp itself: callers never pass one
 //
 // Contents:
 //   1. Setup, the error log and opening
@@ -13,7 +13,7 @@
 //   The types, under the calls that use them
 //   7. Errors
 
-import type { EndReason, Mode, Task } from "../api/index.ts";
+import type { EndReason, Json, Mode, Outcome, Task } from "../api/index.ts";
 
 // ── 1. Setup, the error log and opening ──
 // These take the home folder and work before the database opens
@@ -44,6 +44,7 @@ export async function openStorage(home: string): Promise<Storage> { throw new Er
 /** Writes one error to logs/error.log. Never fails; writes nothing if the home folder is missing */
 export async function logError(home: string, error: unknown, context?: string): Promise<void> { throw new Error("not built yet"); }
 
+/** What openStorage() gives back */
 export interface Storage {
   // ── 2. Domains ──
   // The API trims and checks a new name; storage matches names ignoring case
@@ -70,11 +71,11 @@ export interface Storage {
   /** Any saved session, closed ones and sub-agents included (the caller checks); none = no such id */
   getSession(id: string): Promise<SessionRow | null>;
 
-  /** Saves what changed. Only for a saved session: before its first run, use NewSession */
+  /** Saves what changed. Only for a saved session: before its first run, pass them in beginRun's newSession */
   updateSession(id: string, changes: SessionChanges): Promise<void>;
 
-  /** mark's write: closes the session with its outcome */
-  closeSession(id: string, outcome: Outcome): Promise<void>;
+  /** Closes the session for good, saving how it went (for mark) */
+  closeSession(id: string, outcome: SessionOutcome): Promise<void>;
 
   /** Lets go of the session. Never fails; does nothing if this client doesn't hold it */
   releaseSession(id: string): Promise<void>;
@@ -118,9 +119,12 @@ export type DomainRow = { id: number; name: string };
 export type SessionKind = "interactive" | "worker" | "subagent";
 
 /** What the model is given at the start, saved whole */
-export type Prompt = { version: string; instructions: string; tools: Json[] };
+export type Prompt = { version: string; instructions: string; tools: ToolDefinition[] };
 
-export type Outcome = { outcome: "success" | "failure"; note?: string };
+/** A tool as the model sees it: in Prompt, and in added_tools items */
+export type ToolDefinition = { name: string; description: string; parameters: Json };
+
+export type SessionOutcome = { outcome: Outcome; note?: string };
 
 export type SessionRow = {
   id: string;
@@ -136,7 +140,7 @@ export type SessionRow = {
   tasks: Task[];
   prompt: Prompt;
   closedAt: string | null;  // none = open
-  outcome: Outcome | null;
+  outcome: SessionOutcome | null;
   unfinishedRun: number | null; // a run that never ended; none = every run ended
 };
 
@@ -151,11 +155,17 @@ export type SessionChanges = { mode?: Mode; tasks?: Task[]; prompt?: Prompt };
 
 // ── beginRun() ──
 
-/** A sub-agent's has parent set. Tasks start empty */
-export type NewSession = Omit<
-  SessionRow,
-  "domain" | "createdAt" | "lastActiveAt" | "tasks" | "closedAt" | "outcome" | "unfinishedRun"
->;
+/** The session as first saved, by beginRun. Tasks start empty */
+export type NewSession = {
+  id: string;
+  domainId: number;
+  cwd: string;
+  kind: SessionKind;
+  parent: { sessionId: string; callItemId: number } | null; // sub-agents only
+  label: string;
+  mode: Mode;
+  prompt: Prompt;
+};
 
 export type RunStart = {
   sessionId: string;
@@ -174,27 +184,44 @@ export type RunEnd = {
 
 // ── addItems(), listItems() ──
 
-export type ItemKind =
-  | "user" | "assistant" | "reasoning" | "tool_call" | "tool_output" | "web_search" | "stopped"
-  | "compaction" | "reminder" | "knowledge" | "clear" | "added_tools" | "other";
+/** The provider's item, exactly as returned. api names its format.
+ *  data is whatever the provider gave; only that provider's code reads it, so it isn't checked */
+export type ProviderItem = { api: string; data: unknown };
 
-/** One saved item. An empty JSON column is null, never {} */
-export type StoredItem = {
+/** What every item has. An empty JSON column is null, never {} */
+type ItemBase = {
   itemId: number;
   runIndex: number;
   turnIndex: number;
   createdAt: string;
-  kind: ItemKind;
-  callItemId: number | null; // on a tool output: its call's itemId
-  content: Json | null;      // Protege's own version
-  provider: { api: string; data: Json } | null; // the provider's item exactly as returned
-  engine: Json | null;       // what Protege knows that the model never sees
+  provider: ProviderItem | null;
+  engine: Json | null; // what Protege knows that the model never sees
 };
 
-/** What History gives; storage adds the id, the run's number and the time */
-export type NewItem = Omit<StoredItem, "itemId" | "runIndex" | "createdAt">;
+/** Each kind with its content: Protege's own version of the item.
+ *  A shape only ever gains optional fields, so old rows still fit */
+export type ItemBody =
+  | { kind: "user"; content: { text: string } }
+  | { kind: "assistant"; content: { text: string } }
+  | { kind: "reasoning"; content: null }
+  | { kind: "tool_call"; content: { name: string; arguments: string } }
+  | { kind: "tool_output"; callItemId: number; content: { output: string; artifact?: { key: string; mediaType: string } } }
+  | { kind: "web_search"; content: null }
+  | { kind: "stopped"; content: { text: string } }
+  | { kind: "compaction"; content: { summary: string } }
+  | { kind: "reminder"; content: { text: string } }
+  | { kind: "knowledge"; content: { text: string } }
+  | { kind: "clear"; content: { text: string } }
+  | { kind: "added_tools"; content: { tools: ToolDefinition[] } }
+  | { kind: "other"; content: null };
 
-export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+export type ItemKind = ItemBody["kind"];
+
+/** One saved item */
+export type StoredItem = ItemBase & ItemBody;
+
+/** What History gives; storage adds the id, the run's number and the time */
+export type NewItem = Pick<ItemBase, "turnIndex" | "provider" | "engine"> & ItemBody;
 
 // ── 7. Errors ──
 // StorageBusy is the only error storage names; anything else is a bug (logged, internal_error)
