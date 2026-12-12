@@ -1,0 +1,157 @@
+export type SetupStep = "home" | "database" | "runtime";
+
+export type SetupEvent =
+  | { kind: "step_started"; step: SetupStep }
+  | { kind: "step_completed"; step: SetupStep }
+  | { kind: "setup_result"; problems: string[] };
+
+export interface Engine {
+  /** Every domain, most recently used first */
+  listDomains(): Promise<Domain[]>;
+
+  /** Trims the name, checks it, saves it. Fails with invalid_name */
+  createDomain(name: string): Promise<Domain>;
+
+  /** This folder's open interactive sessions, most recently active first */
+  listSessions(cwd: string): Promise<SessionSummary[]>;
+
+  /** Starts a new session. Nothing is saved until its first run.
+   *  interactive: starts in Ask mode.
+   *  worker: runs in Auto mode and never asks you; no mode changes, not listed or resumed; one run, then it ends.
+   *  Fails with not_found (no such domain) */
+  createSession(options: CreateSessionOptions): Promise<Session>;
+
+  /** Reopens an open interactive session from this folder, in the mode it was left in.
+   *  Fails with not_found (none, closed, a worker, or another folder) or in_use */
+  resumeSession(options: ResumeSessionOptions): Promise<Session>;
+
+  /** release() on every session this client holds */
+  disconnect(): Promise<void>;
+}
+
+export type Domain = { name: string };
+
+export type SessionSummary = { id: string; domain: string; lastActiveAt: string; title: string };
+
+export type CreateSessionOptions = { domain: string; cwd: string; kind: "interactive" | "worker" };
+
+export type ResumeSessionOptions = { id: string; cwd: string };
+
+/** A session you hold: nobody else can open it until you let go (they get in_use) */
+export interface Session {
+  readonly info: SessionInfo;
+
+  /** Sends a message and runs until the run ends.
+   *  The first event is your message as an item; the last is always run_result.
+   *  Fails, before any event, with busy (nothing saved; try again), too_long or invalid_request
+   *  (empty message, run already going) */
+  run(message: string): AsyncIterable<RunEvent>;
+
+  /** Stops the run; it ends cancelled. Does nothing if no run is going */
+  cancel(): Promise<void>;
+
+  /** Applies at once, even mid-run. Saved, so resume restores it */
+  setMode(mode: Mode): Promise<void>;
+
+  /** Answers the waiting request for this call; ignored if that call isn't waiting.
+   *  Fails with invalid_request (an answer of the wrong shape) */
+  respond(callItemId: number, answer: UserAnswer): Promise<void>;
+
+  /** Records how the session went, for learning, and closes it for good; then lets go.
+   *  Interactive sessions only, after the first run. Fails with too_long (the note) */
+  mark(outcome: SessionOutcome, note?: string): Promise<void>;
+
+  /** Lets go, leaving the session open to resume. Cancels a run first, if one is going */
+  release(): Promise<void>;
+}
+
+export type Mode = "ask" | "auto" | "plan";
+
+export type SessionOutcome = "success" | "failure";
+
+export type Task = { task: string; status: "pending" | "in_progress" | "completed" };
+
+export type ClientItem =
+  | { id: number; kind: "user"; text: string }
+  | { id: number; kind: "assistant"; text: string }
+  | { id: number; kind: "reasoning" }
+  | { id: number; kind: "tool_call"; tool: string; title: string }
+  | { id: number; kind: "tool_output"; callItemId: number; output: string; artifact?: { name: string; mediaType: string }; error?: ToolError }
+  | { id: number; kind: "web_search" }
+  | { id: number; kind: "stopped"; endReason: RunStopReason }
+  | { id: number; kind: "compaction" }
+  | { id: number; kind: "reminder"; text: string }
+  | { id: number; kind: "knowledge"; text: string }
+  | { id: number; kind: "clear" }
+  | { id: number; kind: "added_tools" }
+  | { id: number; kind: "other" };
+
+export type ToolError =
+  | "declined"
+  | "cancelled"
+  | "interrupted"
+  | "timeout"
+  | "invalid_call"
+  | "failed"
+  | "internal_error";
+
+export type RunEndReason =
+  | "completed"
+  | "cancelled"
+  | "interrupted"
+  | "turn_limit"
+  | "context_limit"
+  | "output_limit"
+  | "content_filtered"
+  | "provider_unavailable"
+  | "provider_error"
+  | "internal_error";
+
+export type RunStopReason = Exclude<RunEndReason, "completed">;
+
+/** The session as it was when opened. After that, track it from run events and your setMode calls */
+export type SessionInfo = { id: string; domain: string; mode: Mode; tasks: Task[]; items: ClientItem[] };
+
+export type RunEvent =
+  | { kind: "item"; item: ClientItem }
+  | { kind: "request"; callItemId: number; request: UserRequest }
+  | { kind: "activity"; activity: RunActivity }
+  | { kind: "mode_changed"; mode: Mode }
+  | { kind: "tasks_updated"; tasks: Task[] }
+  | { kind: "run_result"; endReason: RunEndReason };
+
+export type RunActivity = "working" | "learning" | "compacting" | "retrying";
+
+export type UserRequest =
+  | { kind: "approval"; title: string; detail?: string }
+  | { kind: "questions"; questions: { question: string; options: string[] }[] }
+  | { kind: "plan" };
+
+export type UserAnswer =
+  | { kind: "approval"; approved: true }
+  | { kind: "plan"; approved: true; mode: Exclude<Mode, "plan"> }
+  | { kind: "approval" | "plan"; approved: false; feedback?: string }
+  | { kind: "questions"; answers: string[] };
+
+export type ApiErrorCode =
+  | "setup_needed"
+  | "busy"
+  | "not_found"
+  | "in_use"
+  | "invalid_name"
+  | "too_long"
+  | "invalid_request"
+  | "internal_error";
+
+export type ApiErrorData = { code: ApiErrorCode; message: string };
+
+export class ApiError extends Error implements ApiErrorData {
+  override name = "ApiError";
+  readonly code: ApiErrorCode;
+  constructor(code: ApiErrorCode, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };

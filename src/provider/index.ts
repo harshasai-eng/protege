@@ -1,70 +1,48 @@
-// provider/index.ts: talking to the model, behind one contract
-//
-// Callers see only this function and these types, never the provider's own API.
-// Each provider is one file that handles everything for it, its settings included.
-// Today there is one: openai-responses.ts (OpenAI's Responses API).
-//
-// Contents:
-//   1. createCallModel() and callModel
-//   2. The request
-//   3. The reply
-//   4. Errors
+import type { RunEndReason } from "../protocol/index.ts";
+import type { Image, SessionPrompt, ProviderItem, ModelResponseInfo, StoredItem } from "../storage/index.ts";
+import { createOpenAIAttempt } from "./openai-responses.ts";
 
-import type { EndReason } from "../api/index.ts";
-import type { Image, Prompt, ProviderItem, ResponseInfo, StoredItem } from "../storage/index.ts";
+export function createCallModel(apiKey: string): CallModel {
+  return withRetries(createOpenAIAttempt(apiKey));
+}
 
-// ── 1. createCallModel() and callModel ──
+function withRetries(attempt: ModelAttempt): CallModel {
+  throw new Error("not built yet");
+}
 
-/** Makes callModel for the provider in use. Built once in api/ */
-export { createCallModel } from "./openai-responses.ts";
+export type ModelAttempt = (request: ModelRequest, signal: AbortSignal) => Promise<ModelResponse>;
 
-/** Sends one request and returns the whole reply. Retries on its own, calling onRetry before each wait.
- *  Fails with a ProviderError, after retrying the failures worth retrying.
- *  Cancelling (signal) fails at once with the signal's abort error */
-export type CallModel = (request: ModelRequest, signal: AbortSignal, onRetry: () => void) => Promise<ModelReply>;
-
-// ── 2. The request ──
-// The model, reasoning effort and output limit are the provider file's own settings
+export type CallModel = (request: ModelRequest, signal: AbortSignal, onRetry: () => void) => Promise<ModelResponse>;
 
 export type ModelRequest = {
-  prompt: Prompt;        // the session's prompt; web search is always added to its tools
-  items: RequestItem[];  // the model's view, in order
-  cacheKey: string;      // the session id
-  summarize?: string;    // for the summarizer: its instruction, sent last; tools are still sent, but none can be called
+  prompt: SessionPrompt;
+  items: ModelRequestItem[];
+  cacheKey: string;
+  summaryInstruction?: string;
 };
 
-/** One item of the model's view: a stored item, as context/ hands it over. Providers use kind, content and
- *  provider (null = build from kind and content), and ignore the rest; context/ reads engine, runIndex and turnIndex.
- *  Each provider turns each kind into its API's form, adding no words of its own */
-export type RequestItem = StoredItem & {
-  image: Image | null;                                      // only a tool output's, loaded from its artifact
-  cleared: boolean;                                         // its content is the clear stub; for context/, providers ignore it
+export type ModelRequestItem = StoredItem & {
+  image: Image | null;
+  cleared: boolean;
 };
 
-// ── 3. The reply ──
+export type ModelStopReason = "done" | Extract<RunEndReason, "output_limit" | "content_filtered">;
 
-/** What the model gave back, and why it stopped */
-export type ModelReply = {
-  items: ReplyItem[];
-  stopReason: "done" | Extract<EndReason, "output_limit" | "content_filtered">; // done = finished; the others end the run with that reason
-  response: ResponseInfo; // storage's type; saved as engine.response
+export type ModelResponse = {
+  items: ModelResponseItem[];
+  stopReason: ModelStopReason;
+  info: ModelResponseInfo;
 };
 
-/** The kinds a reply can hold, with storage's content shapes and the provider's own item.
- *  No engine: the session adds it (the usage goes on the first item). A refusal is assistant text */
-export type ReplyItem =
-  | { kind: "assistant"; content: { text: string }; provider: ProviderItem }
-  | { kind: "reasoning"; content: null; provider: ProviderItem }
-  | { kind: "tool_call"; content: { name: string; arguments: string }; provider: ProviderItem }
-  | { kind: "web_search"; content: null; provider: ProviderItem }
-  | { kind: "other"; content: null; provider: ProviderItem };
+export type ModelResponseItem =
+  | { kind: "assistant"; content: { text: string }; providerItem: ProviderItem }
+  | { kind: "reasoning"; content: null; providerItem: ProviderItem }
+  | { kind: "tool_call"; content: { name: string; arguments: string }; providerItem: ProviderItem }
+  | { kind: "web_search"; content: null; providerItem: ProviderItem }
+  | { kind: "other"; content: null; providerItem: ProviderItem };
 
-// ── 4. Errors ──
+export type ProviderErrorKind = Extract<RunEndReason, "provider_unavailable" | "provider_error" | "context_limit">;
 
-/** The end reasons a provider failure can give */
-export type ProviderErrorKind = Extract<EndReason, "provider_unavailable" | "provider_error" | "context_limit">;
-
-/** callModel failed; endReason is how the run ends */
 export class ProviderError extends Error {
   override name = "ProviderError";
   readonly endReason: ProviderErrorKind;
