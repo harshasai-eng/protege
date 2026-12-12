@@ -35,7 +35,7 @@ export type SetupEvent =
 // ── 2. createEngine() and the Engine ──
 
 /** Starts Protege. Runs the same checks as setup().
- *  Fails with setup_needed (the message: the problem lines) */
+ *  Fails with setup_needed (the message: the problem lines), or busy (the database is busy: try again shortly) */
 export async function createEngine(): Promise<Engine> {
   throw new Error("not built yet");
 }
@@ -70,7 +70,7 @@ export type Domain = { name: string };
 
 // ── listSessions() ──
 /** One row in a list of sessions */
-export type SessionSummary = { id: string; domain: string; lastActiveAt: string; label: string };
+export type SessionSummary = { id: string; domain: string; lastActiveAt: string; title: string }; // title: the first message, cut short
 
 // ── createSession() ──
 export type CreateSessionOptions = { domain: string; cwd: string; kind: "interactive" | "worker" };
@@ -124,15 +124,15 @@ export type ClientItem =
   | { id: number; kind: "assistant"; text: string }
   // The model called a tool; sent before it runs. title: one line ("Read src/totals.ts")
   | { id: number; kind: "tool_call"; tool: string; title: string }
-  // The tool finished. output: the text the model saw. artifact: the key of the full output
-  // or an image copy. error: none = success
-  | { id: number; kind: "tool_output"; callItemId: number; output: string; artifact?: string; error?: ToolError }
+  // The tool finished. output: the text the model saw. artifact: the full output or an image copy,
+  // by its name in this session ("57.txt"). error: none = success
+  | { id: number; kind: "tool_output"; callItemId: number; output: string; artifact?: { name: string; mediaType: string }; error?: ToolError }
   // The provider searched the web; shown as "Searched the web"
   | { id: number; kind: "web_search" }
   // The older conversation was summarized here
   | { id: number; kind: "compaction" }
   // A run that ended early: the saved copy of its run_result
-  | { id: number; kind: "stopped"; endReason: Exclude<EndReason, "completed"> };
+  | { id: number; kind: "stopped"; endReason: StopReason };
 
 /** How a tool call failed; the model sees the same word */
 export type ToolError =
@@ -150,12 +150,15 @@ export type EndReason =
   | "cancelled" //            you stopped it (Esc, release, disconnect)
   | "interrupted" //          Protege couldn't end it (crashed, killed, or the database stayed busy); the session lets go: resume it
   | "turn_limit" //           reached the turn limit
-  | "context_limit" //        the conversation got too long, even after compacting
+  | "context_limit" //        the provider said the conversation is too long
   | "output_limit" //         the model's reply hit the output limit
   | "content_filtered" //     the provider's content filter blocked it
   | "provider_unavailable" // the provider kept failing (busy, down, unreachable): try later
   | "provider_error" //       the provider refused (key, model, or a bad request)
   | "internal_error"; //      an engine bug, logged
+
+/** How a run that ended early ended: every EndReason but completed */
+export type StopReason = Exclude<EndReason, "completed">;
 
 // ── info ──
 /** The session as it was when opened. After that, track it from run events and your setMode calls */
@@ -185,7 +188,7 @@ export type UserRequest =
 /** The kind matches the request's */
 export type Answer =
   | { kind: "approval"; approved: true }
-  | { kind: "plan"; approved: true; mode: "ask" | "auto" } //  the mode to carry the plan out in
+  | { kind: "plan"; approved: true; mode: Exclude<Mode, "plan"> } // the mode to carry the plan out in
   | { kind: "approval" | "plan"; approved: false; feedback?: string }
   | { kind: "questions"; answers: string[] }; //              one answer per question, in order
 
@@ -200,7 +203,7 @@ export type Answer =
 /** Why a call failed */
 export type ErrorCode =
   | "setup_needed" //     the checks found problems; the message has one line per problem
-  | "busy" //             setup is already running (setup()) or the database is busy: try again shortly
+  | "busy" //             setup is already running (setup()) or the database is busy (createEngine, run…): try again shortly
   | "not_found" //        no such domain (createSession) or session (resumeSession)
   | "in_use" //           another client holds the session
   | "invalid_name" //     a domain name that's empty, over 64 characters, or taken (ignoring case)

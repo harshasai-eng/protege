@@ -10,7 +10,8 @@
 //   3. The reply
 //   4. Errors
 
-import type { ItemBody, Prompt, ProviderItem } from "../storage/index.ts";
+import type { EndReason } from "../api/index.ts";
+import type { Image, Prompt, ProviderItem, ResponseInfo, StoredItem } from "../storage/index.ts";
 
 // ── 1. createCallModel() and callModel ──
 
@@ -32,12 +33,12 @@ export type ModelRequest = {
   summarize?: string;    // for the summarizer: its instruction, sent last; tools are still sent, but none can be called
 };
 
-/** One item of the model's view: storage's item, as context/ hands it over.
+/** One item of the model's view: a stored item, as context/ hands it over. Providers use kind, content and
+ *  provider (null = build from kind and content), and ignore the rest; context/ reads engine, runIndex and turnIndex.
  *  Each provider turns each kind into its API's form, adding no words of its own */
-export type RequestItem = ItemBody & {
-  itemId: number;
-  provider: ProviderItem | null;                            // the row's provider column; null = build from kind and content
-  image: { mediaType: string; bytes: Uint8Array } | null;   // only a tool output's, loaded from its artifact
+export type RequestItem = StoredItem & {
+  image: Image | null;                                      // only a tool output's, loaded from its artifact
+  cleared: boolean;                                         // its content is the clear stub; for context/, providers ignore it
 };
 
 // ── 3. The reply ──
@@ -45,38 +46,30 @@ export type RequestItem = ItemBody & {
 /** What the model gave back, and why it stopped */
 export type ModelReply = {
   items: ReplyItem[];
-  stopReason: "done" | "output_limit" | "content_filtered"; // done = finished; the others end the run with that reason
-  response: ResponseInfo; // saved as engine.response
+  stopReason: "done" | Extract<EndReason, "output_limit" | "content_filtered">; // done = finished; the others end the run with that reason
+  response: ResponseInfo; // storage's type; saved as engine.response
 };
 
-/** Storage's item shapes, each with the provider's own item; mirrors RequestItem. A refusal is assistant text */
+/** The kinds a reply can hold, with storage's content shapes and the provider's own item.
+ *  No engine: the session adds it (the usage goes on the first item). A refusal is assistant text */
 export type ReplyItem =
-  Extract<ItemBody, { kind: "assistant" | "reasoning" | "tool_call" | "web_search" | "other" }>
-  & { provider: ProviderItem };
-
-/** Which model answered and how many tokens it used, in Protege's terms; each provider converts its own.
- *  A count the provider didn't report is null, never 0 */
-export type ResponseInfo = {
-  model: string; // as reported; the one requested if none was
-  tokens: {
-    input: number;         // all input tokens, cached included
-    output: number;        // all output tokens, reasoning included
-    cached: number | null; // read from the cache
-  } | null;
-};
+  | { kind: "assistant"; content: { text: string }; provider: ProviderItem }
+  | { kind: "reasoning"; content: null; provider: ProviderItem }
+  | { kind: "tool_call"; content: { name: string; arguments: string }; provider: ProviderItem }
+  | { kind: "web_search"; content: null; provider: ProviderItem }
+  | { kind: "other"; content: null; provider: ProviderItem };
 
 // ── 4. Errors ──
 
-/** Each is an EndReason */
-export type ProviderErrorKind = "provider_unavailable" | "provider_error" | "context_limit";
+/** The end reasons a provider failure can give */
+export type ProviderErrorKind = Extract<EndReason, "provider_unavailable" | "provider_error" | "context_limit">;
 
-/** callModel failed. kind is the run's end reason if the run must stop
- *  (session/ compacts and tries again first on context_limit) */
+/** callModel failed; endReason is how the run ends */
 export class ProviderError extends Error {
   override name = "ProviderError";
-  readonly kind: ProviderErrorKind;
-  constructor(kind: ProviderErrorKind, message: string) {
+  readonly endReason: ProviderErrorKind;
+  constructor(endReason: ProviderErrorKind, message: string) {
     super(message);
-    this.kind = kind;
+    this.endReason = endReason;
   }
 }

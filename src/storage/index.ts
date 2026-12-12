@@ -1,7 +1,7 @@
 // storage/index.ts: everything Protege keeps, behind one contract
 //
 // Callers see only these functions and types, never the database. Every call returns a Promise.
-// Only History (and the repair on resume) writes runs and items. Storage sets every timestamp itself: callers never pass one
+// Only session/ writes runs, items and artifacts. Storage sets every timestamp itself: callers never pass one
 //
 // Contents:
 //   1. Setup, the error log and opening
@@ -13,7 +13,7 @@
 //   The types, under the calls that use them
 //   7. Errors
 
-import type { EndReason, Json, Mode, Outcome, Task } from "../api/index.ts";
+import type { EndReason, Json, Mode, Outcome, StopReason, Task, ToolError } from "../api/index.ts";
 
 // ── 1. Setup, the error log and opening ──
 // These take the home folder and work before the database opens
@@ -42,7 +42,7 @@ export async function releaseSetup(home: string): Promise<void> { throw new Erro
 export async function openStorage(home: string): Promise<Storage> { throw new Error("not built yet"); }
 
 /** Writes one error to logs/error.log. Never fails; writes nothing if the home folder is missing */
-export async function logError(home: string, error: unknown, context?: string): Promise<void> { throw new Error("not built yet"); }
+export async function logError(home: string, error: unknown, where?: string): Promise<void> { throw new Error("not built yet"); }
 
 /** What openStorage() gives back */
 export interface Storage {
@@ -64,7 +64,7 @@ export interface Storage {
   /** This folder's open interactive sessions, most recently active first */
   listOpenSessions(cwd: string): Promise<SessionListRow[]>;
 
-  /** Holds the session for this client; false = already held (in_use), even by this client.
+  /** Holds the session; false = already held (in_use), by anyone.
    *  Call before saving, reading or repairing a session */
   holdSession(id: string): Promise<boolean>;
 
@@ -100,19 +100,25 @@ export interface Storage {
   listItems(sessionId: string): Promise<StoredItem[]>;
 
   // ── 6. Artifacts ──
-  // A file kept for one tool call: a long output's full text, or an image copy. Never busy
+  // A file kept for one tool call: a long output's full text, or an image copy. Never busy.
+  // Its name is "<callItemId>.<ext>" ("57.txt"), unique within its session
 
-  /** Saves one call's file and returns its key. ext: without the dot ("txt", "png").
+  /** Saves one call's file and returns its name. ext: without the dot ("txt", "png").
    *  Saving again replaces it */
   saveArtifact(sessionId: string, callItemId: number, ext: string, bytes: Uint8Array): Promise<string>;
 
-  /** The file saved under a key; none = nothing is saved under it */
-  readArtifact(key: string): Promise<Uint8Array | null>;
+  /** The session's file with this name; none = nothing is saved under it */
+  readArtifact(sessionId: string, name: string): Promise<Uint8Array | null>;
 }
 
 // ── findDomain(), listDomains() ──
 
 export type DomainRow = { id: number; name: string };
+
+// ── readArtifact() ──
+
+/** An image: a tool output's, as loaded from its artifact */
+export type Image = { mediaType: string; bytes: Uint8Array };
 
 // ── getSession(), closeSession() ──
 
@@ -124,18 +130,20 @@ export type Prompt = { version: string; instructions: string; tools: ToolDefinit
 /** A tool as the model sees it: in Prompt, and in added_tools items */
 export type ToolDefinition = { name: string; description: string; parameters: Json };
 
-export type SessionOutcome = { outcome: Outcome; note?: string };
+export type SessionOutcome = { outcome: Outcome; note: string | null };
+
+/** A sub-agent's parent: the session and the call_agent call that started it */
+export type ParentCall = { sessionId: string; callItemId: number };
 
 export type SessionRow = {
   id: string;
-  domainId: number;
-  domain: string; // the domain's name
+  domain: DomainRow;
   cwd: string;
   kind: SessionKind;
-  parent: { sessionId: string; callItemId: number } | null; // sub-agents only
+  parent: ParentCall | null; // sub-agents only
   createdAt: string;    // the first run's start
   lastActiveAt: string; // the last saved item's time (mid-run: the run's start)
-  label: string;
+  title: string; // the first message, cut short
   mode: Mode;
   tasks: Task[];
   prompt: Prompt;
@@ -147,7 +155,7 @@ export type SessionRow = {
 // ── listOpenSessions() ──
 
 /** One row in a list of sessions */
-export type SessionListRow = Pick<SessionRow, "id" | "domain" | "lastActiveAt" | "label">;
+export type SessionListRow = { id: string; domain: DomainRow; lastActiveAt: string; title: string };
 
 // ── updateSession() ──
 
@@ -161,8 +169,8 @@ export type NewSession = {
   domainId: number;
   cwd: string;
   kind: SessionKind;
-  parent: { sessionId: string; callItemId: number } | null; // sub-agents only
-  label: string;
+  parent: ParentCall | null; // sub-agents only
+  title: string;
   mode: Mode;
   prompt: Prompt;
 };
@@ -188,40 +196,62 @@ export type RunEnd = {
  *  data is whatever the provider gave; only that provider's code reads it, so it isn't checked */
 export type ProviderItem = { api: string; data: unknown };
 
-/** What every item has. An empty JSON column is null, never {} */
+/** What every item has */
 type ItemBase = {
   itemId: number;
   runIndex: number;
   turnIndex: number;
   createdAt: string;
   provider: ProviderItem | null;
-  engine: Json | null; // what Protege knows that the model never sees
 };
 
-/** Each kind with its content: Protege's own version of the item.
- *  A shape only ever gains optional fields, so old rows still fit */
+/** Each kind with its content (Protege's own version of the item) and its engine (what Protege knows that
+ *  the model never sees). An empty JSON column is null, never {}. A shape only ever gains optional fields,
+ *  so old rows still fit */
 export type ItemBody =
-  | { kind: "user"; content: { text: string } }
-  | { kind: "assistant"; content: { text: string } }
-  | { kind: "reasoning"; content: null }
-  | { kind: "tool_call"; content: { name: string; arguments: string } }
-  | { kind: "tool_output"; callItemId: number; content: { output: string; artifact?: { key: string; mediaType: string } } }
-  | { kind: "web_search"; content: null }
-  | { kind: "stopped"; content: { text: string } }
-  | { kind: "compaction"; content: { summary: string } }
-  | { kind: "reminder"; content: { text: string } }
-  | { kind: "knowledge"; content: { text: string } }
-  | { kind: "clear"; content: { text: string } }
-  | { kind: "added_tools"; content: { tools: ToolDefinition[] } }
-  | { kind: "other"; content: null };
+  | { kind: "user"; content: { text: string }; engine: null }
+  | { kind: "assistant"; content: { text: string }; engine: ReplyEngine }
+  | { kind: "reasoning"; content: null; engine: ReplyEngine }
+  | { kind: "tool_call"; content: { name: string; arguments: string }; engine: { title: string; response: ResponseInfo | null } }
+  | { kind: "tool_output"; callItemId: number; content: { output: string; artifact?: { name: string; mediaType: string } }; engine: { error: ToolError } | null }
+  | { kind: "web_search"; content: null; engine: ReplyEngine }
+  | { kind: "stopped"; content: { text: string }; engine: { endReason: StopReason } }
+  | { kind: "compaction"; content: { summary: string }; engine: { keep: number[]; response: ResponseInfo; trigger: ShrinkTrigger; estimateBefore: number } }
+  | { kind: "reminder"; content: { text: string }; engine: { mode: Mode; tasks: Task[] } }
+  | { kind: "knowledge"; content: { text: string }; engine: { summary: string } }
+  | { kind: "clear"; content: { text: string }; engine: { cleared: number[]; trigger: ShrinkTrigger; estimateBefore: number } }
+  | { kind: "added_tools"; content: { tools: ToolDefinition[] }; engine: null }
+  | { kind: "other"; content: null; engine: ReplyEngine };
 
 export type ItemKind = ItemBody["kind"];
+
+/** A model reply's item: its usage is on the reply's first item only */
+type ReplyEngine = { response: ResponseInfo } | null;
+
+/** Which model answered and how many tokens it used, in Protege's terms; each provider converts its own.
+ *  tokens is null when the provider reported none; within it, only cached may be null (never 0 for unreported) */
+export type ResponseInfo = {
+  model: string; // as reported; the one requested if none was
+  tokens: {
+    input: number;         // all input tokens, cached included
+    output: number;        // all output tokens, reasoning included
+    cached: number | null; // read from the cache
+  } | null;
+};
+
+/** Why a clear or compaction ran */
+export type ShrinkTrigger =
+  | "near_limit"  // the conversation is close to the limit
+  | "cache_cold"; // the provider's cache has likely expired
 
 /** One saved item */
 export type StoredItem = ItemBase & ItemBody;
 
-/** What History gives; storage adds the id, the run's number and the time */
-export type NewItem = Pick<ItemBase, "turnIndex" | "provider" | "engine"> & ItemBody;
+/** An item before session/ gives it its turn and provider: what context/, knowledge/ and tools/ hand back */
+export type DraftItem = ItemBody;
+
+/** What session/ gives; storage adds the id, the run's number and the time */
+export type NewItem = ItemBody & Pick<ItemBase, "turnIndex" | "provider">;
 
 // ── 7. Errors ──
 // StorageBusy is the only error storage names; anything else is a bug (logged, internal_error)

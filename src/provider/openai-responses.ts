@@ -1,7 +1,7 @@
 // provider/openai-responses.ts: everything for OpenAI's Responses API
 //
 // Builds each request from the request items, sends it, and turns the reply back into Protege's terms.
-// The prompt's instructions go first, as a developer message; Protege's notes (reminder, knowledge, clear,
+// The prompt's instructions go first, as a developer message; Protege's notes (reminder, knowledge,
 // compaction, stopped) are developer messages too; nothing is stored at OpenAI (store: false);
 // the cache key is sent as prompt_cache_key; summarize is sent last, with tool_choice "none".
 // Its settings live here, not in protege.yaml.
