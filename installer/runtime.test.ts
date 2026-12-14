@@ -21,9 +21,11 @@ beforeEach(async () => {
   destination = join(root, "runtime");
   await mkdir(join(source, "python", "bin"), { recursive: true });
   await mkdir(join(source, "bin"));
+  await mkdir(join(source, "helpers"));
   await writeFile(join(source, "version"), RUNTIME_VERSION);
   await writeFile(join(source, "python", "bin", "python3"), "", { mode: 0o755 });
   await writeFile(join(source, "bin", "rg"), "new", { mode: 0o755 });
+  await writeFile(join(source, "helpers", "file_operations.py"), "");
 });
 
 afterEach(async () => {

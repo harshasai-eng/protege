@@ -80,6 +80,15 @@ limit), `write_file` (create text), `edit_file` (targeted text changes),
 and file discovery. Directory listings, deletion, moves and renames use
 `run_command`. Managed Python libraries handle Office documents and PDFs.
 
+File operations run inside the same sandbox as commands, under the same
+restrictions. Workspace starts managed Python on
+`runtime/helpers/file_operations.py`, writes one JSON request to stdin and
+reads one JSON response from stdout. Expected failures, such as a missing
+file, are responses. A crash exits non-zero and workspace throws. Zod
+validates every response. Output over the sandbox limit is reported as
+`too_large` without parsing. Every operation pays the sandbox startup cost
+(about 200 ms).
+
 ## Architecture enforcement
 
 `src/architecture.test.ts` is the source of truth for allowed dependencies.
@@ -91,7 +100,8 @@ Type imports and runtime imports follow the same rules across folders.
 
 Run `npm run build:runtime` before `npm run installer`. The build script in
 `runtime/build.ts` uses uv to assemble Python under `dist/runtime/python/`
-for the build machine's OS and architecture. Each target needs its own build.
+for the build machine's OS and architecture and copies `runtime/helpers/`
+to `dist/runtime/helpers/`. Each target needs its own build.
 
 The development installer checks a staged copy in `.local/runtime.tmp/`
 before replacing `.local/runtime/`, even for same-version repairs. It keeps
@@ -108,7 +118,8 @@ build compiles only `src/`.
 
 Workspace defines `RUNTIME_VERSION` independently of the application version.
 `checkRuntime()` compares the installed `version` file with that value and
-checks that Python and ripgrep are executable files. It starts no processes.
+checks that Python and ripgrep are executable files and the helpers exist.
+It starts no processes.
 The builder removes the old version file before rebuilding. It writes a new
 one only after checking the Python and ripgrep versions and creating a small
 image with Pillow.

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { runtimePaths, RUNTIME_VERSION } from "../src/workspace/index.ts";
 
@@ -120,6 +120,10 @@ async function buildRuntime(): Promise<void> {
     installPackages(executable);
 
     await installRipgrep(temp);
+
+    const helpers = join(runtime, "helpers");
+    await rm(helpers, { recursive: true, force: true });
+    await cp(join(import.meta.dirname, "helpers"), helpers, { recursive: true });
 
     const destination = join(runtime, "python");
     await rm(destination, { recursive: true, force: true });

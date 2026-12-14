@@ -2,18 +2,19 @@ import { constants } from "node:fs";
 import { access, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
-export const RUNTIME_VERSION = "1";
+export const RUNTIME_VERSION = "2";
 
 export function runtimePaths(runtime: string) {
   return {
     python: join(runtime, "python", "bin", "python3"),
     ripgrep: join(runtime, "bin", "rg"),
+    fileOperations: join(runtime, "helpers", "file_operations.py"),
   };
 }
 
 /** Checks runtime compatibility without starting any subprocesses. */
 export async function checkRuntime(runtimeDir: string): Promise<string | null> {
-  const { python, ripgrep } = runtimePaths(runtimeDir);
+  const { python, ripgrep, fileOperations } = runtimePaths(runtimeDir);
   const repair = "Run the Protege installer to repair it.";
   let version: string;
 
@@ -35,7 +36,19 @@ export async function checkRuntime(runtimeDir: string): Promise<string | null> {
     return `Ripgrep is missing or not executable. ${repair}`;
   }
 
+  if (!(await isFile(fileOperations))) {
+    return `File operations helper is missing. ${repair}`;
+  }
+
   return null;
+}
+
+async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
 }
 
 async function isExecutable(path: string): Promise<boolean> {

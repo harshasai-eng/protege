@@ -49,12 +49,23 @@ describe("checkRuntime", () => {
     expect(await checkRuntime(runtime)).toContain("Ripgrep");
   });
 
-  test("accepts a compatible runtime", async () => {
-    await writeFile(join(runtime, "version"), RUNTIME_VERSION + "\n");
+  test("reports a missing file operations helper", async () => {
+    await writeFile(join(runtime, "version"), RUNTIME_VERSION);
     await mkdir(join(runtime, "python", "bin"), { recursive: true });
     await mkdir(join(runtime, "bin"));
     await writeFile(join(runtime, "python", "bin", "python3"), "", { mode: 0o755 });
     await writeFile(join(runtime, "bin", "rg"), "", { mode: 0o755 });
+    expect(await checkRuntime(runtime)).toContain("helper");
+  });
+
+  test("accepts a compatible runtime", async () => {
+    await writeFile(join(runtime, "version"), RUNTIME_VERSION + "\n");
+    await mkdir(join(runtime, "python", "bin"), { recursive: true });
+    await mkdir(join(runtime, "bin"));
+    await mkdir(join(runtime, "helpers"));
+    await writeFile(join(runtime, "python", "bin", "python3"), "", { mode: 0o755 });
+    await writeFile(join(runtime, "bin", "rg"), "", { mode: 0o755 });
+    await writeFile(join(runtime, "helpers", "file_operations.py"), "");
     expect(await checkRuntime(runtime)).toBeNull();
   });
 });
