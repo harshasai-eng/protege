@@ -7,19 +7,19 @@ const allowedImports: Record<string, string[]> = {
   protocol: [],
 
   config: [],
-  shell: [],
+  workspace: ["config"],
   storage: ["protocol"],
   provider: ["protocol", "storage"],
 
-  permissions: ["protocol"],
   prompts: ["protocol"],
   knowledge: ["protocol", "storage", "prompts"],
   context: ["protocol", "storage", "provider", "prompts"],
-  tools: ["protocol", "storage", "permissions", "prompts", "shell"],
+  tools: ["protocol", "storage", "prompts", "workspace"],
 
   session: [
     "protocol",
     "config",
+    "workspace",
     "storage",
     "provider",
     "context",
@@ -28,16 +28,17 @@ const allowedImports: Record<string, string[]> = {
     "prompts",
   ],
 
-  api: ["protocol", "config", "storage", "provider", "shell", "session"],
+  api: ["protocol", "config", "storage", "provider", "workspace", "session"],
 
   cli: ["api"],
 };
 
 const dependencyOwners: Record<string, string> = {
-  "node:child_process": "shell",
+  "node:child_process": "workspace",
   "node:sqlite": "storage",
   "drizzle-orm": "storage",
   "openai": "provider",
+  "@anthropic-ai/sandbox-runtime": "workspace",
 };
 
 const src = import.meta.dirname;

@@ -1,10 +1,3 @@
-export type SetupStep = "home" | "database" | "runtime";
-
-export type SetupEvent =
-  | { kind: "step_started"; step: SetupStep }
-  | { kind: "step_completed"; step: SetupStep }
-  | { kind: "setup_result"; problems: string[] };
-
 export interface Engine {
   /** Every domain, most recently used first */
   listDomains(): Promise<Domain[]>;
@@ -12,8 +5,8 @@ export interface Engine {
   /** Trims the name, checks it, saves it. Fails with invalid_name */
   createDomain(name: string): Promise<Domain>;
 
-  /** This folder's open interactive sessions, most recently active first */
-  listSessions(cwd: string): Promise<SessionSummary[]>;
+  /** This workspace's open interactive sessions, most recently active first */
+  listSessions(workspaceId: string): Promise<SessionSummary[]>;
 
   /** Starts a new session. Nothing is saved until its first run.
    *  interactive: starts in Ask mode.
@@ -21,8 +14,8 @@ export interface Engine {
    *  Fails with not_found (no such domain) */
   createSession(options: CreateSessionOptions): Promise<Session>;
 
-  /** Reopens an open interactive session from this folder, in the mode it was left in.
-   *  Fails with not_found (none, closed, a worker, or another folder) or in_use */
+  /** Reopens an open interactive session from this workspace, in the mode it was left in.
+   *  Fails with not_found (none, closed, a worker, or another workspace) or in_use */
   resumeSession(options: ResumeSessionOptions): Promise<Session>;
 
   /** release() on every session this client holds */
@@ -33,9 +26,10 @@ export type Domain = { name: string };
 
 export type SessionSummary = { id: string; domain: string; lastActiveAt: string; title: string };
 
-export type CreateSessionOptions = { domain: string; cwd: string; kind: "interactive" | "worker" };
+/** Local workspace IDs are normalized absolute directory paths. */
+export type CreateSessionOptions = { domain: string; workspaceId: string; kind: "interactive" | "worker" };
 
-export type ResumeSessionOptions = { id: string; cwd: string };
+export type ResumeSessionOptions = { id: string; workspaceId: string };
 
 /** A session you hold: nobody else can open it until you let go (they get in_use) */
 export interface Session {
@@ -134,7 +128,7 @@ export type UserAnswer =
   | { kind: "questions"; answers: string[] };
 
 export type ApiErrorCode =
-  | "setup_needed"
+  | "not_ready"
   | "busy"
   | "not_found"
   | "in_use"

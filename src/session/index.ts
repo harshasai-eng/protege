@@ -1,10 +1,11 @@
-import type { CreateSessionOptions, ResumeSessionOptions, Session } from "../protocol/index.ts";
-import type { Config } from "../config/index.ts";
+import type { CreateSessionOptions, Mode, ResumeSessionOptions, Session } from "../protocol/index.ts";
+import type { Config, ProtegePaths } from "../config/index.ts";
 import type { CallModel } from "../provider/index.ts";
 import type { DomainRow, Storage } from "../storage/index.ts";
+import { createWorkspace, type Workspace } from "../workspace/index.ts";
 
 export type SessionDependencies = {
-  home: string;
+  paths: ProtegePaths;
   version: string;
   storage: Storage;
   callModel: CallModel;
@@ -16,9 +17,18 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
 
 export type CreateLiveSessionOptions = {
   domain: DomainRow;
-  cwd: string;
+  workspaceId: string;
   kind: CreateSessionOptions["kind"];
 };
 
 /** Holds the session, repairs an unfinished run, loads every item. Fails with not_found or in_use */
 export async function resumeLiveSession(deps: SessionDependencies, options: ResumeSessionOptions): Promise<Session> { throw new Error("not built yet"); }
+
+/** Snapshot access once per tool batch so a mode change applies to the next batch. */
+function workspaceForBatch(paths: ProtegePaths, workspaceId: string, mode: Mode): Workspace {
+  return createWorkspace({
+    workspaceId,
+    paths,
+    access: mode === "plan" ? "read_only" : "read_write",
+  });
+}

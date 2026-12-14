@@ -2,7 +2,21 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { homeFolder, loadApiKey, loadConfig } from "./index.ts";
+import { developmentPaths, homeFolder, loadApiKey, loadConfig } from "./index.ts";
+
+test("development paths stay inside the repo regardless of PROTEGE_HOME", () => {
+  vi.stubEnv("PROTEGE_HOME", "/other-home");
+  try {
+    const root = resolve(import.meta.dirname, "../../.local");
+    expect(developmentPaths()).toEqual({
+      app: join(root, "app"),
+      runtime: join(root, "runtime"),
+      home: join(root, "home"),
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 describe("homeFolder", () => {
   afterEach(() => {

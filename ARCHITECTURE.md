@@ -11,30 +11,74 @@ through that entry point. The same direction applies to types and values.
 | Module | Responsibility |
 | --- | --- |
 | `cli` (planned) | Display the conversation and collect user input through the API |
-| `api` | Coordinate setup, check readiness and assemble the engine |
-| `session` | Coordinate runs and own the live conversation |
+| `api` | Expose the complete public API, implement engine operations and assemble dependencies |
+| `session` | Implement the public session handle, coordinate runs and own the live conversation |
 | `context` | Decide what the model sees and when to shrink the conversation |
-| `tools` | Validate and execute calls |
-| `permissions` | Allow, deny or request approval for an action |
+| `tools` | Validate, authorize and execute calls |
 | `prompts` | Supply text Protege adds to the conversation |
 | `knowledge` | Retrieve relevant lessons during a run |
 | `provider` | Translate model requests and responses |
 | `storage` | Persist history, manage holds and store artifacts |
-| `shell` | Manage the runtime and start processes |
+| `workspace` | Manage the runtime and access to the user's files and execution environment |
 | `config` | Locate the home folder and load settings and credentials |
-| `protocol` | Define client handles, events, errors and shared vocabulary |
+| `protocol` | Define public contracts and shared vocabulary |
 
 The CLI imports only `api`, which re-exports `protocol`. Internal modules
 import `protocol` directly. It has no external module dependencies.
 
 Session can use the other engine modules and infrastructure. Tools can use
-permissions, prompts and shell. Context and knowledge can use prompts.
+prompts, storage types and workspace. Context and knowledge can use prompts.
 Provider uses storage's item types. Storage has no dependency on provider.
+Workspace imports the `ProtegePaths` type from config.
 
 Pass callbacks down when a lower module needs help from session. For example,
 a tool asks for approval through `ToolContext.ask`. Session queues the request
 and matches the answer by tool call ID. Subagents share this queue but keep
 their own histories. Requests are live only.
+
+## Domains, workspaces and sessions
+
+A domain is an area of knowledge and learning. A workspace supplies files and
+an execution environment. A session is a conversation within one domain and
+one workspace. Several domains can use the same workspace, and a domain can
+span workspaces. Each conversation has its own session ID.
+
+For local workspaces, the API should use `localWorkspaceId` to normalize the
+directory to an absolute path before creating, listing or resuming sessions.
+Storage records that string as `workspaceId` without registration or a
+workspace table. A future cloud-backed workspace can use a different ID
+scheme and implement the same `Workspace` interface.
+
+Session owns the mode. At the start of each tool batch, `workspaceForBatch`
+selects read-only access for Plan and read-write access for Ask and Auto.
+Tools receive the handle through `ToolContext.workspace`. Session passes
+the installation paths and workspace ID separately. Local workspaces
+resolve the ID to a filesystem root for the sandbox. Protege's own
+storage and artifacts stay separate. Tools read session artifacts through
+`ToolContext.readArtifact`.
+
+Tool authorization is internal to `tools`. Reads are allowed in every mode.
+Ask requires approval for writes and commands. Auto allows both. Plan denies
+writes and allows commands subject to read-only workspace enforcement.
+
+Workspace owns path containment, protected paths and execution restrictions.
+Sandboxing is an implementation mechanism inside workspace. If a required
+restriction cannot be enforced, the operation must fail closed. For example,
+a Plan command must never start without read-only enforcement. Path
+normalization alone provides no containment.
+
+The macOS sandbox grants read access to the managed runtime and denies
+writes to it, even inside a writable workspace. It denies reads and writes
+to the configured app and home directories. Each invocation gets a separate
+temporary directory for settings and `HOME`. Its `PATH` puts managed Python
+and ripgrep ahead of system commands. Workspace owns `runtimePaths()`, which
+locates the executables for the builder, readiness checks and sandbox.
+
+The planned workspace tools are `read_file` (text with optional line offset and
+limit), `write_file` (create text), `edit_file` (targeted text changes),
+`view_image`, `grep`, `glob` and `run_command`. Ripgrep powers content search
+and file discovery. Directory listings, deletion, moves and renames use
+`run_command`. Managed Python libraries handle Office documents and PDFs.
 
 ## Architecture enforcement
 
@@ -43,21 +87,52 @@ Four Vitest tests check import direction, access through `index.ts`, ownership
 of restricted external dependencies and cycles in the allowed dependency map.
 Type imports and runtime imports follow the same rules across folders.
 
-## Startup and readiness (planned)
+## Installation and readiness
 
-Interactive clients and workers follow the same startup rules. The API resolves
-the home directory once and passes it to the modules that need it.
+Run `npm run build:runtime` before `npm run installer`. The build script in
+`runtime/build.ts` uses uv to assemble Python under `dist/runtime/python/`
+for the build machine's OS and architecture. Each target needs its own build.
 
-- A private `checkReadiness()` checks home, configuration, database, runtime
-  and API key. It collects all problems with instructions for fixing each one.
-- `createEngine()` uses the validated settings and key to assemble the engine.
-  If anything is missing or outdated, it reports the problems. Normal startup
-  never installs software or migrates databases.
-- The user runs `protege setup` explicitly. `setup()` prepares the home folder,
-  takes the setup lock, repairs what it can and checks readiness again.
-  It reports anything requiring manual action, such as a missing API key.
+The development installer checks a staged copy in `.local/runtime.tmp/`
+before replacing `.local/runtime/`, even for same-version repairs. It keeps
+the previous runtime in `.local/runtime.old/` until activation succeeds.
+If activation fails it restores that copy. If interrupted between renames,
+the next install restores it first. Run one installer at a time.
 
-Home, database and runtime each have separate check and prepare functions.
+Config defines `ProtegePaths` (app, runtime and home). The installer uses
+`developmentPaths()` to locate all three under the repo's `.local/`, ignoring
+`PROTEGE_HOME`. Callers pass individual paths to operations that need only one.
+The installed runtime tests run on macOS when `.local/runtime/` exists.
+Typechecking includes the installer and runtime builder. The application
+build compiles only `src/`.
+
+Workspace defines `RUNTIME_VERSION` independently of the application version.
+`checkRuntime()` compares the installed `version` file with that value and
+checks that Python and ripgrep are executable files. It starts no processes.
+The builder removes the old version file before rebuilding. It writes a new
+one only after checking the Python and ripgrep versions and creating a small
+image with Pillow.
+
+### Planned distribution
+
+A separate installer handles first installation, upgrades and repairs. It
+manages Protege, Node.js, sandbox dependencies, ripgrep and Python with its
+packages separately from user data. It prepares the user's home, takes the
+installer lock for that home and creates or migrates the database. It then
+checks readiness. Running the installer again is safe.
+
+The installer and `createEngine()` share an internal `checkReadiness()`.
+Both respect `PROTEGE_HOME` and check the home, configuration, database,
+runtime and API key. The check collects all problems and explains which
+need the installer and which require manual action.
+
+Interactive clients and workers start through `createEngine()`. It resolves
+the home once and uses validated settings and credentials to assemble the
+engine. Failed readiness checks produce an `ApiError` with code `not_ready`
+and instructions for fixing each problem. Startup never installs software
+or migrates databases.
+
+Storage prepares the home and database. Workspace checks the installed runtime.
 Reading a setting or key also validates it. Each loader returns a
 `LoadResult<T>` containing either the value or a problem, so the engine can
 reuse successful loads from its readiness check.
@@ -153,8 +228,8 @@ publishes them. Storage keeps history append-only. Context is stateless.
   Markers can signal reasoning without revealing native data. The client
   chooses what to display.
 
-Calls can fail before a stream starts. Once started, a stream ends with
-`setup_result` or `run_result`. Handles stay local. The protocol and storage
+A run can fail before its stream starts. Once started, the stream ends with
+`run_result`. Handles stay local. The protocol and storage
 JSON checks verify public data and persisted bodies at compile time.
 Opaque provider data is outside that guarantee.
 

@@ -1,5 +1,6 @@
 import type { UserAnswer, Mode, Task, ToolError, UserRequest } from "../protocol/index.ts";
 import type { ItemBody, Image, ToolDefinition } from "../storage/index.ts";
+import type { Workspace } from "../workspace/index.ts";
 
 export function listBuiltInTools(): ToolDefinition[] { throw new Error("not built yet"); }
 
@@ -16,8 +17,7 @@ export function buildToolTitle(call: ToolCall): string { throw new Error("not bu
 export async function runTool(call: ToolCall, context: ToolContext): Promise<ToolResult> { throw new Error("not built yet"); }
 
 export interface ToolContext {
-  readonly cwd: string;
-  readonly home: string;
+  readonly workspace: Workspace;
   readonly mode: Mode;
   readonly signal: AbortSignal;
   /** Asks you, and waits for respond() */

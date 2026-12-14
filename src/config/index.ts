@@ -5,6 +5,22 @@ import { parseDocument } from "yaml";
 import { z } from "zod";
 import { parseEnv } from "node:util";
 
+export type ProtegePaths = {
+  app: string;
+  runtime: string;
+  home: string;
+};
+
+/** Development installs always use the repo's .local directory. */
+export function developmentPaths(): ProtegePaths {
+  const root = resolve(import.meta.dirname, "../../.local");
+  return {
+    app: join(root, "app"),
+    runtime: join(root, "runtime"),
+    home: join(root, "home"),
+  };
+}
+
 type LoadResult<T> =
   | { ok: true; value: T }
   | { ok: false; problem: string };

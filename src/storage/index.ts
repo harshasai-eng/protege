@@ -6,8 +6,8 @@ export async function checkHome(home: string): Promise<string | null> { throw ne
 /** Creates the home folder if missing and makes it private (Mac and Linux). Safe to repeat */
 export async function prepareHome(home: string): Promise<void> { throw new Error("not built yet"); }
 
-/** Takes setup.lock; call after prepareHome. false = setup is already running */
-export async function holdSetup(home: string): Promise<boolean> { throw new Error("not built yet"); }
+/** After prepareHome, returns false if another installer holds this home’s lock. */
+export async function holdInstallLock(home: string): Promise<boolean> { throw new Error("not built yet"); }
 
 /** A problem line if the database is missing, needs updating, or was made by a newer Protege;
  *  none = fine */
@@ -17,8 +17,8 @@ export async function checkDatabase(home: string): Promise<string | null> { thro
  *  Fails with the problem line, changing nothing, if a newer Protege made it */
 export async function prepareDatabase(home: string): Promise<void> { throw new Error("not built yet"); }
 
-/** Lets go of setup.lock. Never fails */
-export async function releaseSetup(home: string): Promise<void> { throw new Error("not built yet"); }
+/** Releases the installer lock for this home. Never fails. */
+export async function releaseInstallLock(home: string): Promise<void> { throw new Error("not built yet"); }
 
 /** Opens the database; call only after checkDatabase found no problem. Never creates or updates it */
 export async function openStorage(home: string): Promise<Storage> { throw new Error("not built yet"); }
@@ -36,8 +36,8 @@ export interface Storage {
 
   findDomain(name: string): Promise<DomainRow | null>;
 
-  /** This folder's open interactive sessions, most recently active first */
-  listOpenSessions(cwd: string): Promise<SessionListRow[]>;
+  /** This workspace's open interactive sessions, most recently active first */
+  listOpenSessions(workspaceId: string): Promise<SessionListRow[]>;
 
   /** Holds the session; false = already held (in_use), by anyone.
    *  Call before saving, reading or repairing a session */
@@ -93,7 +93,7 @@ export type ParentToolCall = { sessionId: string; callItemId: number };
 export type NewSession = {
   id: string;
   domainId: number;
-  cwd: string;
+  workspaceId: string;
   kind: SessionKind;
   parent: ParentToolCall | null;
   title: string;
@@ -104,7 +104,7 @@ export type NewSession = {
 export type SessionRow = {
   id: string;
   domain: DomainRow;
-  cwd: string;
+  workspaceId: string;
   kind: SessionKind;
   parent: ParentToolCall | null;
   createdAt: string;
