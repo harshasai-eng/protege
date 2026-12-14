@@ -284,5 +284,160 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         });
       }, 10000);
     });
+
+    /** Writes each file, creating its folders, outside the sandbox. */
+    async function makeFiles(files: Record<string, string>): Promise<void> {
+      for (const [name, content] of Object.entries(files)) {
+        const path = join(workspace.id, name);
+        await mkdir(join(path, ".."), { recursive: true });
+        await writeFile(path, content);
+      }
+    }
+
+    describe("searchFiles", () => {
+      function search(
+        pattern: string,
+        options: { path?: string; glob?: string; ignoreCase?: boolean } = {},
+      ) {
+        return workspace.searchFiles({
+          pattern,
+          path: options.path ?? null,
+          glob: options.glob ?? null,
+          ignoreCase: options.ignoreCase ?? false,
+          signal: new AbortController().signal,
+        });
+      }
+
+      test("returns matching lines sorted by path", async () => {
+        await makeFiles({ "b.txt": "Hello\nbye\n", "a.txt": "x\nhello there\n" });
+
+        expect(await search("hello")).toEqual({
+          ok: true,
+          value: { matches: [{ path: "a.txt", line: 2, text: "hello there" }], truncated: false },
+        });
+        expect(await search("hello", { ignoreCase: true })).toMatchObject({
+          ok: true,
+          value: { matches: [{ path: "a.txt", line: 2 }, { path: "b.txt", line: 1 }] },
+        });
+      }, 20000);
+
+      test("narrows by glob and path", async () => {
+        await makeFiles({ "notes.md": "total", "data.csv": "total", "sub/more.md": "total" });
+
+        const paths = async (options: { path?: string; glob?: string }) => {
+          const result = await search("total", options);
+          return result.ok ? result.value.matches.map(match => match.path) : result;
+        };
+
+        expect(await paths({ glob: "*.md" })).toEqual(["notes.md", "sub/more.md"]);
+        expect(await paths({ path: "sub" })).toEqual(["sub/more.md"]);
+      }, 20000);
+
+      test("skips hidden and ignored files", async () => {
+        await makeFiles({
+          "visible.txt": "secret",
+          ".hidden.txt": "secret",
+          ".gitignore": "build/\n",
+          "build/out.txt": "secret",
+        });
+
+        expect(await search("secret")).toMatchObject({
+          ok: true,
+          value: { matches: [{ path: "visible.txt" }] },
+        });
+        expect(await search("secret", { glob: "*.txt" })).toMatchObject({
+          ok: true,
+          value: { matches: [{ path: "visible.txt" }] },
+        });
+      }, 20000);
+
+      test("returns at most 200 matches and marks the rest", async () => {
+        await makeFiles({ "log.txt": "match\n".repeat(250) });
+        const result = await search("match");
+
+        expect(result.ok && result.value.matches.length).toBe(200);
+        expect(result.ok && result.value.truncated).toBe(true);
+      }, 10000);
+
+      test("trims long lines", async () => {
+        await makeFiles({ "data.min.js": `x${"a".repeat(2000)}` });
+        const result = await search("x");
+
+        expect(result.ok && result.value.matches[0]?.text).toBe(`x${"a".repeat(499)}…`);
+      }, 10000);
+
+      test("reports bad patterns and paths", async () => {
+        await makeFiles({ ".git/config": "a" });
+
+        expect(await search("a(")).toMatchObject({ ok: false, error: { code: "invalid_pattern" } });
+        expect(await search("a", { path: "missing" })).toMatchObject({
+          ok: false,
+          error: { code: "not_found" },
+        });
+        expect(await search("a", { path: ".git" })).toMatchObject({
+          ok: false,
+          error: { code: "permission_denied" },
+        });
+        expect(await search("a", { path: ".git/config" })).toMatchObject({
+          ok: false,
+          error: { code: "permission_denied" },
+        });
+      }, 20000);
+    });
+
+    describe("findFiles", () => {
+      function find(pattern: string, path: string | null = null) {
+        return workspace.findFiles({ pattern, path, signal: new AbortController().signal });
+      }
+
+      test("lists matching files at any depth, sorted", async () => {
+        await makeFiles({ "b.md": "", "a.md": "", "docs/c.md": "", "data.csv": "" });
+
+        expect(await find("*.md")).toEqual({
+          ok: true,
+          value: { paths: ["a.md", "b.md", "docs/c.md"], truncated: false },
+        });
+        expect(await find("*.md", "docs")).toMatchObject({
+          ok: true,
+          value: { paths: ["docs/c.md"] },
+        });
+      }, 20000);
+
+      test("skips hidden and ignored files", async () => {
+        await makeFiles({
+          "report.txt": "",
+          ".hidden.txt": "",
+          ".gitignore": "build/\n",
+          "build/out.txt": "",
+        });
+
+        expect(await find("*.txt")).toEqual({
+          ok: true,
+          value: { paths: ["report.txt"], truncated: false },
+        });
+      }, 10000);
+
+      test("includes an ignored file the glob matches", async () => {
+        await makeFiles({ "app.log": "", "report.txt": "", ".gitignore": "*.log\n" });
+
+        expect(await find("*.log")).toMatchObject({ ok: true, value: { paths: ["app.log"] } });
+        expect(await find("*")).toMatchObject({ ok: true, value: { paths: ["app.log", "report.txt"] } });
+      }, 20000);
+
+      test("returns at most 1000 paths and marks the rest", async () => {
+        await makeFiles(
+          Object.fromEntries(Array.from({ length: 1001 }, (_, index) => [`f${index}.txt`, ""])),
+        );
+        const result = await find("*.txt");
+
+        expect(result.ok && result.value.paths.length).toBe(1000);
+        expect(result.ok && result.value.truncated).toBe(true);
+      }, 20000);
+
+      test("reports bad patterns and paths", async () => {
+        expect(await find("[")).toMatchObject({ ok: false, error: { code: "invalid_pattern" } });
+        expect(await find("*", "missing")).toMatchObject({ ok: false, error: { code: "not_found" } });
+      }, 20000);
+    });
   },
 );

@@ -15,6 +15,7 @@ export type FileError = {
     | "no_match"
     | "ambiguous_match"
     | "not_image"
+    | "invalid_pattern"
     | "too_large"
     | "timeout"
     | "cancelled";
@@ -70,6 +71,35 @@ export type ImageContent = {
   height: number;
 };
 
+export type SearchFilesOptions = {
+  /** A ripgrep (Rust) regular expression */
+  pattern: string;
+  /** A file or folder to search; null = the whole workspace */
+  path: string | null;
+  /** Only search files matching this glob, such as "*.md". Can include .gitignore'd files, never hidden ones. */
+  glob: string | null;
+  ignoreCase: boolean;
+  signal: AbortSignal;
+};
+
+/** truncated: more lines matched than were returned. */
+export type SearchMatches = {
+  matches: { path: string; line: number; text: string }[];
+  truncated: boolean;
+};
+
+export type FindFilesOptions = {
+  /** A glob such as "*.csv" (any depth) or "reports/*.md" (one folder).
+   *  Can include .gitignore'd files, never hidden ones. */
+  pattern: string;
+  /** A folder to search; null = the whole workspace */
+  path: string | null;
+  signal: AbortSignal;
+};
+
+/** truncated: more files matched than were returned. */
+export type FoundFiles = { paths: string[]; truncated: boolean };
+
 const helperError = z.object({
   code: z.enum([
     "not_found",
@@ -81,6 +111,7 @@ const helperError = z.object({
     "no_match",
     "ambiguous_match",
     "not_image",
+    "invalid_pattern",
     "too_large",
   ]),
   message: z.string(),
@@ -103,6 +134,22 @@ const imageContent = z
     ...image,
     bytes: Buffer.from(data, "base64"),
   }));
+
+const searchMatches = z.object({
+  matches: z.array(
+    z.object({
+      path: z.string(),
+      line: z.number().int().positive(),
+      text: z.string(),
+    }),
+  ),
+  truncated: z.boolean(),
+});
+
+const foundFiles = z.object({
+  paths: z.array(z.string()),
+  truncated: z.boolean(),
+});
 
 export function readFile(
   sandbox: SandboxOptions,
@@ -156,6 +203,34 @@ export function viewImage(
     sandbox,
     { operation: "view_image", path },
     imageContent,
+    signal,
+  );
+}
+
+export function searchFiles(
+  sandbox: SandboxOptions,
+  options: SearchFilesOptions,
+): Promise<FileResult<SearchMatches>> {
+  const { pattern, path, glob, ignoreCase, signal } = options;
+
+  return runFileOperation(
+    sandbox,
+    { operation: "search_files", pattern, path, glob, ignoreCase },
+    searchMatches,
+    signal,
+  );
+}
+
+export function findFiles(
+  sandbox: SandboxOptions,
+  options: FindFilesOptions,
+): Promise<FileResult<FoundFiles>> {
+  const { pattern, path, signal } = options;
+
+  return runFileOperation(
+    sandbox,
+    { operation: "find_files", pattern, path },
+    foundFiles,
     signal,
   );
 }

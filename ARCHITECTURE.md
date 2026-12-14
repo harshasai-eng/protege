@@ -104,6 +104,14 @@ never half-written.
 metadata. The JSON response carries it as base64. Output over the limit is
 `too_large`, never a partial image.
 
+`grep` and `glob` run ripgrep from the helper. Results are sorted by path and
+skip hidden files and anything in `.gitignore` or `.ignore`, even outside a
+git repository. A glob is an rg override: it can include an ignored file it
+matches. A trailing `!.*` glob keeps hidden files out regardless. Every
+protected name is hidden, so searches avoid sandbox denials. `grep` returns at most 200 matching lines, each trimmed to 500
+characters, and `glob` at most 1,000 paths. A `truncated` flag marks a
+partial result: unlike an image, a partial list is still useful.
+
 ## Architecture enforcement
 
 `src/architecture.test.ts` is the source of truth for allowed dependencies.

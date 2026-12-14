@@ -2,14 +2,20 @@ import { resolve } from "node:path";
 import type { ProtegePaths } from "../config/index.ts";
 import {
   editFile,
+  findFiles,
   readFile,
+  searchFiles,
   viewImage,
   writeFile,
   type EditFileOptions,
   type FileContent,
   type FileResult,
+  type FindFilesOptions,
+  type FoundFiles,
   type ImageContent,
   type ReadFileOptions,
+  type SearchFilesOptions,
+  type SearchMatches,
   type ViewImageOptions,
   type WriteFileOptions,
 } from "./file-operations.ts";
@@ -21,8 +27,12 @@ export type {
   FileContent,
   FileError,
   FileResult,
+  FindFilesOptions,
+  FoundFiles,
   ImageContent,
   ReadFileOptions,
+  SearchFilesOptions,
+  SearchMatches,
   ViewImageOptions,
   WriteFileOptions,
 } from "./file-operations.ts";
@@ -40,6 +50,10 @@ export interface Workspace {
   editFile(options: EditFileOptions): Promise<FileResult<null>>;
   /** Returns the image upright, at most 2048 px on its long edge, as PNG or JPEG without metadata. */
   viewImage(options: ViewImageOptions): Promise<FileResult<ImageContent>>;
+  /** Up to 200 lines matching a regex, sorted by path. Skips hidden and .gitignore'd files. */
+  searchFiles(options: SearchFilesOptions): Promise<FileResult<SearchMatches>>;
+  /** Up to 1000 paths matching a glob, sorted. Skips hidden and .gitignore'd files. */
+  findFiles(options: FindFilesOptions): Promise<FileResult<FoundFiles>>;
   /** Cancel the entire process group. Refuse to start if required restrictions are unavailable. */
   runCommand(options: CommandOptions): Promise<CommandResult>;
 }
@@ -78,6 +92,14 @@ export function createWorkspace(options: {
 
     viewImage(options) {
       return viewImage(sandbox, options);
+    },
+
+    searchFiles(options) {
+      return searchFiles(sandbox, options);
+    },
+
+    findFiles(options) {
+      return findFiles(sandbox, options);
     },
 
     async runCommand(request) {

@@ -11,10 +11,18 @@ import json
 import os
 import secrets
 import stat
+import subprocess
 import sys
+import threading
 
 MAX_EDGE = 2048
 PNG_MODES = {"RGB", "RGBA", "L", "LA", "P"}
+
+# The helper ships in the same runtime as ripgrep.
+RIPGREP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "rg")
+MAX_MATCHES = 200
+MAX_FILES = 1000
+MAX_LINE_CHARS = 500
 
 
 class OperationError(Exception):
@@ -147,11 +155,131 @@ def view_image(request):
     }
 
 
+def search_files(request):
+    """Returns up to MAX_MATCHES matching lines, sorted by path, skipping hidden and ignored files."""
+    args = ["--json"]
+
+    if request["ignoreCase"]:
+        args.append("--ignore-case")
+
+    if request["glob"] is not None:
+        args += glob_arguments(request["glob"])
+
+    # --regexp and -- keep a pattern or path starting with "-" from being read as a flag.
+    args += ["--regexp", request["pattern"], *path_arguments(request["path"])]
+
+    def parse(line):
+        message = json.loads(line)
+
+        if message["type"] != "match":
+            return None
+
+        data = message["data"]
+        text = ripgrep_text(data["lines"]).rstrip("\r\n")
+
+        if len(text) > MAX_LINE_CHARS:
+            text = text[:MAX_LINE_CHARS] + "…"
+
+        return {"path": ripgrep_text(data["path"]), "line": data["line_number"], "text": text}
+
+    matches, truncated = run_ripgrep(args, MAX_MATCHES, parse)
+    return {"matches": matches, "truncated": truncated}
+
+
+def find_files(request):
+    """Returns up to MAX_FILES paths matching a glob, sorted, skipping hidden and ignored files."""
+    args = ["--files", *glob_arguments(request["pattern"]), *path_arguments(request["path"])]
+
+    def parse(line):
+        return line.decode("utf-8", "replace").rstrip("\n")
+
+    paths, truncated = run_ripgrep(args, MAX_FILES, parse)
+    return {"paths": paths, "truncated": truncated}
+
+
+def glob_arguments(glob):
+    """rg includes any file a --glob matches, even a hidden one. The later "!.*" wins, so hidden
+    files and folders stay skipped. A .gitignore'd file the glob matches is still included."""
+    return ["--glob", glob, "--glob", "!.*"]
+
+
+def path_arguments(path):
+    """None searches the current folder (the workspace root), so results stay relative to it."""
+    if path is None:
+        return []
+
+    # Read the path the way rg will, so a missing or denied path gets its usual error
+    # instead of an empty result. The sandbox allows stat on denied paths, so stat isn't enough.
+    if os.path.isdir(path):
+        os.listdir(path)
+    else:
+        open(path, "rb").close()
+
+    return ["--", path]
+
+
+def ripgrep_text(value):
+    """rg's JSON gives text, or base64 bytes when the data isn't UTF-8."""
+    if "text" in value:
+        return value["text"]
+
+    return base64.b64decode(value["bytes"]).decode("utf-8", "replace")
+
+
+def run_ripgrep(args, limit, parse):
+    """Runs rg and keeps at most limit parsed items. Returns (items, truncated)."""
+    # --sort path keeps results stable. --no-require-git applies .gitignore even where
+    # .git is missing or hidden by the sandbox.
+    process = subprocess.Popen(
+        [RIPGREP, "--sort", "path", "--no-require-git", *args],
+        # With stdin as a pipe and no path, rg would search stdin instead of the folder.
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+    # Drain stderr in the background so rg can't block on a full stderr pipe.
+    stderr = []
+    drain = threading.Thread(target=lambda: stderr.append(process.stderr.read()))
+    drain.start()
+
+    items = []
+    truncated = False
+
+    for line in process.stdout:
+        item = parse(line)
+
+        if item is None:
+            continue
+
+        if len(items) == limit:
+            truncated = True
+            process.kill()
+            break
+
+        items.append(item)
+
+    process.stdout.close()
+    process.wait()
+    drain.join()
+    errors = stderr[0].decode("utf-8", "replace")
+
+    # Other errors, such as one unreadable file, still leave useful results.
+    if not truncated and process.returncode == 2 and (
+        "regex parse error" in errors or "error parsing glob" in errors
+    ):
+        raise OperationError("invalid_pattern", errors.strip())
+
+    return items, truncated
+
+
 OPERATIONS = {
     "read_file": read_file,
     "write_file": write_file,
     "edit_file": edit_file,
     "view_image": view_image,
+    "search_files": search_files,
+    "find_files": find_files,
 }
 
 
