@@ -11,13 +11,13 @@ through that entry point. The same direction applies to types and values.
 | Module | Responsibility |
 | --- | --- |
 | `cli` (planned) | Display the conversation and collect user input through the API |
-| `api` | Check readiness, assemble dependencies and open sessions |
+| `api` | Coordinate setup, check readiness and assemble the engine |
 | `session` | Coordinate runs and own the live conversation |
 | `context` | Decide what the model sees and when to shrink the conversation |
 | `tools` | Validate and execute calls |
 | `permissions` | Allow, deny or request approval for an action |
 | `prompts` | Supply text Protege adds to the conversation |
-| `knowledge` | Find relevant lessons from earlier sessions |
+| `knowledge` | Retrieve relevant lessons during a run |
 | `provider` | Translate model requests and responses |
 | `storage` | Persist history, manage holds and store artifacts |
 | `shell` | Manage the runtime and start processes |
@@ -35,6 +35,57 @@ Pass callbacks down when a lower module needs help from session. For example,
 a tool asks for approval through `ToolContext.ask`. Session queues the request
 and matches the answer by tool call ID. Subagents share this queue but keep
 their own histories. Requests are live only.
+
+## Architecture enforcement
+
+`src/architecture.test.ts` is the source of truth for allowed dependencies.
+Four Vitest tests check import direction, access through `index.ts`, ownership
+of restricted external dependencies and cycles in the allowed dependency map.
+Type imports and runtime imports follow the same rules across folders.
+
+## Startup and readiness (planned)
+
+Interactive clients and workers follow the same startup rules. The API resolves
+the home directory once and passes it to the modules that need it.
+
+- A private `checkReadiness()` checks home, configuration, database, runtime
+  and API key. It collects all problems with instructions for fixing each one.
+- `createEngine()` uses the validated settings and key to assemble the engine.
+  If anything is missing or outdated, it reports the problems. Normal startup
+  never installs software or migrates databases.
+- The user runs `protege setup` explicitly. `setup()` prepares the home folder,
+  takes the setup lock, repairs what it can and checks readiness again.
+  It reports anything requiring manual action, such as a missing API key.
+
+Home, database and runtime each have separate check and prepare functions.
+Reading a setting or key also validates it. Each loader returns a
+`LoadResult<T>` containing either the value or a problem, so the engine can
+reuse successful loads from its readiness check.
+
+## Configuration and validation
+
+`PROTEGE_HOME` overrides the default `~/.protege`. A missing or empty
+`protege.yaml` uses these defaults, as do omitted settings.
+
+```yaml
+knowledge:
+  retrieval: off
+tools:
+  search: off
+```
+
+Each setting independently accepts `off` or `protege`. Retrieval looks up
+existing knowledge during a run. Learning from past sessions is deferred
+to a separate background service that the user may initiate.
+
+Zod validates the parsed YAML at runtime, rejects unknown settings and
+supplies the inferred `Config` type. The planned tool validators will use
+Zod for incoming arguments. The existing JSON checks verify compatibility
+of declared types at compile time.
+
+Keep secrets out of YAML. The planned API key loader checks
+`PROTEGE_API_KEY` in the environment first, then the home folder's `.env`.
+Readiness checks for presence without contacting the provider.
 
 ## Following a conversation
 

@@ -7,15 +7,21 @@ the code well enough to maintain and extend it myself.
 
 ## How we build
 
-- Read ARCHITECTURE.md before making architectural changes.
-- Build incrementally, one coherent piece at a time.
+- Read ARCHITECTURE.md before architectural changes and update it
+  when we settle a decision.
+- Guide me through one coherent increment at a time. Give me code to
+  paste unless I ask you to make the changes. Explain unfamiliar
+  TypeScript and JavaScript concepts as they arise.
 - Before implementing, explain where the change fits, what owns the
   state, and how data flows through it.
 - Discuss meaningful design decisions and tradeoffs with me.
-  Challenge my assumptions when appropriate.
+  Challenge my assumptions and revisit decisions when a simpler design emerges.
 - Prefer simple, explicit, idiomatic TypeScript. Introduce abstractions
   when they solve a concrete problem.
-- Keep comments sparse. Let naming and structure explain the code.
+- Use short comments for intent and behavioral guarantees. Skip
+  decorative headings and comments that repeat the code.
+- Write and verify tests alongside each increment. Show how a test
+  catches a mistake when useful.
 - Avoid unrelated changes and premature implementations.
 
 ## After each increment

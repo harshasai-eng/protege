@@ -1,18 +1,112 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { parseDocument } from "yaml";
+import { z } from "zod";
+import { parseEnv } from "node:util";
+
+type LoadResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; problem: string };
+
 /** ~/.protege, or PROTEGE_HOME if set. No file access; api/ calls it once and passes it down */
-export function homeFolder(): string { throw new Error("not built yet"); }
+export function homeFolder(): string {
+  const home = process.env.PROTEGE_HOME;
 
-/** A problem line if protege.yaml can't be read or has a bad setting; none = fine (a missing file is fine) */
-export async function checkConfig(home: string): Promise<string | null> { throw new Error("not built yet"); }
+  return home ? resolve(home) : join(homedir(), ".protege");
+}
 
-export async function loadConfig(home: string): Promise<Config> { throw new Error("not built yet"); }
+const ConfigSchema = z.strictObject({
+  knowledge: z
+    .strictObject({
+      retrieval: z.enum(["off", "protege"]).default("off"),
+    })
+    .prefault({}),
 
-export type Config = {
-  knowledge: { enabled: boolean };
-  tools: { search: "off" | "protege" };
-};
+  tools: z
+    .strictObject({
+      search: z.enum(["off", "protege"]).default("off"),
+    })
+    .prefault({}),
+});
 
-/** A problem line if there's no key in PROTEGE_API_KEY or ~/.protege/.env; none = fine. Checks it's there, nothing more */
-export async function checkApiKey(home: string): Promise<string | null> { throw new Error("not built yet"); }
+export type Config = z.infer<typeof ConfigSchema>;
 
-/** The key: PROTEGE_API_KEY first, then .env */
-export async function loadApiKey(home: string): Promise<string> { throw new Error("not built yet"); }
+/** Reads protege.yaml and applies defaults. A missing or empty file is valid. */
+export async function loadConfig(home: string): Promise<LoadResult<Config>> {
+  const path = join(home, "protege.yaml");
+  let contents: string;
+
+  try {
+    contents = await readFile(path, "utf8");
+  } catch (error) {
+    if (isMissingFile(error)) {
+      return { ok: true, value: ConfigSchema.parse({}) };
+    }
+
+    return {
+      ok: false,
+      problem: `Cannot read ${path}. Check file permissions.`,
+    };
+  }
+
+  const document = parseDocument(contents);
+
+  if (document.errors.length > 0) {
+    return {
+      ok: false,
+      problem: `Invalid YAML in ${path}: ${document.errors[0]!.message}`,
+    };
+  }
+
+  const data: unknown = document.contents === null ? {} : document.toJS();
+  const result = ConfigSchema.safeParse(data);
+
+  if (!result.success) {
+    const issue = result.error.issues[0]!;
+    const setting = issue.path.join(".");
+
+    return {
+      ok: false,
+      problem: `Invalid ${setting || "configuration"} in ${path}: ${issue.message}`,
+    };
+  }
+
+  return { ok: true, value: result.data };
+}
+
+/** Environment takes precedence over .env. Checks presence only. */
+export async function loadApiKey(home: string): Promise<LoadResult<string>> {
+  const key = process.env.PROTEGE_API_KEY?.trim();
+
+  if (key) {
+    return { ok: true, value: key };
+  }
+
+  const path = join(home, ".env");
+
+  try {
+    const contents = await readFile(path, "utf8");
+    const fileKey = parseEnv(contents).PROTEGE_API_KEY?.trim();
+
+    if (fileKey) {
+      return { ok: true, value: fileKey };
+    }
+  } catch (error) {
+    if (!isMissingFile(error)) {
+      return {
+        ok: false,
+        problem: `Cannot read ${path}. Check file permissions.`,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    problem: `Set PROTEGE_API_KEY in your environment or in ${path}.`,
+  };
+}
+
+function isMissingFile(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
