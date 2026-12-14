@@ -3,11 +3,14 @@ import type { ProtegePaths } from "../config/index.ts";
 import {
   editFile,
   readFile,
+  viewImage,
   writeFile,
   type EditFileOptions,
   type FileContent,
   type FileResult,
+  type ImageContent,
   type ReadFileOptions,
+  type ViewImageOptions,
   type WriteFileOptions,
 } from "./file-operations.ts";
 import { runSandboxed } from "./sandbox.ts";
@@ -18,7 +21,9 @@ export type {
   FileContent,
   FileError,
   FileResult,
+  ImageContent,
   ReadFileOptions,
+  ViewImageOptions,
   WriteFileOptions,
 } from "./file-operations.ts";
 
@@ -33,6 +38,8 @@ export interface Workspace {
   /** Replaces the single exact occurrence of oldText, following the file's line endings.
    *  Writes through a temp file and rename, so the file is never half-written. */
   editFile(options: EditFileOptions): Promise<FileResult<null>>;
+  /** Returns the image upright, at most 2048 px on its long edge, as PNG or JPEG without metadata. */
+  viewImage(options: ViewImageOptions): Promise<FileResult<ImageContent>>;
   /** Cancel the entire process group. Refuse to start if required restrictions are unavailable. */
   runCommand(options: CommandOptions): Promise<CommandResult>;
 }
@@ -67,6 +74,10 @@ export function createWorkspace(options: {
 
     editFile(options) {
       return editFile(sandbox, options);
+    },
+
+    viewImage(options) {
+      return viewImage(sandbox, options);
     },
 
     async runCommand(request) {

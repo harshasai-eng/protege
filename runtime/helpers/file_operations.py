@@ -5,15 +5,20 @@ Expected failures are responses. Anything else crashes with a traceback on
 stderr and a non-zero exit, which the caller treats as an internal error.
 """
 
+import base64
+import io
 import json
 import os
 import secrets
 import stat
 import sys
 
+MAX_EDGE = 2048
+PNG_MODES = {"RGB", "RGBA", "L", "LA", "P"}
 
-class EditError(Exception):
-    """An expected edit failure with its response code."""
+
+class OperationError(Exception):
+    """An expected failure with its response code."""
 
     def __init__(self, code, message):
         super().__init__(message)
@@ -74,10 +79,10 @@ def edit_file(request):
     count = text.count(old)
 
     if count == 0:
-        raise EditError("no_match", "The text to replace was not found")
+        raise OperationError("no_match", "The text to replace was not found")
 
     if count > 1:
-        raise EditError(
+        raise OperationError(
             "ambiguous_match",
             f"The text to replace occurs {count} times; include more surrounding text",
         )
@@ -105,7 +110,49 @@ def replace_file(target, content):
         raise
 
 
-OPERATIONS = {"read_file": read_file, "write_file": write_file, "edit_file": edit_file}
+def view_image(request):
+    """Returns the image upright, at most MAX_EDGE px on its long edge, as JPEG or PNG without metadata."""
+    # Imported here so text operations don't pay for loading Pillow.
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    try:
+        image = Image.open(request["path"])
+    except UnidentifiedImageError:
+        raise OperationError("not_image", "File is not an image Protege can read")
+    except Image.DecompressionBombError:
+        raise OperationError("too_large", "Image has too many pixels")
+
+    source_format = image.format
+    image = ImageOps.exif_transpose(image)
+    image.thumbnail((MAX_EDGE, MAX_EDGE))
+
+    buffer = io.BytesIO()
+
+    if source_format == "JPEG":
+        if image.mode != "RGB":
+            image = image.convert("RGB")
+        image.save(buffer, format="JPEG", quality=85)
+        media_type = "image/jpeg"
+    else:
+        if image.mode not in PNG_MODES:
+            image = image.convert("RGBA")
+        image.save(buffer, format="PNG")
+        media_type = "image/png"
+
+    return {
+        "mediaType": media_type,
+        "data": base64.b64encode(buffer.getvalue()).decode("ascii"),
+        "width": image.width,
+        "height": image.height,
+    }
+
+
+OPERATIONS = {
+    "read_file": read_file,
+    "write_file": write_file,
+    "edit_file": edit_file,
+    "view_image": view_image,
+}
 
 
 def failure(code, message):
@@ -118,7 +165,7 @@ def main():
 
     try:
         response = {"ok": True, "value": operation(request)}
-    except EditError as error:
+    except OperationError as error:
         response = failure(error.code, error.message)
     except FileNotFoundError:
         response = failure("not_found", "No such file")

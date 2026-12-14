@@ -99,6 +99,11 @@ uses `\r\n`, it converts the edit's line endings to match. It writes a
 temp file beside the target and renames it over, so an existing file is
 never half-written.
 
+`view_image` normalizes with Pillow. The image comes back upright, at most
+2048 px on its long edge, as JPEG for JPEG sources and PNG otherwise, without
+metadata. The JSON response carries it as base64. Output over the limit is
+`too_large`, never a partial image.
+
 ## Architecture enforcement
 
 `src/architecture.test.ts` is the source of truth for allowed dependencies.

@@ -14,6 +14,7 @@ export type FileError = {
     | "not_a_directory"
     | "no_match"
     | "ambiguous_match"
+    | "not_image"
     | "too_large"
     | "timeout"
     | "cancelled";
@@ -55,6 +56,20 @@ export type EditFileOptions = {
   signal: AbortSignal;
 };
 
+export type ViewImageOptions = {
+  /** Relative to the workspace root, or absolute */
+  path: string;
+  signal: AbortSignal;
+};
+
+/** Upright, at most 2048 px on the long edge, without metadata. */
+export type ImageContent = {
+  mediaType: "image/png" | "image/jpeg";
+  bytes: Uint8Array;
+  width: number;
+  height: number;
+};
+
 const helperError = z.object({
   code: z.enum([
     "not_found",
@@ -65,6 +80,8 @@ const helperError = z.object({
     "not_a_directory",
     "no_match",
     "ambiguous_match",
+    "not_image",
+    "too_large",
   ]),
   message: z.string(),
 });
@@ -73,6 +90,19 @@ const fileContent = z.object({
   content: z.string(),
   totalLines: z.number().int().nonnegative(),
 });
+
+// The wire carries base64 text; callers get bytes.
+const imageContent = z
+  .object({
+    mediaType: z.enum(["image/png", "image/jpeg"]),
+    data: z.base64(),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+  })
+  .transform(({ data, ...image }): ImageContent => ({
+    ...image,
+    bytes: Buffer.from(data, "base64"),
+  }));
 
 export function readFile(
   sandbox: SandboxOptions,
@@ -112,6 +142,20 @@ export function editFile(
     sandbox,
     { operation: "edit_file", path, oldText, newText },
     z.null(),
+    signal,
+  );
+}
+
+export function viewImage(
+  sandbox: SandboxOptions,
+  options: ViewImageOptions,
+): Promise<FileResult<ImageContent>> {
+  const { path, signal } = options;
+
+  return runFileOperation(
+    sandbox,
+    { operation: "view_image", path },
+    imageContent,
     signal,
   );
 }

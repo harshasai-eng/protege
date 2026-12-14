@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
   chmod,
@@ -227,6 +228,75 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
 
       test("reports a missing file", async () => {
         expect(await edit("a", "b")).toMatchObject({ ok: false, error: { code: "not_found" } });
+      }, 10000);
+    });
+
+    describe("viewImage", () => {
+      /** Creates a fixture with the managed Pillow, outside the sandbox. */
+      function makeImage(name: string, code: string): void {
+        execFileSync(python, [
+          "-I", "-B", "-c",
+          `import sys\nfrom PIL import Image\npath = sys.argv[1]\n${code}`,
+          join(workspace.id, name),
+        ]);
+      }
+
+      function view(path: string) {
+        return workspace.viewImage({ path, signal: new AbortController().signal });
+      }
+
+      test("returns a small PNG at its original size", async () => {
+        makeImage("logo.png", `Image.new("RGBA", (10, 5), (255, 0, 0, 128)).save(path)`);
+        const result = await view("logo.png");
+
+        expect(result).toMatchObject({
+          ok: true,
+          value: { mediaType: "image/png", width: 10, height: 5 },
+        });
+        const signature = [0x89, 0x50, 0x4e, 0x47];
+        expect(result.ok && [...result.value.bytes.subarray(0, 4)]).toEqual(signature);
+      }, 10000);
+
+      test("shrinks a large JPEG to 2048 px on its long edge", async () => {
+        makeImage("photo.jpg", `Image.new("RGB", (4000, 1000), "blue").save(path)`);
+        expect(await view("photo.jpg")).toMatchObject({
+          ok: true,
+          value: { mediaType: "image/jpeg", width: 2048, height: 512 },
+        });
+      }, 10000);
+
+      test("turns a sideways photo upright", async () => {
+        makeImage(
+          "phone.jpg",
+          `exif = Image.Exif()\nexif[0x0112] = 6\nImage.new("RGB", (200, 100)).save(path, exif=exif)`,
+        );
+        expect(await view("phone.jpg")).toMatchObject({
+          ok: true,
+          value: { width: 100, height: 200 },
+        });
+      }, 10000);
+
+      test("converts other formats to PNG", async () => {
+        makeImage("scan.bmp", `Image.new("RGB", (30, 20), "white").save(path)`);
+        expect(await view("scan.bmp")).toMatchObject({
+          ok: true,
+          value: { mediaType: "image/png", width: 30, height: 20 },
+        });
+      }, 10000);
+
+      test("reports files that aren't images", async () => {
+        await writeFile(join(workspace.id, "notes.txt"), "not an image");
+        expect(await view("notes.txt")).toMatchObject({ ok: false, error: { code: "not_image" } });
+        expect(await view("missing.png")).toMatchObject({ ok: false, error: { code: "not_found" } });
+      }, 20000);
+
+      test("applies the sandbox's protected paths", async () => {
+        await mkdir(join(workspace.id, ".git"));
+        makeImage(".git/logo.png", `Image.new("RGB", (4, 4)).save(path)`);
+        expect(await view(".git/logo.png")).toMatchObject({
+          ok: false,
+          error: { code: "permission_denied" },
+        });
       }, 10000);
     });
   },
