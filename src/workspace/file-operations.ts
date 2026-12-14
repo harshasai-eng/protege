@@ -12,6 +12,8 @@ export type FileError = {
     | "not_text"
     | "already_exists"
     | "not_a_directory"
+    | "no_match"
+    | "ambiguous_match"
     | "too_large"
     | "timeout"
     | "cancelled";
@@ -44,6 +46,15 @@ export type WriteFileOptions = {
   signal: AbortSignal;
 };
 
+export type EditFileOptions = {
+  /** Relative to the workspace root, or absolute */
+  path: string;
+  /** Must occur exactly once. \n matches \r\n in a file that uses \r\n. */
+  oldText: string;
+  newText: string;
+  signal: AbortSignal;
+};
+
 const helperError = z.object({
   code: z.enum([
     "not_found",
@@ -52,6 +63,8 @@ const helperError = z.object({
     "not_text",
     "already_exists",
     "not_a_directory",
+    "no_match",
+    "ambiguous_match",
   ]),
   message: z.string(),
 });
@@ -84,6 +97,20 @@ export function writeFile(
   return runFileOperation(
     sandbox,
     { operation: "write_file", path, content },
+    z.null(),
+    signal,
+  );
+}
+
+export function editFile(
+  sandbox: SandboxOptions,
+  options: EditFileOptions,
+): Promise<FileResult<null>> {
+  const { path, oldText, newText, signal } = options;
+
+  return runFileOperation(
+    sandbox,
+    { operation: "edit_file", path, oldText, newText },
     z.null(),
     signal,
   );

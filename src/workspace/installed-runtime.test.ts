@@ -1,5 +1,17 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -156,6 +168,66 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         expect(existsSync(join(workspace.id, ".git"))).toBe(false);
         expect(existsSync(outside)).toBe(false);
       }, 20000);
+    });
+
+    describe("editFile", () => {
+      const file = () => join(workspace.id, "notes.txt");
+
+      function edit(oldText: string, newText: string, target?: Workspace, path = "notes.txt") {
+        return (target ?? createWorkspace({ workspaceId: workspace.id, paths, access: "read_write" }))
+          .editFile({ path, oldText, newText, signal: new AbortController().signal });
+      }
+
+      test("replaces the single match and leaves the rest unchanged", async () => {
+        await writeFile(file(), "alpha\nbeta\ngamma");
+        expect(await edit("beta", "BETA")).toEqual({ ok: true, value: null });
+        expect(await readFile(file(), "utf8")).toBe("alpha\nBETA\ngamma");
+      }, 10000);
+
+      test("reports text that isn't there", async () => {
+        await writeFile(file(), "alpha");
+        expect(await edit("beta", "BETA")).toMatchObject({ ok: false, error: { code: "no_match" } });
+        expect(await readFile(file(), "utf8")).toBe("alpha");
+      }, 10000);
+
+      test("refuses text that occurs more than once", async () => {
+        await writeFile(file(), "total\ntotal\n");
+        const result = await edit("total", "sum");
+        expect(result).toMatchObject({ ok: false, error: { code: "ambiguous_match" } });
+        expect(!result.ok && result.error.message).toContain("2 times");
+        expect(await readFile(file(), "utf8")).toBe("total\ntotal\n");
+      }, 10000);
+
+      test("follows the file's CRLF line endings", async () => {
+        await writeFile(file(), "one\r\ntwo\r\nthree\r\n");
+        expect(await edit("two\nthree", "2\n3")).toEqual({ ok: true, value: null });
+        expect(await readFile(file(), "utf8")).toBe("one\r\n2\r\n3\r\n");
+      }, 10000);
+
+      test("keeps the file's mode and edits through a symlink", async () => {
+        await writeFile(file(), "echo old");
+        await chmod(file(), 0o755);
+        await symlink(file(), join(workspace.id, "link.txt"));
+
+        expect(await edit("old", "new", undefined, "link.txt")).toEqual({ ok: true, value: null });
+        expect(await readFile(file(), "utf8")).toBe("echo new");
+        expect((await stat(file())).mode & 0o777).toBe(0o755);
+        expect((await lstat(join(workspace.id, "link.txt"))).isSymbolicLink()).toBe(true);
+      }, 10000);
+
+      test("changes nothing in a read-only workspace", async () => {
+        await writeFile(file(), "alpha");
+        expect(await edit("alpha", "beta", workspace)).toMatchObject({
+          ok: false,
+          error: { code: "permission_denied" },
+        });
+        expect(await readFile(file(), "utf8")).toBe("alpha");
+        expect(await readdir(workspace.id)).toEqual(["notes.txt"]);
+      }, 10000);
+
+      test("reports a missing file", async () => {
+        expect(await edit("a", "b")).toMatchObject({ ok: false, error: { code: "not_found" } });
+      }, 10000);
     });
   },
 );

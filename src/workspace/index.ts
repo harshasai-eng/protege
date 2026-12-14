@@ -1,8 +1,10 @@
 import { resolve } from "node:path";
 import type { ProtegePaths } from "../config/index.ts";
 import {
+  editFile,
   readFile,
   writeFile,
+  type EditFileOptions,
   type FileContent,
   type FileResult,
   type ReadFileOptions,
@@ -12,6 +14,7 @@ import { runSandboxed } from "./sandbox.ts";
 
 export { checkRuntime, runtimePaths, RUNTIME_VERSION } from "./runtime.ts";
 export type {
+  EditFileOptions,
   FileContent,
   FileError,
   FileResult,
@@ -27,6 +30,9 @@ export interface Workspace {
   readFile(options: ReadFileOptions): Promise<FileResult<FileContent>>;
   /** Creates a new UTF-8 file and any missing parent folders. Never overwrites an existing path. */
   writeFile(options: WriteFileOptions): Promise<FileResult<null>>;
+  /** Replaces the single exact occurrence of oldText, following the file's line endings.
+   *  Writes through a temp file and rename, so the file is never half-written. */
+  editFile(options: EditFileOptions): Promise<FileResult<null>>;
   /** Cancel the entire process group. Refuse to start if required restrictions are unavailable. */
   runCommand(options: CommandOptions): Promise<CommandResult>;
 }
@@ -57,6 +63,10 @@ export function createWorkspace(options: {
 
     writeFile(options) {
       return writeFile(sandbox, options);
+    },
+
+    editFile(options) {
+      return editFile(sandbox, options);
     },
 
     async runCommand(request) {

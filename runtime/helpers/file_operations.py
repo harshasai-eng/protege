@@ -7,7 +7,18 @@ stderr and a non-zero exit, which the caller treats as an internal error.
 
 import json
 import os
+import secrets
+import stat
 import sys
+
+
+class EditError(Exception):
+    """An expected edit failure with its response code."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
 
 
 def read_file(request):
@@ -45,7 +56,56 @@ def write_file(request):
     return None
 
 
-OPERATIONS = {"read_file": read_file, "write_file": write_file}
+def edit_file(request):
+    """Replaces the single exact occurrence of oldText, following the file's line endings."""
+    # Editing through a symlink changes the file it points to and keeps the link.
+    target = os.path.realpath(request["path"])
+    old = request["oldText"]
+    new = request["newText"]
+
+    with open(target, encoding="utf-8", newline="") as file:
+        text = file.read()
+
+    if "\r\n" in text:
+        # Normalize first so text the model already sent with \r\n doesn't become \r\r\n.
+        old = old.replace("\r\n", "\n").replace("\n", "\r\n")
+        new = new.replace("\r\n", "\n").replace("\n", "\r\n")
+
+    count = text.count(old)
+
+    if count == 0:
+        raise EditError("no_match", "The text to replace was not found")
+
+    if count > 1:
+        raise EditError(
+            "ambiguous_match",
+            f"The text to replace occurs {count} times; include more surrounding text",
+        )
+
+    replace_file(target, text.replace(old, new, 1))
+    return None
+
+
+def replace_file(target, content):
+    """Writes a sibling temp file and renames it over target, so target is never half-written."""
+    directory, name = os.path.split(target)
+    temp = os.path.join(directory, f".{name}.protege-{secrets.token_hex(4)}")
+
+    try:
+        with open(temp, "x", encoding="utf-8", newline="") as file:
+            file.write(content)
+
+        os.chmod(temp, stat.S_IMODE(os.stat(target).st_mode))
+        os.replace(temp, target)
+    except BaseException:
+        try:
+            os.remove(temp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+OPERATIONS = {"read_file": read_file, "write_file": write_file, "edit_file": edit_file}
 
 
 def failure(code, message):
@@ -58,6 +118,8 @@ def main():
 
     try:
         response = {"ok": True, "value": operation(request)}
+    except EditError as error:
+        response = failure(error.code, error.message)
     except FileNotFoundError:
         response = failure("not_found", "No such file")
     except FileExistsError:

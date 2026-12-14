@@ -94,6 +94,11 @@ never overwrites an existing path. Changes to existing files go through
 `edit_file`. Any change to the helper protocol bumps `RUNTIME_VERSION`, so
 `checkRuntime()` rejects an installed runtime with an older helper.
 
+`edit_file` replaces one exact occurrence of the old text. In a file that
+uses `\r\n`, it converts the edit's line endings to match. It writes a
+temp file beside the target and renames it over, so an existing file is
+never half-written.
+
 ## Architecture enforcement
 
 `src/architecture.test.ts` is the source of truth for allowed dependencies.
