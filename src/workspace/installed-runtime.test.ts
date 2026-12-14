@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -100,6 +100,62 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
           await workspace.readFile({ path: "notes.txt", offset: 1, limit: null, signal: controller.signal }),
         ).toMatchObject({ ok: false, error: { code: "cancelled" } });
       });
+    });
+
+    describe("writeFile", () => {
+      function write(target: Workspace, path: string, content: string) {
+        return target.writeFile({ path, content, signal: new AbortController().signal });
+      }
+
+      function writable(): Workspace {
+        return createWorkspace({ workspaceId: workspace.id, paths, access: "read_write" });
+      }
+
+      test("creates a file and its missing parents with the exact content", async () => {
+        expect(await write(writable(), "reports/2026/q1.md", "a\r\nb ü\n")).toEqual({
+          ok: true,
+          value: null,
+        });
+        expect(await readFile(join(workspace.id, "reports/2026/q1.md"), "utf8")).toBe("a\r\nb ü\n");
+      }, 10000);
+
+      test("never overwrites an existing file", async () => {
+        await writeFile(join(workspace.id, "notes.txt"), "original");
+        expect(await write(writable(), "notes.txt", "replaced")).toMatchObject({
+          ok: false,
+          error: { code: "already_exists" },
+        });
+        expect(await readFile(join(workspace.id, "notes.txt"), "utf8")).toBe("original");
+      }, 10000);
+
+      test("reports a parent that is a file", async () => {
+        await writeFile(join(workspace.id, "notes.txt"), "");
+        expect(await write(writable(), "notes.txt/inner.txt", "")).toMatchObject({
+          ok: false,
+          error: { code: "not_a_directory" },
+        });
+      }, 10000);
+
+      test("creates nothing in a read-only workspace", async () => {
+        expect(await write(workspace, "plan.md", "draft")).toMatchObject({
+          ok: false,
+          error: { code: "permission_denied" },
+        });
+        expect(existsSync(join(workspace.id, "plan.md"))).toBe(false);
+      }, 10000);
+
+      test("applies the sandbox's protected and outside paths", async () => {
+        const outside = join(paths.home, `protege-write-test-${Date.now()}.txt`);
+        const denied = { ok: false, error: { code: "permission_denied" } };
+
+        expect(await write(writable(), ".env", "SECRET=1")).toMatchObject(denied);
+        expect(await write(writable(), ".git/config", "")).toMatchObject(denied);
+        expect(await write(writable(), outside, "")).toMatchObject(denied);
+
+        expect(existsSync(join(workspace.id, ".env"))).toBe(false);
+        expect(existsSync(join(workspace.id, ".git"))).toBe(false);
+        expect(existsSync(outside)).toBe(false);
+      }, 20000);
     });
   },
 );

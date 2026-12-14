@@ -6,6 +6,7 @@ stderr and a non-zero exit, which the caller treats as an internal error.
 """
 
 import json
+import os
 import sys
 
 
@@ -25,7 +26,26 @@ def read_file(request):
     return {"content": "".join(lines), "totalLines": total}
 
 
-OPERATIONS = {"read_file": read_file}
+def write_file(request):
+    """Creates a new UTF-8 file and any missing parent folders. Never overwrites."""
+    path = request["path"]
+    parent = os.path.dirname(path)
+
+    if parent:
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except FileExistsError:
+            # Part of the parent path is a file, not the target already existing.
+            raise NotADirectoryError(parent)
+
+    # "x" creates exclusively: it fails if anything, even a symlink, is at the path.
+    with open(path, "x", encoding="utf-8", newline="") as file:
+        file.write(request["content"])
+
+    return None
+
+
+OPERATIONS = {"read_file": read_file, "write_file": write_file}
 
 
 def failure(code, message):
@@ -40,6 +60,10 @@ def main():
         response = {"ok": True, "value": operation(request)}
     except FileNotFoundError:
         response = failure("not_found", "No such file")
+    except FileExistsError:
+        response = failure("already_exists", "A file already exists at this path")
+    except NotADirectoryError:
+        response = failure("not_a_directory", "A parent of this path is a file")
     except IsADirectoryError:
         response = failure("is_directory", "Path is a directory")
     except PermissionError:

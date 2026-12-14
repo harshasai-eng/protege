@@ -89,6 +89,11 @@ validates every response. Output over the sandbox limit is reported as
 `too_large` without parsing. Every operation pays the sandbox startup cost
 (about 200 ms).
 
+`write_file` creates a new UTF-8 file and any missing parent folders. It
+never overwrites an existing path. Changes to existing files go through
+`edit_file`. Any change to the helper protocol bumps `RUNTIME_VERSION`, so
+`checkRuntime()` rejects an installed runtime with an older helper.
+
 ## Architecture enforcement
 
 `src/architecture.test.ts` is the source of truth for allowed dependencies.

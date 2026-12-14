@@ -1,10 +1,23 @@
 import { resolve } from "node:path";
 import type { ProtegePaths } from "../config/index.ts";
-import { readFile, type FileContent, type FileResult, type ReadFileOptions } from "./file-operations.ts";
+import {
+  readFile,
+  writeFile,
+  type FileContent,
+  type FileResult,
+  type ReadFileOptions,
+  type WriteFileOptions,
+} from "./file-operations.ts";
 import { runSandboxed } from "./sandbox.ts";
 
 export { checkRuntime, runtimePaths, RUNTIME_VERSION } from "./runtime.ts";
-export type { FileContent, FileError, FileResult, ReadFileOptions } from "./file-operations.ts";
+export type {
+  FileContent,
+  FileError,
+  FileResult,
+  ReadFileOptions,
+  WriteFileOptions,
+} from "./file-operations.ts";
 
 export type WorkspaceAccess = "read_only" | "read_write";
 
@@ -12,7 +25,8 @@ export interface Workspace {
   readonly id: string;
   /** Reads UTF-8 text inside the sandbox, under the same restrictions as runCommand. */
   readFile(options: ReadFileOptions): Promise<FileResult<FileContent>>;
-  writeFile(path: string, data: Uint8Array): Promise<void>;
+  /** Creates a new UTF-8 file and any missing parent folders. Never overwrites an existing path. */
+  writeFile(options: WriteFileOptions): Promise<FileResult<null>>;
   /** Cancel the entire process group. Refuse to start if required restrictions are unavailable. */
   runCommand(options: CommandOptions): Promise<CommandResult>;
 }
@@ -41,7 +55,9 @@ export function createWorkspace(options: {
       return readFile(sandbox, options);
     },
 
-    async writeFile() { throw new Error("not built yet"); },
+    writeFile(options) {
+      return writeFile(sandbox, options);
+    },
 
     async runCommand(request) {
       const result = await runSandboxed(sandbox, request);

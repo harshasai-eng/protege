@@ -10,6 +10,8 @@ export type FileError = {
     | "is_directory"
     | "permission_denied"
     | "not_text"
+    | "already_exists"
+    | "not_a_directory"
     | "too_large"
     | "timeout"
     | "cancelled";
@@ -34,8 +36,23 @@ export type ReadFileOptions = {
 /** Lines keep their original endings. */
 export type FileContent = { content: string; totalLines: number };
 
+export type WriteFileOptions = {
+  /** Relative to the workspace root, or absolute */
+  path: string;
+  /** Written exactly as given, as UTF-8 */
+  content: string;
+  signal: AbortSignal;
+};
+
 const helperError = z.object({
-  code: z.enum(["not_found", "is_directory", "permission_denied", "not_text"]),
+  code: z.enum([
+    "not_found",
+    "is_directory",
+    "permission_denied",
+    "not_text",
+    "already_exists",
+    "not_a_directory",
+  ]),
   message: z.string(),
 });
 
@@ -54,6 +71,20 @@ export function readFile(
     sandbox,
     { operation: "read_file", path, offset, limit },
     fileContent,
+    signal,
+  );
+}
+
+export function writeFile(
+  sandbox: SandboxOptions,
+  options: WriteFileOptions,
+): Promise<FileResult<null>> {
+  const { path, content, signal } = options;
+
+  return runFileOperation(
+    sandbox,
+    { operation: "write_file", path, content },
+    z.null(),
     signal,
   );
 }
