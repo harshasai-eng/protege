@@ -20,7 +20,7 @@ import { developmentPaths } from "../config/index.ts";
 import { createWorkspace, runtimePaths, type Workspace } from "./index.ts";
 
 const paths = developmentPaths();
-const { python } = runtimePaths(paths.runtime);
+const { python, fileOperations } = runtimePaths(paths.runtime);
 
 // File operations run the installed helper; a fresh checkout skips them until it's installed.
 describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
@@ -132,14 +132,24 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         expect(await readFile(join(workspace.id, "reports/2026/q1.md"), "utf8")).toBe("a\r\nb ü\n");
       }, 10000);
 
-      test("replaces an existing file, keeping its permissions and leaving no temp file", async () => {
+      test("creates a file with the permissions allowed by the process umask", async () => {
+        const result = execFileSync("/bin/sh", ["-c", 'umask 027 && exec "$@"', "sh", python, "-I", "-B", fileOperations], {
+          cwd: workspace.id,
+          input: JSON.stringify({ operation: "write_file", path: "report.md", content: "draft" }),
+          encoding: "utf8",
+        });
+        expect(JSON.parse(result)).toEqual({ ok: true, value: null });
+        expect((await stat(join(workspace.id, "report.md"))).mode & 0o777).toBe(0o640);
+      });
+
+      test.each([0o600, 0o755])("preserves mode %i when replacing a file", async mode => {
         const file = join(workspace.id, "run.sh");
         await writeFile(file, "echo old");
-        await chmod(file, 0o755);
+        await chmod(file, mode);
 
         expect(await write(writable(), "run.sh", "echo new")).toEqual({ ok: true, value: null });
         expect(await readFile(file, "utf8")).toBe("echo new");
-        expect((await stat(file)).mode & 0o777).toBe(0o755);
+        expect((await stat(file)).mode & 0o777).toBe(mode);
         expect(await readdir(workspace.id)).toEqual(["run.sh"]);
       }, 10000);
 
@@ -158,6 +168,8 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
           ok: false,
           error: { code: "is_directory" },
         });
+        expect((await stat(join(workspace.id, "folder"))).isDirectory()).toBe(true);
+        expect(await readdir(workspace.id)).toEqual(["folder"]);
       }, 10000);
 
       test("reports a parent that is a file", async () => {

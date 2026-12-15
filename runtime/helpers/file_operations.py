@@ -9,10 +9,10 @@ import base64
 import io
 import json
 import os
-import secrets
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 
 MAX_EDGE = 2048
@@ -112,18 +112,21 @@ def edit_file(request):
 
 def replace_file(target, content):
     """Writes a sibling temp file and renames it over target, so target is never half-written."""
-    directory, name = os.path.split(target)
-    temp = os.path.join(directory, f".{name}.protege-{secrets.token_hex(4)}")
+    fd, temp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".protege-")
 
     try:
-        with open(temp, "x", encoding="utf-8", newline="") as file:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as file:
             file.write(content)
 
         try:
-            os.chmod(temp, stat.S_IMODE(os.stat(target).st_mode))
+            mode = stat.S_IMODE(os.stat(target).st_mode)
         except FileNotFoundError:
-            pass  # A new file keeps the default mode from the umask.
+            # Reading the umask requires setting it briefly in this one-operation process.
+            mask = os.umask(0o077)
+            os.umask(mask)
+            mode = 0o666 & ~mask
 
+        os.chmod(temp, mode)
         os.replace(temp, target)
     except BaseException:
         try:

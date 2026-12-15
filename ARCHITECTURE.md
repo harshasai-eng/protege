@@ -108,8 +108,10 @@ uses `\r\n`, it converts the edit's line endings to match. Uniqueness uses a
 non-overlapping count, like other harnesses: text that overlaps itself, such
 as `aa` in `aaa`, counts once and the first match is replaced.
 
-Both write a temp file beside the target and rename it over, so a file is
-never half-written: the rename swaps the old content for the new in one step.
+Both write a private temporary file beside the target. Once writing finishes,
+the helper applies the target's existing permissions, or the ordinary file
+permissions allowed by the process umask for a new file. A single rename
+then publishes the complete contents.
 A killed helper can leave a hidden temp file behind, never a partial target.
 Both follow symlinks to the file they point to.
 
