@@ -23,6 +23,7 @@ RIPGREP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", 
 MAX_MATCHES = 200
 MAX_FILES = 1000
 MAX_LINE_CHARS = 500
+MAX_WARNING_BYTES = 4096
 # A resource guard, not a context limit: capToolOutput decides what the model sees.
 MAX_READ_BYTES = 1024 * 1024
 
@@ -207,8 +208,8 @@ def search_files(request):
 
         return {"path": ripgrep_text(data["path"]), "line": data["line_number"], "text": text}
 
-    matches, truncated = run_ripgrep(args, MAX_MATCHES, parse)
-    return {"matches": matches, "truncated": truncated}
+    matches, truncated, warning = run_ripgrep(args, MAX_MATCHES, parse)
+    return {"matches": matches, "truncated": truncated, "warning": warning}
 
 
 def find_files(request):
@@ -218,8 +219,8 @@ def find_files(request):
     def parse(line):
         return line.decode("utf-8", "replace").rstrip("\n")
 
-    paths, truncated = run_ripgrep(args, MAX_FILES, parse)
-    return {"paths": paths, "truncated": truncated}
+    paths, truncated, warning = run_ripgrep(args, MAX_FILES, parse)
+    return {"paths": paths, "truncated": truncated, "warning": warning}
 
 
 def glob_arguments(glob):
@@ -252,7 +253,7 @@ def ripgrep_text(value):
 
 
 def run_ripgrep(args, limit, parse):
-    """Runs rg and keeps at most limit parsed items. Returns (items, truncated)."""
+    """Runs rg and keeps at most limit parsed items. Returns (items, truncated, warning)."""
     # --sort path keeps results stable. --no-require-git applies .gitignore even where
     # .git is missing or hidden by the sandbox.
     process = subprocess.Popen(
@@ -264,8 +265,14 @@ def run_ripgrep(args, limit, parse):
     )
 
     # Drain stderr in the background so rg can't block on a full stderr pipe.
-    stderr = []
-    drain = threading.Thread(target=lambda: stderr.append(process.stderr.read()))
+    stderr = bytearray()
+
+    def drain_stderr():
+        stderr.extend(process.stderr.read(MAX_WARNING_BYTES))
+        while process.stderr.read(65536):
+            pass  # Discard the rest so the diagnostic stays bounded.
+
+    drain = threading.Thread(target=drain_stderr)
     drain.start()
 
     items = []
@@ -287,15 +294,18 @@ def run_ripgrep(args, limit, parse):
     process.stdout.close()
     process.wait()
     drain.join()
-    errors = stderr[0].decode("utf-8", "replace")
+    warning = stderr.decode("utf-8", "replace").rstrip() or None
 
     # Other errors, such as one unreadable file, still leave useful results.
-    if not truncated and process.returncode == 2 and (
-        "regex parse error" in errors or "error parsing glob" in errors
+    if process.returncode == 2 and warning and (
+        warning.startswith(("rg: regex parse error:", "rg: error parsing glob"))
     ):
-        raise OperationError("invalid_pattern", errors.strip())
+        raise OperationError("invalid_pattern", warning)
 
-    return items, truncated
+    if not truncated and process.returncode not in (0, 1) and not warning:
+        warning = f"ripgrep exited with code {process.returncode}"
+
+    return items, truncated, warning
 
 
 OPERATIONS = {

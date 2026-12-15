@@ -126,8 +126,10 @@ skip hidden files and anything in `.gitignore` or `.ignore`, even outside a
 git repository. A glob is an rg override: it can include an ignored file it
 matches. A trailing `!.*` glob keeps hidden files out regardless. Every
 protected name is hidden, so searches avoid sandbox denials. `grep` returns at most 200 matching lines, each trimmed to 500
-characters, and `glob` at most 1,000 paths. A `truncated` flag marks a
-partial result: unlike an image, a partial list is still useful.
+characters, and `glob` at most 1,000 paths. Both tools set `truncated` when they reach their result cap and find another match.
+They keep the results found so far and return the first 4 KiB of ripgrep's
+diagnostic in `warning`, or null on a clean search. A silent failure reports
+the exit code. Invalid patterns return an error.
 
 `capToolOutput` limits each tool output for the model's context. Each tool
 chooses what happens over the limit. `run_command` output may not be

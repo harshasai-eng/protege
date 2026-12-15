@@ -82,6 +82,7 @@ export type SearchFilesOptions = {
 export type SearchMatches = {
   matches: { path: string; line: number; text: string }[];
   truncated: boolean;
+  warning: string | null;
 };
 
 export type FindFilesOptions = {
@@ -94,7 +95,7 @@ export type FindFilesOptions = {
 };
 
 /** truncated: more files matched than were returned. */
-export type FoundFiles = { paths: string[]; truncated: boolean };
+export type FoundFiles = { paths: string[]; truncated: boolean; warning: string | null };
 
 const helperError = z.object({
   code: z.enum([
@@ -134,11 +135,13 @@ const searchMatches = z.object({
     }),
   ),
   truncated: z.boolean(),
+  warning: z.string().nullable(),
 });
 
 const foundFiles = z.object({
   paths: z.array(z.string()),
   truncated: z.boolean(),
+  warning: z.string().nullable(),
 });
 
 /** Lines keep their original endings. Nothing past offset+limit or EOF is read. */

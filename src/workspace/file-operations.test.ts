@@ -367,11 +367,30 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
 
         expect(await search("hello")).toEqual({
           ok: true,
-          value: { matches: [{ path: "a.txt", line: 2, text: "hello there" }], truncated: false },
+          value: { matches: [{ path: "a.txt", line: 2, text: "hello there" }], truncated: false, warning: null },
         });
         expect(await search("hello", { ignoreCase: true })).toMatchObject({
           ok: true,
           value: { matches: [{ path: "a.txt", line: 2 }, { path: "b.txt", line: 1 }] },
+        });
+      }, 20000);
+
+      test("warns about unreadable files even when no lines match", async () => {
+        await makeFiles({ "notes.txt": "invoice", "billing.txt": "invoice" });
+        expect(await search("absent")).toEqual({
+          ok: true,
+          value: { matches: [], truncated: false, warning: null },
+        });
+
+        await chmod(join(workspace.id, "billing.txt"), 0);
+        const warning = expect.stringContaining("billing.txt");
+        expect(await search("invoice")).toEqual({
+          ok: true,
+          value: { matches: [{ path: "notes.txt", line: 1, text: "invoice" }], truncated: false, warning },
+        });
+        expect(await search("absent")).toEqual({
+          ok: true,
+          value: { matches: [], truncated: false, warning },
         });
       }, 20000);
 
@@ -410,7 +429,7 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         const result = await search("match");
 
         expect(result.ok && result.value.matches.length).toBe(200);
-        expect(result.ok && result.value.truncated).toBe(true);
+        expect(result).toMatchObject({ ok: true, value: { truncated: true, warning: null } });
       }, 10000);
 
       test("trims long lines", async () => {
@@ -449,7 +468,7 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
 
         expect(await find("*.md")).toEqual({
           ok: true,
-          value: { paths: ["a.md", "b.md", "docs/c.md"], truncated: false },
+          value: { paths: ["a.md", "b.md", "docs/c.md"], truncated: false, warning: null },
         });
         expect(await find("*.md", "docs")).toMatchObject({
           ok: true,
@@ -467,9 +486,28 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
 
         expect(await find("*.txt")).toEqual({
           ok: true,
-          value: { paths: ["report.txt"], truncated: false },
+          value: { paths: ["report.txt"], truncated: false, warning: null },
         });
       }, 10000);
+
+      test("keeps readable paths and warns about directories it cannot traverse", async () => {
+        await makeFiles({ "visible.txt": "", "private/hidden.txt": "" });
+        expect(await find("*.csv")).toEqual({
+          ok: true,
+          value: { paths: [], truncated: false, warning: null },
+        });
+
+        const directory = join(workspace.id, "private");
+        await chmod(directory, 0);
+        try {
+          expect(await find("*.txt")).toEqual({
+            ok: true,
+            value: { paths: ["visible.txt"], truncated: false, warning: expect.stringContaining("private") },
+          });
+        } finally {
+          await chmod(directory, 0o700);
+        }
+      }, 20000);
 
       test("includes an ignored file the glob matches", async () => {
         await makeFiles({ "app.log": "", "report.txt": "", ".gitignore": "*.log\n" });
@@ -485,7 +523,7 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         const result = await find("*.txt");
 
         expect(result.ok && result.value.paths.length).toBe(1000);
-        expect(result.ok && result.value.truncated).toBe(true);
+        expect(result).toMatchObject({ ok: true, value: { truncated: true, warning: null } });
       }, 20000);
 
       test("reports bad patterns and paths", async () => {
