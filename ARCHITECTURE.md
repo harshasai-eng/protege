@@ -294,6 +294,34 @@ A run can fail before its stream starts. Once started, the stream ends with
 JSON checks verify public data and persisted bodies at compile time.
 Opaque provider data is outside that guarantee.
 
+## Storage
+
+Storage keeps everything in one SQLite file, `<home>/protege.db`, through
+`node:sqlite` and hand-written SQL. Every value is a bound parameter.
+Domains contain sessions, sessions contain runs, and runs contain items;
+foreign keys enforce that nesting.
+
+Columns that identify or connect rows are fixed: IDs, session and run,
+turn, kind, timestamps and a tool output's `call_item_id`. Variable
+payloads (content, metadata, provider items, a session's prompt and tasks)
+are JSON text, and NULL when absent. Provider data must be JSON-compatible;
+the adapter is responsible for that.
+
+Items share one ID sequence across sessions, assigned by SQLite. Item order
+is `item_id` order: IDs only grow and are never reused because history is
+append-only.
+
+`Storage` returns promises but runs SQL synchronously. A transaction runs
+from `BEGIN IMMEDIATE` to `COMMIT` with no `await` in between and rolls
+back on any error, so a save is all or nothing. `beginRun` saves a new
+session, its run and the user's message in one transaction.
+
+Only `prepareDatabase` creates the database. It records the schema version
+in `PRAGMA user_version` in the same transaction as the schema and refuses
+a newer version. `openStorage` opens an existing database and never creates
+one. Storage enforces integrity, not product limits: session rejects an
+oversized message with `too_long` before anything is saved.
+
 ## Provider boundary
 
 A provider adapter implements one `ModelAttempt`. It handles native settings,

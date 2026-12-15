@@ -1,4 +1,61 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { RunEndReason, Json, Mode, SessionOutcome, RunStopReason, Task, ToolError } from "../protocol/index.ts";
+
+const DATABASE_FILE = "protege.db";
+const SCHEMA_VERSION = 1;
+
+// SQLite's extended error codes, on the errcode property of thrown errors.
+const SQLITE_CONSTRAINT_UNIQUE = 2067;
+
+const SCHEMA = `
+  CREATE TABLE domains (
+    domain_id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE sessions (
+    session_id TEXT PRIMARY KEY,
+    domain_id INTEGER NOT NULL REFERENCES domains,
+    workspace_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    parent_session_id TEXT,
+    parent_call_item_id INTEGER,
+    created_at TEXT NOT NULL,
+    last_active_at TEXT NOT NULL,
+    title TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    tasks TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    closed_at TEXT,
+    outcome TEXT
+  );
+
+  CREATE TABLE runs (
+    session_id TEXT NOT NULL REFERENCES sessions,
+    run_index INTEGER NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    end_reason TEXT,
+    PRIMARY KEY (session_id, run_index)
+  );
+
+  CREATE TABLE items (
+    item_id INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    run_index INTEGER NOT NULL,
+    turn_index INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    call_item_id INTEGER,
+    content TEXT,
+    metadata TEXT,
+    provider_item TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (session_id, run_index) REFERENCES runs
+  );
+`;
 
 /** A problem line if the home folder is missing or not private (Mac and Linux); none = fine */
 export async function checkHome(home: string): Promise<string | null> { throw new Error("not built yet"); }
@@ -15,13 +72,43 @@ export async function checkDatabase(home: string): Promise<string | null> { thro
 
 /** Creates the database, or backs it up and updates it.
  *  Fails with the problem line, changing nothing, if a newer Protege made it */
-export async function prepareDatabase(home: string): Promise<void> { throw new Error("not built yet"); }
+export async function prepareDatabase(home: string): Promise<void> {
+  const db = new DatabaseSync(join(home, DATABASE_FILE));
+
+  try {
+    const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+
+    if (version > SCHEMA_VERSION) {
+      throw new Error("The database was made by a newer Protege; update Protege");
+    }
+
+    if (version === 0) {
+      transaction(db, () => {
+        db.exec(SCHEMA);
+        db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      });
+    }
+  } finally {
+    db.close();
+  }
+}
 
 /** Releases the installer lock for this home. Never fails. */
 export async function releaseInstallLock(home: string): Promise<void> { throw new Error("not built yet"); }
 
 /** Opens the database; call only after checkDatabase found no problem. Never creates or updates it */
-export async function openStorage(home: string): Promise<Storage> { throw new Error("not built yet"); }
+export async function openStorage(home: string): Promise<Storage> {
+  const path = join(home, DATABASE_FILE);
+
+  // DatabaseSync creates a missing file; only prepareDatabase may do that.
+  if (!existsSync(path)) {
+    throw new Error(`No database at ${path}`);
+  }
+
+  // timeout: wait up to 5 s for another connection's write lock instead of failing at once.
+  const db = new DatabaseSync(path, { enableForeignKeyConstraints: true, timeout: 5000 });
+  return new SqliteStorage(db);
+}
 
 /** Writes one error to logs/error.log. Never fails; writes nothing if the home folder is missing */
 export async function logError(home: string, error: unknown, where?: string): Promise<void> { throw new Error("not built yet"); }
@@ -73,6 +160,9 @@ export interface Storage {
   saveArtifact(sessionId: string, callItemId: number, ext: string, bytes: Uint8Array): Promise<string>;
 
   readArtifact(sessionId: string, name: string): Promise<Uint8Array | null>;
+
+  /** Closes the database. Call once, when done with this storage */
+  close(): void;
 }
 
 export type DomainRow = { id: number; name: string };
@@ -184,6 +274,200 @@ export type ModelResponseInfo = {
 export type ContextShrinkTrigger =
   | "near_limit"
   | "cache_cold";
+
+class SqliteStorage implements Storage {
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  async createDomain(name: string): Promise<boolean> {
+    try {
+      this.db.prepare("INSERT INTO domains (name, created_at) VALUES (?, ?)").run(name, now());
+      return true;
+    } catch (error) {
+      if (sqliteCode(error) === SQLITE_CONSTRAINT_UNIQUE) {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  async findDomain(name: string): Promise<DomainRow | null> {
+    // The column's NOCASE collation makes this comparison ignore case.
+    const row = this.db.prepare("SELECT domain_id, name FROM domains WHERE name = ?").get(name) as
+      | { domain_id: number; name: string }
+      | undefined;
+
+    return row ? { id: row.domain_id, name: row.name } : null;
+  }
+
+  async beginRun(start: RunStart): Promise<{ runIndex: number; message: StoredItem }> {
+    const { sessionId, newSession, message } = start;
+
+    if (newSession && newSession.id !== sessionId) {
+      throw new Error("newSession.id must match sessionId");
+    }
+
+    const createdAt = now();
+
+    // Synchronous from BEGIN to COMMIT: nothing else can run in between.
+    return transaction(this.db, () => {
+      if (newSession) {
+        this.db
+          .prepare(
+            `INSERT INTO sessions (session_id, domain_id, workspace_id, kind, parent_session_id,
+               parent_call_item_id, created_at, last_active_at, title, mode, tasks, prompt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            newSession.id,
+            newSession.domainId,
+            newSession.workspaceId,
+            newSession.kind,
+            newSession.parent?.sessionId ?? null,
+            newSession.parent?.callItemId ?? null,
+            createdAt,
+            createdAt,
+            newSession.title,
+            newSession.mode,
+            JSON.stringify([]),
+            JSON.stringify(newSession.prompt),
+          );
+      } else {
+        this.db
+          .prepare("UPDATE sessions SET last_active_at = ? WHERE session_id = ?")
+          .run(createdAt, sessionId);
+      }
+
+      const { runIndex } = this.db
+        .prepare("SELECT COALESCE(MAX(run_index), 0) + 1 AS runIndex FROM runs WHERE session_id = ?")
+        .get(sessionId) as { runIndex: number };
+
+      // Fails on the foreign key if the session was never saved.
+      this.db
+        .prepare("INSERT INTO runs (session_id, run_index, started_at) VALUES (?, ?, ?)")
+        .run(sessionId, runIndex, createdAt);
+
+      return { runIndex, message: insertItem(this.db, sessionId, runIndex, message, createdAt) };
+    });
+  }
+
+  async listItems(sessionId: string): Promise<StoredItem[]> {
+    const rows = this.db
+      .prepare("SELECT * FROM items WHERE session_id = ? ORDER BY item_id")
+      .all(sessionId) as ItemRow[];
+
+    return rows.map(toStoredItem);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  async listDomains(): Promise<DomainRow[]> { throw new Error("not built yet"); }
+  async listOpenSessions(workspaceId: string): Promise<SessionListRow[]> { throw new Error("not built yet"); }
+  async holdSession(id: string): Promise<boolean> { throw new Error("not built yet"); }
+  async getSession(id: string): Promise<SessionRow | null> { throw new Error("not built yet"); }
+  async updateSession(id: string, changes: SessionChanges): Promise<void> { throw new Error("not built yet"); }
+  async closeSession(id: string, outcome: SessionResult): Promise<void> { throw new Error("not built yet"); }
+  async releaseSession(id: string): Promise<void> { throw new Error("not built yet"); }
+  async endRun(end: RunEnd): Promise<StoredItem[]> { throw new Error("not built yet"); }
+  async addItems(sessionId: string, runIndex: number, items: NewItem[]): Promise<StoredItem[]> { throw new Error("not built yet"); }
+  async saveArtifact(sessionId: string, callItemId: number, ext: string, bytes: Uint8Array): Promise<string> { throw new Error("not built yet"); }
+  async readArtifact(sessionId: string, name: string): Promise<Uint8Array | null> { throw new Error("not built yet"); }
+}
+
+/** An items row as SQLite returns it; JSON columns are still text. */
+type ItemRow = {
+  item_id: number;
+  session_id: string;
+  run_index: number;
+  turn_index: number;
+  kind: ItemKind;
+  call_item_id: number | null;
+  content: string | null;
+  metadata: string | null;
+  provider_item: string | null;
+  created_at: string;
+};
+
+function insertItem(
+  db: DatabaseSync,
+  sessionId: string,
+  runIndex: number,
+  item: NewItem,
+  createdAt: string,
+): StoredItem {
+  const row = db
+    .prepare(
+      `INSERT INTO items (session_id, run_index, turn_index, kind, call_item_id,
+         content, metadata, provider_item, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       RETURNING *`,
+    )
+    .get(
+      sessionId,
+      runIndex,
+      item.turnIndex,
+      item.kind,
+      item.kind === "tool_output" ? item.callItemId : null,
+      toJson(item.content),
+      toJson(item.metadata),
+      toJson(item.providerItem),
+      createdAt,
+    ) as ItemRow;
+
+  return toStoredItem(row);
+}
+
+function toStoredItem(row: ItemRow): StoredItem {
+  // Storage trusts rows it wrote itself, so the cast restores the union SQL can't express.
+  return {
+    itemId: row.item_id,
+    runIndex: row.run_index,
+    turnIndex: row.turn_index,
+    createdAt: row.created_at,
+    kind: row.kind,
+    ...(row.call_item_id !== null && { callItemId: row.call_item_id }),
+    content: fromJson(row.content),
+    metadata: fromJson(row.metadata),
+    providerItem: fromJson(row.provider_item),
+  } as StoredItem;
+}
+
+/** Runs fn between BEGIN and COMMIT; any error rolls everything back. fn must not await. */
+function transaction<T>(db: DatabaseSync, fn: () => T): T {
+  // IMMEDIATE takes the write lock now, so another writer can't slip in halfway.
+  db.exec("BEGIN IMMEDIATE");
+
+  try {
+    const result = fn();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/** Absent payloads are SQL NULL. */
+function toJson(value: unknown): string | null {
+  return value == null ? null : JSON.stringify(value);
+}
+
+function fromJson(text: string | null): unknown {
+  return text === null ? null : JSON.parse(text);
+}
+
+function sqliteCode(error: unknown): number | undefined {
+  return (error as { errcode?: number }).errcode;
+}
+
+function now(): string {
+  return new Date().toISOString();
+}
 
 /** The database stayed busy after storage's own retries */
 export class StorageBusyError extends Error {

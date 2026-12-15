@@ -1,0 +1,105 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { openStorage, prepareDatabase, type NewItem, type NewSession, type Storage } from "./index.ts";
+
+let home: string;
+let storage: Storage;
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "protege-storage-"));
+  await prepareDatabase(home);
+  storage = await openStorage(home);
+});
+
+afterEach(async () => {
+  storage.close();
+  await rm(home, { recursive: true, force: true });
+});
+
+async function newSession(id: string, domainId?: number): Promise<NewSession> {
+  if (domainId === undefined) {
+    await storage.createDomain("Work");
+    const domain = await storage.findDomain("Work");
+    if (!domain) throw new Error("domain was not saved");
+    domainId = domain.id;
+  }
+
+  return {
+    id,
+    domainId,
+    workspaceId: "/workspace",
+    kind: "interactive",
+    parent: null,
+    title: "First chat",
+    mode: "ask",
+    prompt: { protegeVersion: "0.0.0", instructions: "Be helpful.", tools: [] },
+  };
+}
+
+function userMessage(text: string): NewItem {
+  return { kind: "user", content: { text }, metadata: null, turnIndex: 1, providerItem: null };
+}
+
+test("saves the first message with its session and run, and reads it back after reopening", async () => {
+  const { runIndex, message } = await storage.beginRun({
+    sessionId: "s1",
+    newSession: await newSession("s1"),
+    message: userMessage("Hello"),
+  });
+
+  expect(runIndex).toBe(1);
+  expect(message).toMatchObject({ kind: "user", content: { text: "Hello" }, runIndex: 1, turnIndex: 1 });
+  expect(message.itemId).toBeTypeOf("number");
+
+  storage.close();
+  storage = await openStorage(home);
+
+  expect(await storage.listItems("s1")).toEqual([message]);
+});
+
+test("numbers later runs of the same session", async () => {
+  const first = await storage.beginRun({
+    sessionId: "s1",
+    newSession: await newSession("s1"),
+    message: userMessage("Hello"),
+  });
+  const second = await storage.beginRun({ sessionId: "s1", message: userMessage("Again") });
+
+  expect(second.runIndex).toBe(2);
+  expect(await storage.listItems("s1")).toEqual([first.message, second.message]);
+});
+
+test("saves nothing when any insert fails", async () => {
+  // No domain 999, so the session insert fails its foreign key.
+  await expect(
+    storage.beginRun({ sessionId: "s1", newSession: await newSession("s1", 999), message: userMessage("Hello") }),
+  ).rejects.toThrow("FOREIGN KEY");
+
+  expect(await storage.listItems("s1")).toEqual([]);
+
+  // A leftover session row would make this fail on a duplicate session id.
+  const retry = await storage.beginRun({
+    sessionId: "s1",
+    newSession: await newSession("s1"),
+    message: userMessage("Hello"),
+  });
+  expect(retry.runIndex).toBe(1);
+});
+
+test("never creates a database when opening", async () => {
+  const empty = await mkdtemp(join(tmpdir(), "protege-storage-"));
+
+  try {
+    await expect(openStorage(empty)).rejects.toThrow("No database");
+  } finally {
+    await rm(empty, { recursive: true, force: true });
+  }
+});
+
+test("domain names are unique ignoring case", async () => {
+  expect(await storage.createDomain("Work")).toBe(true);
+  expect(await storage.createDomain("work")).toBe(false);
+  expect(await storage.findDomain("WORK")).toMatchObject({ name: "Work" });
+});
