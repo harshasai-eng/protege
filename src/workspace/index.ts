@@ -8,7 +8,6 @@ import {
   viewImage,
   writeFile,
   type EditFileOptions,
-  type FileContent,
   type FileResult,
   type FindFilesOptions,
   type FoundFiles,
@@ -24,7 +23,6 @@ import { runSandboxed } from "./sandbox.ts";
 export { checkRuntime, runtimePaths, RUNTIME_VERSION } from "./runtime.ts";
 export type {
   EditFileOptions,
-  FileContent,
   FileError,
   FileResult,
   FindFilesOptions,
@@ -42,7 +40,7 @@ export type WorkspaceAccess = "read_only" | "read_write";
 export interface Workspace {
   readonly id: string;
   /** Reads UTF-8 text inside the sandbox, under the same restrictions as runCommand. */
-  readFile(options: ReadFileOptions): Promise<FileResult<FileContent>>;
+  readFile(options: ReadFileOptions): Promise<FileResult<string>>;
   /** Creates a new UTF-8 file and any missing parent folders. Never overwrites an existing path. */
   writeFile(options: WriteFileOptions): Promise<FileResult<null>>;
   /** Replaces the single exact occurrence of oldText, following the file's line endings.

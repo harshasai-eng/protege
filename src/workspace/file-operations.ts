@@ -37,9 +37,6 @@ export type ReadFileOptions = {
   signal: AbortSignal;
 };
 
-/** Lines keep their original endings. */
-export type FileContent = { content: string; totalLines: number };
-
 export type WriteFileOptions = {
   /** Relative to the workspace root, or absolute */
   path: string;
@@ -117,11 +114,6 @@ const helperError = z.object({
   message: z.string(),
 });
 
-const fileContent = z.object({
-  content: z.string(),
-  totalLines: z.number().int().nonnegative(),
-});
-
 // The wire carries base64 text; callers get bytes.
 const imageContent = z
   .object({
@@ -151,16 +143,17 @@ const foundFiles = z.object({
   truncated: z.boolean(),
 });
 
+/** Lines keep their original endings. Nothing past offset+limit or EOF is read. */
 export function readFile(
   sandbox: SandboxOptions,
   options: ReadFileOptions,
-): Promise<FileResult<FileContent>> {
+): Promise<FileResult<string>> {
   const { path, offset, limit, signal } = options;
 
   return runFileOperation(
     sandbox,
     { operation: "read_file", path, offset, limit },
-    fileContent,
+    z.string(),
     signal,
   );
 }

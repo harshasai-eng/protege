@@ -58,7 +58,7 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         await writeFile(join(workspace.id, "notes.txt"), "one\ntwo\r\nthree\nfour");
         expect(await read("notes.txt", 2, 2)).toEqual({
           ok: true,
-          value: { content: "two\r\nthree\n", totalLines: 4 },
+          value: "two\r\nthree\n",
         });
       }, 10000);
 
@@ -66,8 +66,22 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         await writeFile(join(workspace.id, "notes.txt"), "one\ntwo\n");
         expect(await read(join(workspace.id, "notes.txt"))).toEqual({
           ok: true,
-          value: { content: "one\ntwo\n", totalLines: 2 },
+          value: "one\ntwo\n",
         });
+      }, 10000);
+
+      test("stops at the end of the file", async () => {
+        await writeFile(join(workspace.id, "notes.txt"), "one\ntwo\n");
+        expect(await read("notes.txt", 2, 100)).toEqual({ ok: true, value: "two\n" });
+        expect(await read("notes.txt", 5, 100)).toEqual({ ok: true, value: "" });
+      }, 10000);
+
+      test("rejects a range over 1 MiB but reads a smaller range of the same file", async () => {
+        // 1,025 lines of 1 KiB each: just over 1 MiB.
+        const line = `${"x".repeat(1023)}\n`;
+        await writeFile(join(workspace.id, "big.txt"), line.repeat(1025));
+        expect(await read("big.txt")).toMatchObject({ ok: false, error: { code: "too_large" } });
+        expect(await read("big.txt", 1, 2)).toEqual({ ok: true, value: line.repeat(2) });
       }, 10000);
 
       test("reports expected failures as values", async () => {

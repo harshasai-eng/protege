@@ -94,6 +94,12 @@ never overwrites an existing path. Changes to existing files go through
 `edit_file`. Any change to the helper protocol bumps `RUNTIME_VERSION`, so
 `checkRuntime()` rejects an installed runtime with an older helper.
 
+`read_file` returns only the requested lines, with their original endings.
+There is no line count: past EOF it returns fewer lines or none, so the model
+may need one extra call to find the end. The helper stops after the limit and
+reports `too_large` past 1 MiB, a guard against huge files rather than a
+context limit.
+
 `edit_file` replaces one exact occurrence of the old text. In a file that
 uses `\r\n`, it converts the edit's line endings to match. It writes a
 temp file beside the target and renames it over, so an existing file is
@@ -111,6 +117,13 @@ matches. A trailing `!.*` glob keeps hidden files out regardless. Every
 protected name is hidden, so searches avoid sandbox denials. `grep` returns at most 200 matching lines, each trimmed to 500
 characters, and `glob` at most 1,000 paths. A `truncated` flag marks a
 partial result: unlike an image, a partial list is still useful.
+
+`capToolOutput` limits each tool output for the model's context. Each tool
+chooses what happens over the limit. `run_command` output may not be
+reproducible, so Session saves it as an artifact and the model gets a preview
+and a pointer. Reads, searches and images can be repeated more narrowly, so
+they return an error instead and never create artifacts. There is no per-turn
+budget: when parallel outputs overflow the context, shrinking handles it.
 
 ## Architecture enforcement
 
@@ -211,7 +224,8 @@ the assistant's answer. A follow-up starts a new run at turn one.
 3. Before the first request of each run, refresh the saved `SessionPrompt`
    if the Protege version changed. It contains instructions and tool definitions.
 4. Build the model's view. If shrinking produces a clear or compaction, save it
-   and rebuild the view. Always preserve the latest turn.
+   and rebuild the view. Shrinking preserves the items it selects; the
+   selection rule is settled with context.
 5. On the first request, optionally search for knowledge and tools. Add a
    reminder if needed. Save new items together and refresh the view.
 6. Load images just before the call. Save the model response items, then

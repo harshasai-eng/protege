@@ -23,6 +23,8 @@ RIPGREP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", 
 MAX_MATCHES = 200
 MAX_FILES = 1000
 MAX_LINE_CHARS = 500
+# A resource guard, not a context limit: capToolOutput decides what the model sees.
+MAX_READ_BYTES = 1024 * 1024
 
 
 class OperationError(Exception):
@@ -35,19 +37,31 @@ class OperationError(Exception):
 
 
 def read_file(request):
-    """Returns lines offset..offset+limit-1 (1-based) and the file's line count."""
+    """Returns lines offset..offset+limit-1 (1-based). Stops at the limit or EOF."""
     offset = request["offset"]
     limit = request["limit"]
     lines = []
-    total = 0
+    size = 0
 
     # newline="" keeps \r\n intact so a later edit can write the file back unchanged.
     with open(request["path"], encoding="utf-8", newline="") as file:
-        for total, line in enumerate(file, start=1):
-            if total >= offset and (limit is None or len(lines) < limit):
-                lines.append(line)
+        for number, line in enumerate(file, start=1):
+            if number < offset:
+                continue
 
-    return {"content": "".join(lines), "totalLines": total}
+            size += len(line.encode("utf-8"))
+
+            if size > MAX_READ_BYTES:
+                raise OperationError(
+                    "too_large", "The requested lines are over 1 MiB; request fewer lines"
+                )
+
+            lines.append(line)
+
+            if len(lines) == limit:
+                break
+
+    return "".join(lines)
 
 
 def write_file(request):

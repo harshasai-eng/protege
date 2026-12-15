@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { access, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
-export const RUNTIME_VERSION = "6";
+export const RUNTIME_VERSION = "7";
 
 export function runtimePaths(runtime: string) {
   return {

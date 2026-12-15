@@ -19,8 +19,9 @@ export type ContextSummary = {
 /** Skip a reminder already present in the current view. */
 export function buildReminder(state: { mode: Mode; tasks: Task[]; view: ModelRequestItem[] }): ItemBody | null { throw new Error("not built yet"); }
 
-/** Session saves the full output as an artifact when cut is true. */
-export function capToolOutput(output: string, usedThisTurn: number, callItemId: number): CappedToolOutput { throw new Error("not built yet"); }
+/** Per call. Over the threshold, "artifact" cuts the output and Session saves it in full;
+ *  "error" tells the model to narrow the request. */
+export function capToolOutput(output: string, callItemId: number, overflow: "artifact" | "error"): CappedToolOutput { throw new Error("not built yet"); }
 
 export type CappedToolOutput = {
   output: string;
