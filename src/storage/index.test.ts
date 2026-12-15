@@ -103,3 +103,40 @@ test("domain names are unique ignoring case", async () => {
   expect(await storage.createDomain("work")).toBe(false);
   expect(await storage.findDomain("WORK")).toMatchObject({ name: "Work" });
 });
+
+test("ends a run with its last items, once", async () => {
+  const { runIndex, message } = await storage.beginRun({
+    sessionId: "s1",
+    newSession: await newSession("s1"),
+    message: userMessage("Hello"),
+  });
+
+  const reply: NewItem = {
+    kind: "assistant",
+    content: { text: "Hi there" },
+    metadata: null,
+    turnIndex: 1,
+    providerItem: { api: "test", data: { id: "msg_1" } },
+  };
+  // A tool output keeps the id of the call it answers.
+  const output: NewItem = {
+    kind: "tool_output",
+    callItemId: message.itemId,
+    content: { output: "done" },
+    metadata: null,
+    turnIndex: 1,
+    providerItem: null,
+  };
+
+  const saved = await storage.endRun({ sessionId: "s1", runIndex, endReason: "completed", items: [reply, output] });
+
+  expect(saved).toEqual([
+    { ...reply, itemId: expect.any(Number), runIndex: 1, createdAt: expect.any(String) },
+    { ...output, itemId: expect.any(Number), runIndex: 1, createdAt: expect.any(String) },
+  ]);
+  expect(await storage.listItems("s1")).toEqual([message, ...saved]);
+
+  await expect(
+    storage.endRun({ sessionId: "s1", runIndex, endReason: "completed", items: [] }),
+  ).rejects.toThrow("isn't going");
+});

@@ -3,7 +3,10 @@ import type { ModelResponse, ModelRequest, ModelRequestItem } from "../provider/
 import type { ItemBody, ModelResponseInfo, StoredItem } from "../storage/index.ts";
 
 /** Apply the latest compaction and clears. Session loads images later. */
-export function buildModelRequestItems(items: StoredItem[]): ModelRequestItem[] { throw new Error("not built yet"); }
+export function buildModelRequestItems(items: StoredItem[]): ModelRequestItem[] {
+  // No compactions or clears exist yet, so every item goes to the model as saved.
+  return items.map((item) => ({ ...item, image: null, cleared: false }));
+}
 
 /** Protect the latest turn. Return null if no clear or compaction is needed. */
 export async function shrinkContext(request: ModelRequest, callModel: CallModelForRun, now: number): Promise<ItemBody | null> { throw new Error("not built yet"); }

@@ -354,6 +354,31 @@ class SqliteStorage implements Storage {
     });
   }
 
+  async endRun(end: RunEnd): Promise<StoredItem[]> {
+    const { sessionId, runIndex, endReason, items } = end;
+    const endedAt = now();
+
+    return transaction(this.db, () => {
+      // Only a run that is still going can end; ended_at IS NULL makes a second end change nothing.
+      const ended = this.db
+        .prepare(
+          `UPDATE runs SET ended_at = ?, end_reason = ?
+           WHERE session_id = ? AND run_index = ? AND ended_at IS NULL`,
+        )
+        .run(endedAt, endReason, sessionId, runIndex);
+
+      if (ended.changes === 0) {
+        throw new Error(`Run ${runIndex} of session ${sessionId} isn't going`);
+      }
+
+      this.db
+        .prepare("UPDATE sessions SET last_active_at = ? WHERE session_id = ?")
+        .run(endedAt, sessionId);
+
+      return items.map((item) => insertItem(this.db, sessionId, runIndex, item, endedAt));
+    });
+  }  
+
   async listItems(sessionId: string): Promise<StoredItem[]> {
     const rows = this.db
       .prepare("SELECT * FROM items WHERE session_id = ? ORDER BY item_id")
@@ -373,7 +398,6 @@ class SqliteStorage implements Storage {
   async updateSession(id: string, changes: SessionChanges): Promise<void> { throw new Error("not built yet"); }
   async closeSession(id: string, outcome: SessionResult): Promise<void> { throw new Error("not built yet"); }
   async releaseSession(id: string): Promise<void> { throw new Error("not built yet"); }
-  async endRun(end: RunEnd): Promise<StoredItem[]> { throw new Error("not built yet"); }
   async addItems(sessionId: string, runIndex: number, items: NewItem[]): Promise<StoredItem[]> { throw new Error("not built yet"); }
   async saveArtifact(sessionId: string, callItemId: number, ext: string, bytes: Uint8Array): Promise<string> { throw new Error("not built yet"); }
   async readArtifact(sessionId: string, name: string): Promise<Uint8Array | null> { throw new Error("not built yet"); }
