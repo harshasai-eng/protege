@@ -10,7 +10,6 @@ export type FileError = {
     | "is_directory"
     | "permission_denied"
     | "not_text"
-    | "already_exists"
     | "not_a_directory"
     | "no_match"
     | "ambiguous_match"
@@ -103,7 +102,6 @@ const helperError = z.object({
     "is_directory",
     "permission_denied",
     "not_text",
-    "already_exists",
     "not_a_directory",
     "no_match",
     "ambiguous_match",

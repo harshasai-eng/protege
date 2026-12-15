@@ -89,10 +89,13 @@ validates every response. Output over the sandbox limit is reported as
 `too_large` without parsing. Every operation pays the sandbox startup cost
 (about 200 ms).
 
-`write_file` creates a new UTF-8 file and any missing parent folders. It
-never overwrites an existing path. Changes to existing files go through
-`edit_file`. Any change to the helper protocol bumps `RUNTIME_VERSION`, so
-`checkRuntime()` rejects an installed runtime with an older helper.
+`write_file` creates or replaces a UTF-8 file, creating any missing parent
+folders. Whole-file content goes through `write_file` and targeted changes
+through `edit_file`. Overwriting is allowed because create-only would protect
+little: Ask approves every write and Auto allows `run_command` to write
+anyway. A read-before-overwrite rule can live in `tools` if needed. Any
+change to the helper protocol bumps `RUNTIME_VERSION`, so `checkRuntime()`
+rejects an installed runtime with an older helper.
 
 `read_file` returns only the requested lines, with their original endings.
 There is no line count: past EOF it returns fewer lines or none, so the model
@@ -101,14 +104,20 @@ reports `too_large` past 1 MiB, a guard against huge files rather than a
 context limit.
 
 `edit_file` replaces one exact occurrence of the old text. In a file that
-uses `\r\n`, it converts the edit's line endings to match. It writes a
-temp file beside the target and renames it over, so an existing file is
-never half-written.
+uses `\r\n`, it converts the edit's line endings to match. Uniqueness uses a
+non-overlapping count, like other harnesses: text that overlaps itself, such
+as `aa` in `aaa`, counts once and the first match is replaced.
+
+Both write a temp file beside the target and rename it over, so a file is
+never half-written: the rename swaps the old content for the new in one step.
+A killed helper can leave a hidden temp file behind, never a partial target.
+Both follow symlinks to the file they point to.
 
 `view_image` normalizes with Pillow. The image comes back upright, at most
 2048 px on its long edge, as JPEG for JPEG sources and PNG otherwise, without
 metadata. The JSON response carries it as base64. Output over the limit is
-`too_large`, never a partial image.
+`too_large`, never a partial image. A truncated or damaged image is
+`not_image`.
 
 `grep` and `glob` run ripgrep from the helper. Results are sorted by path and
 skip hidden files and anything in `.gitignore` or `.ignore`, even outside a

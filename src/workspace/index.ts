@@ -41,7 +41,7 @@ export interface Workspace {
   readonly id: string;
   /** Reads UTF-8 text inside the sandbox, under the same restrictions as runCommand. */
   readFile(options: ReadFileOptions): Promise<FileResult<string>>;
-  /** Creates a new UTF-8 file and any missing parent folders. Never overwrites an existing path. */
+  /** Creates or replaces a UTF-8 file and any missing parent folders. Never half-written. */
   writeFile(options: WriteFileOptions): Promise<FileResult<null>>;
   /** Replaces the single exact occurrence of oldText, following the file's line endings.
    *  Writes through a temp file and rename, so the file is never half-written. */

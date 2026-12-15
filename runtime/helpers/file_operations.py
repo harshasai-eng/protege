@@ -65,9 +65,8 @@ def read_file(request):
 
 
 def write_file(request):
-    """Creates a new UTF-8 file and any missing parent folders. Never overwrites."""
-    path = request["path"]
-    parent = os.path.dirname(path)
+    """Creates or replaces a UTF-8 file, creating any missing parent folders. Never half-written."""
+    parent = os.path.dirname(request["path"])
 
     if parent:
         try:
@@ -76,10 +75,8 @@ def write_file(request):
             # Part of the parent path is a file, not the target already existing.
             raise NotADirectoryError(parent)
 
-    # "x" creates exclusively: it fails if anything, even a symlink, is at the path.
-    with open(path, "x", encoding="utf-8", newline="") as file:
-        file.write(request["content"])
-
+    # Writing through a symlink replaces the file it points to and keeps the link.
+    replace_file(os.path.realpath(request["path"]), request["content"])
     return None
 
 
@@ -122,7 +119,11 @@ def replace_file(target, content):
         with open(temp, "x", encoding="utf-8", newline="") as file:
             file.write(content)
 
-        os.chmod(temp, stat.S_IMODE(os.stat(target).st_mode))
+        try:
+            os.chmod(temp, stat.S_IMODE(os.stat(target).st_mode))
+        except FileNotFoundError:
+            pass  # A new file keeps the default mode from the umask.
+
         os.replace(temp, target)
     except BaseException:
         try:
@@ -145,6 +146,13 @@ def view_image(request):
         raise OperationError("too_large", "Image has too many pixels")
 
     source_format = image.format
+
+    # open() reads only the header; decoding is where truncated or damaged data fails.
+    try:
+        image.load()
+    except OSError:
+        raise OperationError("not_image", "Image data is truncated or damaged")
+
     image = ImageOps.exif_transpose(image)
     image.thumbnail((MAX_EDGE, MAX_EDGE))
 
@@ -311,8 +319,6 @@ def main():
         response = failure(error.code, error.message)
     except FileNotFoundError:
         response = failure("not_found", "No such file")
-    except FileExistsError:
-        response = failure("already_exists", "A file already exists at this path")
     except NotADirectoryError:
         response = failure("not_a_directory", "A parent of this path is a file")
     except IsADirectoryError:

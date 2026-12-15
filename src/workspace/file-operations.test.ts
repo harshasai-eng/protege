@@ -132,13 +132,32 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         expect(await readFile(join(workspace.id, "reports/2026/q1.md"), "utf8")).toBe("a\r\nb ü\n");
       }, 10000);
 
-      test("never overwrites an existing file", async () => {
-        await writeFile(join(workspace.id, "notes.txt"), "original");
-        expect(await write(writable(), "notes.txt", "replaced")).toMatchObject({
+      test("replaces an existing file, keeping its permissions and leaving no temp file", async () => {
+        const file = join(workspace.id, "run.sh");
+        await writeFile(file, "echo old");
+        await chmod(file, 0o755);
+
+        expect(await write(writable(), "run.sh", "echo new")).toEqual({ ok: true, value: null });
+        expect(await readFile(file, "utf8")).toBe("echo new");
+        expect((await stat(file)).mode & 0o777).toBe(0o755);
+        expect(await readdir(workspace.id)).toEqual(["run.sh"]);
+      }, 10000);
+
+      test("writes through a symlink to the file it points to", async () => {
+        await writeFile(join(workspace.id, "target.txt"), "old");
+        await symlink("target.txt", join(workspace.id, "link.txt"));
+
+        expect(await write(writable(), "link.txt", "new")).toEqual({ ok: true, value: null });
+        expect(await readFile(join(workspace.id, "target.txt"), "utf8")).toBe("new");
+        expect((await lstat(join(workspace.id, "link.txt"))).isSymbolicLink()).toBe(true);
+      }, 10000);
+
+      test("reports a directory at the path", async () => {
+        await mkdir(join(workspace.id, "folder"));
+        expect(await write(writable(), "folder", "")).toMatchObject({
           ok: false,
-          error: { code: "already_exists" },
+          error: { code: "is_directory" },
         });
-        expect(await readFile(join(workspace.id, "notes.txt"), "utf8")).toBe("original");
       }, 10000);
 
       test("reports a parent that is a file", async () => {
@@ -288,6 +307,15 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         expect(await view("notes.txt")).toMatchObject({ ok: false, error: { code: "not_image" } });
         expect(await view("missing.png")).toMatchObject({ ok: false, error: { code: "not_found" } });
       }, 20000);
+
+      test("reports a truncated image", async () => {
+        // The header is intact, so the file opens; decoding the cut-off pixel data fails.
+        makeImage(
+          "cut.png",
+          `import io\nbuffer = io.BytesIO()\nImage.effect_noise((300, 200), 50).save(buffer, "PNG")\nopen(path, "wb").write(buffer.getvalue()[:buffer.tell() // 2])`,
+        );
+        expect(await view("cut.png")).toMatchObject({ ok: false, error: { code: "not_image" } });
+      }, 10000);
 
       test("applies the sandbox's protected paths", async () => {
         await mkdir(join(workspace.id, ".git"));
