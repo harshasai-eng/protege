@@ -385,6 +385,20 @@ class SqliteStorage implements Storage {
     });
   }  
 
+  async updateSession(id: string, changes: SessionChanges): Promise<void> {
+    // A change left out is NULL here, so COALESCE keeps the saved value.
+    const updated = this.db
+      .prepare(
+        `UPDATE sessions SET mode = COALESCE(?, mode), tasks = COALESCE(?, tasks), prompt = COALESCE(?, prompt)
+         WHERE session_id = ?`,
+      )
+      .run(changes.mode ?? null, toJson(changes.tasks), toJson(changes.prompt), id);
+
+    if (updated.changes === 0) {
+      throw new Error(`No session ${id}`);
+    }
+  }
+
   async addItems(sessionId: string, runIndex: number, items: NewItem[]): Promise<StoredItem[]> {
     const createdAt = now();
 
@@ -418,7 +432,6 @@ class SqliteStorage implements Storage {
   async listOpenSessions(workspaceId: string): Promise<SessionListRow[]> { throw new Error("not built yet"); }
   async holdSession(id: string): Promise<boolean> { throw new Error("not built yet"); }
   async getSession(id: string): Promise<SessionRow | null> { throw new Error("not built yet"); }
-  async updateSession(id: string, changes: SessionChanges): Promise<void> { throw new Error("not built yet"); }
   async closeSession(id: string, outcome: SessionResult): Promise<void> { throw new Error("not built yet"); }
   async releaseSession(id: string): Promise<void> { throw new Error("not built yet"); }
 

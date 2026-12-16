@@ -10,6 +10,8 @@ export type Tool = {
   effect: ToolEffect;
   /** What happens when the output is over the limit: saved as an artifact, or an error. */
   overflow: "artifact" | "error";
+  /** Asks the user, so workers, which never ask, don't get it. */
+  needsUser: boolean;
   /** Checks the model's arguments; a prepared call can be titled, shown for approval and run. */
   prepare(args: unknown): PreparedCall | { problem: string };
 };
@@ -26,6 +28,7 @@ type ToolSpec<Schema extends z.ZodType> = {
   description: string;
   effect: ToolEffect;
   overflow: "artifact" | "error";
+  needsUser?: boolean;
   /** Every field required, null for "not given", no others: what strict tool calling accepts. */
   schema: Schema;
   title(args: z.infer<Schema>): string;
@@ -39,9 +42,11 @@ export function defineTool<Schema extends z.ZodType>(spec: ToolSpec<Schema>): To
   const { $schema, ...parameters } = z.toJSONSchema(spec.schema) as Record<string, Json>;
 
   return {
-    definition: { name: spec.name, description: spec.description, parameters },
+    // A tool without arguments still lists none as required, as strict tool calling expects.
+    definition: { name: spec.name, description: spec.description, parameters: { required: [], ...parameters } },
     effect: spec.effect,
     overflow: spec.overflow,
+    needsUser: spec.needsUser ?? false,
 
     prepare(args) {
       const parsed = spec.schema.safeParse(args);

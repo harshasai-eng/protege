@@ -53,6 +53,12 @@ export function declinedText(feedback?: string): string {
   return feedback ? `The user declined this call: ${feedback}` : "The user declined this call.";
 }
 
+/** The output of an approved plan: the model carries on in the mode the user chose. */
+export function planApprovedText(mode: Mode): string {
+  const name = mode === "auto" ? "Auto" : mode === "ask" ? "Ask" : "Plan";
+  return `The user approved your plan. You're in ${name} mode now: carry it out.`;
+}
+
 /** Replaces a read, search or image output over the limit; these can be repeated more narrowly. */
 export function outputTooLargeText(length: number, limit: number): string {
   return `The output was ${length} characters, over the ${limit} limit. Request a smaller part.`;

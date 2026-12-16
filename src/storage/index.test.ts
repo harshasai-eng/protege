@@ -1,6 +1,7 @@
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { openStorage, prepareDatabase, type NewItem, type NewSession, type Storage } from "./index.ts";
 
@@ -178,4 +179,23 @@ test("reads nothing for a missing artifact or a name that isn't one", async () =
   expect(await storage.readArtifact("s2", "57.txt")).toBeNull();
   expect(await storage.readArtifact("s1", "../../protege.db")).toBeNull();
   expect(await storage.readArtifact("s1", "57.txt/..")).toBeNull();
+});
+
+test("updates only the session fields it's given", async () => {
+  await storage.beginRun({ sessionId: "s1", newSession: await newSession("s1"), message: userMessage("Hello") });
+  const tasks = [{ task: "Draft", status: "in_progress" as const }];
+
+  await storage.updateSession("s1", { tasks });
+  await storage.updateSession("s1", { mode: "auto" });
+
+  const db = new DatabaseSync(join(home, "protege.db"));
+  const row = db.prepare("SELECT mode, tasks, prompt FROM sessions WHERE session_id = ?").get("s1");
+  db.close();
+
+  expect(row).toEqual({
+    mode: "auto",
+    tasks: JSON.stringify(tasks),
+    prompt: JSON.stringify({ protegeVersion: "0.0.0", instructions: "Be helpful.", tools: [] }),
+  });
+  await expect(storage.updateSession("missing", { mode: "ask" })).rejects.toThrow("No session");
 });

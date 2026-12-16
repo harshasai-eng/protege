@@ -171,6 +171,17 @@ before the permission gate. Plan mode declines writes; Ask mode asks through
 Session imports the tool list, titles and overflow choices, which are pure,
 and receives `runTool` as a dependency, like `callModel`.
 
+Session tools work through `ToolContext` rather than the workspace, so they
+are reads: allowed in every mode and never gated. `update_tasks` replaces the
+whole task list; session saves it and emits `tasks_updated`. `ask_user` asks
+one to four questions with two to four options each. `submit_plan` asks the
+user to approve the plan the model has just written as an assistant item; it
+works in any mode. Approval switches to the mode the user picks, saved and
+emitted as `mode_changed`, from the next tool batch; a decline returns the
+feedback. Workers never ask, so their tool list leaves out `ask_user` and
+`submit_plan`, and they refuse `setMode`. A client's `setMode` before the
+first run is saved by `beginRun` with the session.
+
 ## Architecture enforcement
 
 `src/architecture.test.ts` is the source of truth for allowed dependencies.

@@ -45,7 +45,7 @@ function call(name: string, args: unknown): ToolCall {
 const edit = call("edit_file", { path: "README.md", oldText: "teh", newText: "the" });
 
 test("every definition takes exactly its listed fields, all required", () => {
-  for (const { name, parameters } of listBuiltInTools()) {
+  for (const { name, parameters } of listBuiltInTools("interactive")) {
     const { properties, required, additionalProperties } = parameters as {
       properties: Record<string, unknown>;
       required: string[];
@@ -257,4 +257,79 @@ test("read_artifact reads lines of a saved artifact, or says there's none", asyn
     output: "There is no artifact named 58.txt.",
     error: "failed",
   });
+});
+
+test("workers aren't offered the tools that ask the user", () => {
+  const names = (kind: "interactive" | "worker") => listBuiltInTools(kind).map((tool) => tool.name);
+
+  expect(names("interactive")).toEqual(expect.arrayContaining(["ask_user", "submit_plan"]));
+  expect(names("worker")).not.toContain("ask_user");
+  expect(names("worker")).not.toContain("submit_plan");
+  expect(names("worker")).toContain("update_tasks");
+});
+
+test("update_tasks replaces the list through the session", async () => {
+  const context = fakeContext({ mode: "plan" });
+  const tasks = [
+    { task: "Read the report", status: "completed" },
+    { task: "Draft the summary", status: "in_progress" },
+  ];
+
+  expect(await runTool(call("update_tasks", { tasks }), context)).toMatchObject({ error: null });
+  expect(context.setTasks).toHaveBeenCalledWith(tasks);
+
+  const wrong = await runTool(call("update_tasks", { tasks: [{ task: "x", status: "done" }] }), context);
+  expect(wrong.error).toBe("invalid_call");
+});
+
+test("ask_user asks, and gives the model each question with its answer", async () => {
+  const context = fakeContext({ mode: "ask", answer: { kind: "questions", answers: ["Q4", "A table"] } });
+  const questions = [
+    { question: "Which quarter?", options: ["Q3", "Q4"] },
+    { question: "What format?", options: ["A table", "A chart"] },
+  ];
+
+  expect(await runTool(call("ask_user", { questions }), context)).toEqual({
+    output: "Which quarter?\nAnswer: Q4\n\nWhat format?\nAnswer: A table",
+    error: null,
+    image: null,
+  });
+  // Asking is the tool's whole job, so it never asks for approval first.
+  expect(context.ask).toHaveBeenCalledTimes(1);
+  expect(context.ask).toHaveBeenCalledWith({ kind: "questions", questions });
+});
+
+test("ask_user takes one to four questions, each with two to four options", async () => {
+  const question = { question: "Which?", options: ["a", "b"] };
+  const context = fakeContext();
+
+  for (const questions of [[], Array(5).fill(question), [{ question: "Which?", options: ["only"] }]]) {
+    expect((await runTool(call("ask_user", { questions }), context)).error).toBe("invalid_call");
+  }
+});
+
+test("an approved plan switches to the mode the user chose", async () => {
+  const context = fakeContext({ mode: "plan", answer: { kind: "plan", approved: true, mode: "auto" } });
+
+  expect(await runTool(call("submit_plan", {}), context)).toEqual({
+    output: "The user approved your plan. You're in Auto mode now: carry it out.",
+    error: null,
+    image: null,
+  });
+  expect(context.ask).toHaveBeenCalledWith({ kind: "plan" });
+  expect(context.setMode).toHaveBeenCalledWith("auto");
+});
+
+test("a declined plan keeps the mode and returns the feedback, in any mode", async () => {
+  const context = fakeContext({
+    mode: "auto",
+    answer: { kind: "plan", approved: false, feedback: "start with the tests" },
+  });
+
+  expect(await runTool(call("submit_plan", {}), context)).toEqual({
+    output: "The user declined this call: start with the tests",
+    error: "declined",
+    image: null,
+  });
+  expect(context.setMode).not.toHaveBeenCalled();
 });

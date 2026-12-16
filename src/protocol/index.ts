@@ -46,7 +46,8 @@ export interface Session {
    *  Does nothing if no run is going */
   cancel(): Promise<void>;
 
-  /** Applies at once, even mid-run. Saved, so resume restores it */
+  /** Applies at once, even mid-run: from the next tool batch. Saved, so resume restores it.
+   *  Fails with invalid_request for a worker */
   setMode(mode: Mode): Promise<void>;
 
   /** Answers the waiting request for this call; ignored if that call isn't waiting.

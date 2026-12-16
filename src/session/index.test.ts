@@ -139,6 +139,9 @@ test("a first run saves the message, asks the model and saves its reply", async 
     "glob",
     "run_command",
     "read_artifact",
+    "update_tasks",
+    "ask_user",
+    "submit_plan",
   ]);
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user"]);
 });
@@ -545,4 +548,67 @@ test("cancelling while a request waits ends the run cancelled, and a late answer
   expect(toolCalls).toHaveLength(1);
 
   await expect(session.respond(callItemId, { kind: "approval", approved: true })).resolves.toBeUndefined();
+});
+
+test("update_tasks saves the list and tells the client", async () => {
+  const tasks = [{ task: "Draft the summary", status: "in_progress" as const }];
+  const updateSession = vi.spyOn(storage, "updateSession");
+  const session = await startSession(model(callTools("update_tasks"), text("Done")), async (_call, context) => {
+    await context.setTasks(tasks);
+    return { output: "Updated the task list.", error: null, image: null };
+  });
+
+  const events = await runToEnd(session, "Summarize the report");
+
+  expect(updateSession).toHaveBeenCalledWith(session.info.id, { tasks });
+  expect(events).toContainEqual({ kind: "tasks_updated", tasks });
+});
+
+test("an approved plan changes the mode for the next tool batch", async () => {
+  const plan: ModelResponse = {
+    items: [
+      { kind: "assistant", content: { text: "1. Rename the columns" }, providerItem: { api: "test", data: "plan" } },
+      { kind: "tool_call", content: { name: "submit_plan", arguments: "{}" }, providerItem: { api: "test", data: "call" } },
+    ],
+    stopReason: "done",
+    info,
+  };
+  const modes: string[] = [];
+  const session = await startSession(model(plan, callTools("write_file"), text("Done")), async (call, context) => {
+    modes.push(context.mode);
+    return call.name === "submit_plan" ? runTool(call, context) : { output: "wrote", error: null, image: null };
+  });
+  const beginRun = vi.spyOn(storage, "beginRun");
+  const events: RunEvent[] = [];
+
+  await session.setMode("plan");
+  await session.run("Plan the cleanup", (event) => {
+    events.push(event);
+    if (event.kind === "request") {
+      void session.respond(event.callItemId, { kind: "plan", approved: true, mode: "auto" });
+    }
+  });
+
+  // Set before the first run, the mode is saved with the session.
+  expect(beginRun.mock.calls[0]?.[0].newSession?.mode).toBe("plan");
+  expect(shape(events).slice(0, 6)).toEqual([
+    ["user"],
+    ["assistant"],
+    ["tool_call"],
+    ["request"],
+    ["mode_changed"],
+    ["tool_output", "The user approved your plan. You're in Auto mode now: carry it out."],
+  ]);
+  expect(modes).toEqual(["plan", "auto"]);
+});
+
+test("a worker's mode can't change", async () => {
+  const domain = await storage.findDomain("Work");
+  if (!domain) throw new Error("domain was not saved");
+  const worker = createLiveSession(
+    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel: model(text("Hi")), runTool: ranTool, config },
+    { domain, workspaceId: home, kind: "worker" },
+  );
+
+  await expect(worker.setMode("ask")).rejects.toMatchObject({ code: "invalid_request" });
 });

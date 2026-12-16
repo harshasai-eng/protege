@@ -1,6 +1,6 @@
 import type { UserAnswer, Mode, Task, ToolError, UserRequest } from "../protocol/index.ts";
 import { declinedText, PLAN_MODE_BLOCKED } from "../prompts/index.ts";
-import type { ItemBody, Image, ToolDefinition } from "../storage/index.ts";
+import type { ItemBody, Image, SessionKind, ToolDefinition } from "../storage/index.ts";
 import type { Workspace } from "../workspace/index.ts";
 import type { PreparedCall, Tool } from "./define.ts";
 import { checkPermission } from "./permissions.ts";
@@ -11,8 +11,11 @@ const TOOLS = new Map<string, Tool>(
   [...WORKSPACE_TOOLS, ...SESSION_TOOLS].map((tool) => [tool.definition.name, tool]),
 );
 
-export function listBuiltInTools(): ToolDefinition[] {
-  return [...TOOLS.values()].map((tool) => tool.definition);
+/** The tools a session of this kind offers the model. Workers never ask the user. */
+export function listBuiltInTools(kind: SessionKind): ToolDefinition[] {
+  return [...TOOLS.values()]
+    .filter((tool) => kind !== "worker" || !tool.needsUser)
+    .map((tool) => tool.definition);
 }
 
 /** Tool search: an added_tools item, or none. added: the names of tools still in the model's view.

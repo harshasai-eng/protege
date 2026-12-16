@@ -9,6 +9,7 @@ import {
   type RunEvent,
   type RunStopReason,
   type Session,
+  type Task,
   type UserAnswer,
   type UserRequest,
 } from "../protocol/index.ts";
@@ -54,8 +55,15 @@ type WaitingRequest = { request: UserRequest; resolve: (answer: UserAnswer) => v
 /** A new session: nothing is saved until its first run */
 export function createLiveSession(deps: SessionDependencies, options: CreateLiveSessionOptions): Session {
   const id = randomUUID();
-  const mode: Mode = options.kind === "worker" ? "auto" : "ask";
-  const prompt: SessionPrompt = { protegeVersion: deps.version, instructions: INSTRUCTIONS, tools: listBuiltInTools() };
+  const prompt: SessionPrompt = {
+    protegeVersion: deps.version,
+    instructions: INSTRUCTIONS,
+    tools: listBuiltInTools(options.kind),
+  };
+
+  // Session owns the mode and tasks; each change is saved before it applies.
+  let mode: Mode = options.kind === "worker" ? "auto" : "ask";
+  let tasks: Task[] = [];
 
   // Session owns the in-memory history; each save returns the items to append.
   const history: StoredItem[] = [];
@@ -147,15 +155,22 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
         });
       }
 
-      /** What a tool can ask of the session. Tasks, mode changes and sub-agents come later. */
+      /** What a tool can ask of the session. Sub-agents come later. */
       function toolContext(workspace: Workspace, callItemId: number): ToolContext {
         return {
           workspace,
           mode,
           signal,
           ask: (request) => ask(callItemId, request),
-          async setTasks() { throw new Error("not built yet"); },
-          async setMode() { throw new Error("not built yet"); },
+          async setTasks(next) {
+            await deps.storage.updateSession(id, { tasks: next });
+            tasks = next;
+            emit({ kind: "tasks_updated", tasks });
+          },
+          async setMode(next) {
+            await changeMode(next);
+            emit({ kind: "mode_changed", mode });
+          },
           readArtifact: (name) => deps.storage.readArtifact(id, name),
           async runSubagent() { throw new Error("not built yet"); },
         };
@@ -266,13 +281,29 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
     }
   }
 
+  /** Saves the mode, once the session itself is saved; until then beginRun saves it. */
+  async function changeMode(next: Mode) {
+    if (saved) {
+      await deps.storage.updateSession(id, { mode: next });
+    }
+
+    mode = next;
+  }
+
   return {
-    info: { id, domain: options.domain.name, mode, tasks: [], items: [] },
+    info: { id, domain: options.domain.name, mode, tasks, items: [] },
     run,
     async cancel() {
       controller?.abort();
     },
-    async setMode() { throw new Error("not built yet"); },
+    async setMode(next) {
+      if (options.kind === "worker") {
+        throw new ApiError("invalid_request", "A worker's mode can't change");
+      }
+
+      // The client made the change, so it gets no mode_changed event.
+      await changeMode(next);
+    },
 
     async respond(callItemId, answer) {
       const entry = waiting.get(callItemId);

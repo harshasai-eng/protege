@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { declinedText, planApprovedText } from "../prompts/index.ts";
 import { defineTool, type Tool } from "./define.ts";
 
 const readArtifact = defineTool({
@@ -31,5 +32,86 @@ const readArtifact = defineTool({
   },
 });
 
+const updateTasks = defineTool({
+  name: "update_tasks",
+  description:
+    "Replaces your task list for this session, which the user sees as a checklist. Send the whole list " +
+    "each time, with one task in_progress while you work on it. Use it for work with several steps.",
+  effect: "read",
+  overflow: "error",
+  schema: z.strictObject({
+    tasks: z.array(
+      z.strictObject({
+        task: z.string().min(1),
+        status: z.enum(["pending", "in_progress", "completed"]),
+      }),
+    ),
+  }),
+  title: () => "Update tasks",
+  async run(args, context) {
+    await context.setTasks(args.tasks);
+    return { output: "Updated the task list.", error: null, image: null };
+  },
+});
+
+const askUser = defineTool({
+  name: "ask_user",
+  description:
+    "Asks the user one to four questions and waits for the answers. Give each question two to four " +
+    "likely options; the user can also answer in their own words. Ask only what you can't find out yourself.",
+  effect: "read",
+  overflow: "error",
+  needsUser: true,
+  schema: z.strictObject({
+    questions: z
+      .array(
+        z.strictObject({
+          question: z.string().min(1),
+          options: z.array(z.string().min(1)).min(2).max(4),
+        }),
+      )
+      .min(1)
+      .max(4),
+  }),
+  title: (args) => (args.questions.length === 1 ? "Ask a question" : `Ask ${args.questions.length} questions`),
+  async run(args, context) {
+    const answer = await context.ask({ kind: "questions", questions: args.questions });
+
+    // Session only accepts a questions answer with one answer per question.
+    if (answer.kind !== "questions") {
+      throw new Error(`Expected answers to questions, got ${answer.kind}`);
+    }
+
+    const output = args.questions
+      .map(({ question }, index) => `${question}\nAnswer: ${answer.answers[index]}`)
+      .join("\n\n");
+
+    return { output, error: null, image: null };
+  },
+});
+
+const submitPlan = defineTool({
+  name: "submit_plan",
+  description:
+    "Asks the user to approve the plan you just wrote. Write the complete plan in your reply first, then " +
+    "call this. If the user approves, they choose the mode to carry it out in; if not, you get their feedback.",
+  effect: "read",
+  overflow: "error",
+  needsUser: true,
+  schema: z.strictObject({}),
+  title: () => "Submit the plan",
+  async run(_args, context) {
+    const answer = await context.ask({ kind: "plan" });
+
+    if (answer.kind === "plan" && answer.approved) {
+      await context.setMode(answer.mode);
+      return { output: planApprovedText(answer.mode), error: null, image: null };
+    }
+
+    const feedback = "feedback" in answer ? answer.feedback : undefined;
+    return { output: declinedText(feedback), error: "declined", image: null };
+  },
+});
+
 /** Tools that work through the session rather than the workspace. */
-export const SESSION_TOOLS: Tool[] = [readArtifact];
+export const SESSION_TOOLS: Tool[] = [readArtifact, updateTasks, askUser, submitPlan];
