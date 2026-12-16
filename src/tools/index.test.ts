@@ -200,3 +200,61 @@ test("titles come from the arguments, or the name if they don't fit", () => {
   );
   expect(buildToolTitle({ name: "edit_file", arguments: "{}" })).toBe("edit_file");
 });
+
+test("run_command reports how the command ended, and a non-zero exit isn't an error", async () => {
+  const runCommand = vi.fn<Workspace["runCommand"]>(async () => ({
+    output: "1 test failed\n",
+    truncated: false,
+    exitCode: 1,
+    ended: "exited",
+  }));
+  const context = fakeContext({ workspace: fakeWorkspace({ runCommand }) });
+
+  expect(await runTool(call("run_command", { command: "npm test", timeoutSeconds: null }), context)).toEqual({
+    output: "1 test failed\nExit code 1",
+    error: null,
+    image: null,
+  });
+  expect(runCommand).toHaveBeenCalledWith({ command: "npm test", timeoutMs: 120_000, signal: context.signal });
+
+  runCommand.mockResolvedValueOnce({ output: "", truncated: false, exitCode: null, ended: "timeout" });
+  expect(await runTool(call("run_command", { command: "sleep 9", timeoutSeconds: 5 }), context)).toMatchObject({
+    output: "(no output)\nStopped: it ran past its 5-second timeout.",
+    error: "timeout",
+  });
+});
+
+test("run_command's timeout can't go over the maximum", async () => {
+  const result = await runTool(call("run_command", { command: "make", timeoutSeconds: 601 }), fakeContext());
+
+  expect(result.error).toBe("invalid_call");
+  expect(result.output).toContain("600");
+});
+
+test("run_command asks in Ask mode, showing the whole command", async () => {
+  const context = fakeContext({ mode: "ask", answer: { kind: "approval", approved: false } });
+
+  await runTool(call("run_command", { command: "rm -rf build\nnpm run build", timeoutSeconds: null }), context);
+
+  expect(context.ask).toHaveBeenCalledWith({
+    kind: "approval",
+    title: "Run rm -rf build",
+    detail: "rm -rf build\nnpm run build",
+  });
+});
+
+test("read_artifact reads lines of a saved artifact, or says there's none", async () => {
+  const context = fakeContext();
+  context.readArtifact = vi.fn(async (name: string) =>
+    name === "57.txt" ? new TextEncoder().encode("one\ntwo\nthree\n") : null,
+  );
+
+  expect(await runTool(call("read_artifact", { name: "57.txt", offset: 2, limit: 1 }), context)).toMatchObject({
+    output: "two\n",
+    error: null,
+  });
+  expect(await runTool(call("read_artifact", { name: "58.txt", offset: null, limit: null }), context)).toMatchObject({
+    output: "There is no artifact named 58.txt.",
+    error: "failed",
+  });
+});

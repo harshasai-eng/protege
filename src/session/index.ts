@@ -147,7 +147,7 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
         });
       }
 
-      /** What a tool can ask of the session. Tasks, mode changes, artifacts and sub-agents come later. */
+      /** What a tool can ask of the session. Tasks, mode changes and sub-agents come later. */
       function toolContext(workspace: Workspace, callItemId: number): ToolContext {
         return {
           workspace,
@@ -156,7 +156,7 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
           ask: (request) => ask(callItemId, request),
           async setTasks() { throw new Error("not built yet"); },
           async setMode() { throw new Error("not built yet"); },
-          async readArtifact() { throw new Error("not built yet"); },
+          readArtifact: (name) => deps.storage.readArtifact(id, name),
           async runSubagent() { throw new Error("not built yet"); },
         };
       }
@@ -213,7 +213,17 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
 
             // An "error" tool over the limit failed: the model gets a request to narrow it.
             const error = capped.cut && overflow === "error" ? "failed" : result.error;
-            await save([toToolOutput(call, { ...result, output: capped.output, error }, turn)]);
+
+            // An "artifact" tool's full output is saved first, so the output never points at nothing.
+            const artifact =
+              capped.cut && overflow === "artifact"
+                ? {
+                    name: await deps.storage.saveArtifact(id, call.itemId, "txt", Buffer.from(result.output)),
+                    mediaType: "text/plain",
+                  }
+                : null;
+
+            await save([toToolOutput(call, { ...result, output: capped.output, error }, artifact, turn)]);
             unanswered.shift();
           }
 
@@ -346,12 +356,21 @@ function toNewItem(item: ModelResponseItem, turnIndex: number, info: ModelRespon
   }
 }
 
-function toToolOutput(call: ToolCallItem, result: ToolResult, turnIndex: number): NewItem {
+function toToolOutput(
+  call: ToolCallItem,
+  result: ToolResult,
+  artifact: { name: string; mediaType: string } | null,
+  turnIndex: number,
+): NewItem {
   return {
     kind: "tool_output",
     callItemId: call.itemId,
     // An image is saved inline, so history alone can rebuild any request.
-    content: { output: result.output, ...(result.image && { image: result.image }) },
+    content: {
+      output: result.output,
+      ...(artifact && { artifact }),
+      ...(result.image && { image: result.image }),
+    },
     metadata: result.error ? { error: result.error } : null,
     turnIndex,
     providerItem: null,

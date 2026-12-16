@@ -4,9 +4,12 @@ import type { ItemBody, Image, ToolDefinition } from "../storage/index.ts";
 import type { Workspace } from "../workspace/index.ts";
 import type { PreparedCall, Tool } from "./define.ts";
 import { checkPermission } from "./permissions.ts";
+import { SESSION_TOOLS } from "./session-tools.ts";
 import { WORKSPACE_TOOLS } from "./workspace-tools.ts";
 
-const TOOLS = new Map<string, Tool>(WORKSPACE_TOOLS.map((tool) => [tool.definition.name, tool]));
+const TOOLS = new Map<string, Tool>(
+  [...WORKSPACE_TOOLS, ...SESSION_TOOLS].map((tool) => [tool.definition.name, tool]),
+);
 
 export function listBuiltInTools(): ToolDefinition[] {
   return [...TOOLS.values()].map((tool) => tool.definition);

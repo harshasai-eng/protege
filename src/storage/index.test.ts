@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -159,4 +159,23 @@ test("adds items to a run that's going, and refuses once it has ended", async ()
 
   await expect(storage.addItems("s1", runIndex, [userMessage("Late")])).rejects.toThrow("isn't going");
   expect(await storage.listItems("s1")).toEqual([message, ...added]);
+});
+test("saves an artifact by call, replaces it on a second save, and reads it back", async () => {
+  const name = await storage.saveArtifact("s1", 57, "txt", new TextEncoder().encode("first"));
+  expect(name).toBe("57.txt");
+
+  await storage.saveArtifact("s1", 57, "txt", new TextEncoder().encode("second"));
+
+  const bytes = await storage.readArtifact("s1", "57.txt");
+  expect(new TextDecoder().decode(bytes ?? new Uint8Array())).toBe("second");
+  expect(await readdir(join(home, "artifacts", "s1"))).toEqual(["57.txt"]);
+});
+
+test("reads nothing for a missing artifact or a name that isn't one", async () => {
+  await storage.saveArtifact("s1", 57, "txt", new TextEncoder().encode("output"));
+
+  expect(await storage.readArtifact("s1", "58.txt")).toBeNull();
+  expect(await storage.readArtifact("s2", "57.txt")).toBeNull();
+  expect(await storage.readArtifact("s1", "../../protege.db")).toBeNull();
+  expect(await storage.readArtifact("s1", "57.txt/..")).toBeNull();
 });

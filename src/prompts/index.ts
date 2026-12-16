@@ -39,7 +39,10 @@ export const COMPACTION_INSTRUCTION: string = "";
 
 export const TASK_SUMMARY_INSTRUCTION: string = "";
 
-export function cutNote(name: string): string { throw new Error("not built yet"); }
+/** Marks where a command's output was cut; the full output is in the named artifact. */
+export function cutNote(name: string): string {
+  return `[… The middle of this output was cut to fit. The full output is saved as ${name}; read it with read_artifact. …]`;
+}
 
 export const PROTECTED_PATH: string = "";
 

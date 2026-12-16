@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { FileResult } from "../workspace/index.ts";
+import type { CommandResult, FileResult } from "../workspace/index.ts";
 import { defineTool, type Tool } from "./define.ts";
 import type { ToolResult } from "./index.ts";
 
@@ -129,7 +129,68 @@ const glob = defineTool({
   },
 });
 
-export const WORKSPACE_TOOLS: Tool[] = [readFile, writeFile, editFile, viewImage, grep, glob];
+const DEFAULT_TIMEOUT_SECONDS = 120;
+const MAX_TIMEOUT_SECONDS = 600;
+
+const runCommand = defineTool({
+  name: "run_command",
+  description:
+    "Runs a shell command in the workspace folder, without network access, and returns its combined " +
+    "output and exit code. Use it for listing, moving or deleting files, running scripts, builds and tests. " +
+    `Stops after ${DEFAULT_TIMEOUT_SECONDS} seconds unless you set timeoutSeconds, at most ${MAX_TIMEOUT_SECONDS}. ` +
+    "Long output is cut in the middle and saved in full for read_artifact.",
+  effect: "execute",
+  overflow: "artifact",
+  schema: z.strictObject({
+    command: z.string().min(1),
+    timeoutSeconds: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_TIMEOUT_SECONDS)
+      .nullable()
+      .describe(`Seconds before the command is stopped; null = ${DEFAULT_TIMEOUT_SECONDS}`),
+  }),
+  title: (args) => `Run ${firstLine(args.command)}`,
+  detail: (args) => args.command,
+  async run(args, { workspace, signal }) {
+    const seconds = args.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
+    const result = await workspace.runCommand({ command: args.command, timeoutMs: seconds * 1000, signal });
+
+    return { output: describeCommand(result, seconds), error: commandError(result), image: null };
+  },
+});
+
+export const WORKSPACE_TOOLS: Tool[] = [readFile, writeFile, editFile, viewImage, grep, glob, runCommand];
+
+/** The output, then how the command ended. A non-zero exit is information, not a tool failure. */
+function describeCommand(result: CommandResult, seconds: number): string {
+  const lines = [result.output.trimEnd() || "(no output)"];
+
+  if (result.truncated) {
+    lines.push("(The middle of the output was dropped: a command keeps at most 10 MiB.)");
+  }
+
+  if (result.ended === "timeout") {
+    lines.push(`Stopped: it ran past its ${seconds}-second timeout.`);
+  } else if (result.ended === "cancelled") {
+    lines.push("Cancelled.");
+  } else {
+    lines.push(result.exitCode === null ? "Ended without an exit code." : `Exit code ${result.exitCode}`);
+  }
+
+  return lines.join("\n");
+}
+
+function commandError(result: CommandResult): ToolResult["error"] {
+  return result.ended === "exited" ? null : result.ended;
+}
+
+/** A command's first line, short enough for a title. */
+function firstLine(command: string): string {
+  const line = command.trim().split("\n")[0] ?? "";
+  return line.length > 60 ? `${line.slice(0, 60)}…` : line;
+}
 
 /** A success becomes text for the model; an expected failure becomes its message and error code. */
 function toToolResult<T>(result: FileResult<T>, describe: (value: T) => string): ToolResult {

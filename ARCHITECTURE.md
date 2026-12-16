@@ -150,8 +150,16 @@ reproducible, so Session saves it as an artifact and the model gets a preview
 and a pointer. Reads, searches and images can be repeated more narrowly, so
 they return an error instead and never create artifacts. There is no per-turn
 budget: when parallel outputs overflow the context, shrinking handles it.
-The limit is 100,000 characters, the same as a user message; token counts
-are estimated at four characters per token.
+The limit is 50,000 characters, in line with other harnesses (Codex 10,000
+tokens, pi and OpenCode 50 KB), because outputs accumulate within a run.
+A cut `run_command` output keeps its first and last 25,000 characters around
+a note naming the artifact, so a bigger output never shows less than a
+smaller one. Token counts are estimated at four characters per token.
+
+`run_command` runs in the workspace sandbox without network access. It stops
+after 120 seconds unless the model sets `timeoutSeconds`, at most 600. The
+output ends with how the command ended. A non-zero exit code is information
+for the model, not a tool error; only a timeout or cancellation is.
 
 Each tool has one Zod schema. It generates the definition the model sees and
 checks the arguments the model sends back. Every field is required, with null
@@ -335,8 +343,9 @@ at compile time. Opaque provider data is outside that guarantee.
 
 ## Storage
 
-Storage keeps everything in one SQLite file, `<home>/protege.db`, through
-`node:sqlite` and hand-written SQL. Every value is a bound parameter.
+Storage keeps everything except artifacts in one SQLite file,
+`<home>/protege.db`, through `node:sqlite` and hand-written SQL. Every value
+is a bound parameter.
 Domains contain sessions, sessions contain runs, and runs contain items;
 foreign keys enforce that nesting.
 
@@ -360,6 +369,14 @@ in `PRAGMA user_version` in the same transaction as the schema and refuses
 a newer version. `openStorage` opens an existing database and never creates
 one. Storage enforces integrity, not product limits: session rejects an
 oversized message with `too_long` before anything is saved.
+
+Artifacts are files under `<home>/artifacts/<session>/`, one per tool call,
+named like `57.txt`. They are written to a temporary file and renamed, so a
+reader never sees half of one. `readArtifact` accepts only names of that
+shape, because the model supplies them. The sandbox denies the home folder,
+so commands can't reach artifacts; only `read_artifact` can. Session saves an
+artifact before the output that refers to it. `saveArtifact` and
+`readArtifact` are the seam for cloud object storage.
 
 ## Provider boundary
 

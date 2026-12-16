@@ -137,6 +137,8 @@ test("a first run saves the message, asks the model and saves its reply", async 
     "view_image",
     "grep",
     "glob",
+    "run_command",
+    "read_artifact",
   ]);
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user"]);
 });
@@ -372,9 +374,9 @@ test("an image a tool returns is saved inline and sent to the model", async () =
   expect(requests[1]?.items[2]).toMatchObject({ content: { image } });
 });
 
-test("an output over the limit is replaced by a request to narrow it", async () => {
+test("a read over the limit is replaced by a request to narrow it", async () => {
   const session = await startSession(model(callTools("read_file"), text("Done")), async () => ({
-    output: "x".repeat(100_001),
+    output: "x".repeat(50_001),
     error: null,
     image: null,
   }));
@@ -384,9 +386,56 @@ test("an output over the limit is replaced by a request to narrow it", async () 
   const saved = await storage.listItems(session.info.id);
   expect(saved[2]).toMatchObject({
     kind: "tool_output",
-    content: { output: "The output was 100001 characters, over the 100000 limit. Request a smaller part." },
+    content: { output: "The output was 50001 characters, over the 50000 limit. Request a smaller part." },
     metadata: { error: "failed" },
   });
+});
+
+test("a command's long output is saved as an artifact, and the model sees its start and end", async () => {
+  const full = "start\n" + "x".repeat(60_000) + "\nend";
+  const session = await startSession(model(callTools("run_command"), text("Done")), async () => ({
+    output: full,
+    error: null,
+    image: null,
+  }));
+
+  await runToEnd(session, "Run the build");
+
+  const saved = await storage.listItems(session.info.id);
+  const name = `${saved[1]?.itemId}.txt`;
+  expect(saved[2]).toMatchObject({
+    kind: "tool_output",
+    content: { artifact: { name, mediaType: "text/plain" } },
+    metadata: null,
+  });
+
+  const preview = saved[2]?.kind === "tool_output" ? saved[2].content.output : "";
+  expect(preview.startsWith("start\n")).toBe(true);
+  expect(preview.endsWith("\nend")).toBe(true);
+  expect(preview).toContain(`saved as ${name}`);
+
+  const artifact = await storage.readArtifact(session.info.id, name);
+  expect(new TextDecoder().decode(artifact ?? new Uint8Array())).toBe(full);
+});
+
+test("a tool reads this session's artifacts through the context", async () => {
+  let read: string | null = null;
+  const session = await startSession(
+    model(callTools("run_command"), text("Saved"), callTools("read_artifact"), text("Done")),
+    async (call, context) => {
+      if (call.name === "run_command") return { output: "y".repeat(60_000), error: null, image: null };
+
+      const items = await storage.listItems(session.info.id);
+      const bytes = await context.readArtifact(`${items[1]?.itemId}.txt`);
+      read = bytes && new TextDecoder().decode(bytes);
+      return { output: "read", error: null, image: null };
+    },
+  );
+
+  await runToEnd(session, "Run the build");
+  await runToEnd(session, "Show me the middle");
+
+  expect(read).toBe("y".repeat(60_000));
 });
 
 /** A tool that asks for approval and reports the answer it got. */

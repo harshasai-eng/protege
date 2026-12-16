@@ -1,7 +1,7 @@
 import type { Mode, Task } from "../protocol/index.ts";
-import { outputTooLargeText } from "../prompts/index.ts";
+import { cutNote, outputTooLargeText } from "../prompts/index.ts";
 import type { ModelResponse, ModelRequest, ModelRequestItem } from "../provider/index.ts";
-import type { ItemBody, ModelResponseInfo, StoredItem } from "../storage/index.ts";
+import { artifactName, type ItemBody, type ModelResponseInfo, type StoredItem } from "../storage/index.ts";
 
 /** Apply the latest compaction and clears. */
 export function buildModelRequestItems(items: StoredItem[]): ModelRequestItem[] {
@@ -24,7 +24,7 @@ export type ContextSummary = {
 export function buildReminder(state: { mode: Mode; tasks: Task[]; view: ModelRequestItem[] }): ItemBody | null { throw new Error("not built yet"); }
 
 /** The most characters of one tool output the model sees. */
-export const MAX_TOOL_OUTPUT_CHARS = 100_000;
+export const MAX_TOOL_OUTPUT_CHARS = 50_000;
 
 /** Per call. Over the threshold, "artifact" cuts the output and Session saves it in full;
  *  "error" tells the model to narrow the request. */
@@ -33,12 +33,13 @@ export function capToolOutput(output: string, callItemId: number, overflow: "art
     return { output, tokens: estimateTokens(output), cut: false };
   }
 
-  if (overflow === "artifact") {
-    // run_command, the only artifact tool, comes with its cut-off preview.
-    throw new Error("not built yet");
-  }
+  // The start shows what ran and the end how it finished; the note says where the rest is.
+  const half = MAX_TOOL_OUTPUT_CHARS / 2;
+  const text =
+    overflow === "artifact"
+      ? `${output.slice(0, half)}\n\n${cutNote(artifactName(callItemId, "txt"))}\n\n${output.slice(-half)}`
+      : outputTooLargeText(output.length, MAX_TOOL_OUTPUT_CHARS);
 
-  const text = outputTooLargeText(output.length, MAX_TOOL_OUTPUT_CHARS);
   return { output: text, tokens: estimateTokens(text), cut: true };
 }
 

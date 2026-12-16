@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { RunEndReason, Json, Mode, SessionOutcome, RunStopReason, Task, ToolError } from "../protocol/index.ts";
@@ -107,7 +109,7 @@ export async function openStorage(home: string): Promise<Storage> {
 
   // timeout: wait up to 5 s for another connection's write lock instead of failing at once.
   const db = new DatabaseSync(path, { enableForeignKeyConstraints: true, timeout: 5000 });
-  return new SqliteStorage(db);
+  return new SqliteStorage(db, home);
 }
 
 /** Writes one error to logs/error.log. Never fails; writes nothing if the home folder is missing */
@@ -159,6 +161,7 @@ export interface Storage {
    *  Saving again replaces it */
   saveArtifact(sessionId: string, callItemId: number, ext: string, bytes: Uint8Array): Promise<string>;
 
+  /** A saved artifact's bytes; none = no such artifact, or not an artifact name */
   readArtifact(sessionId: string, name: string): Promise<Uint8Array | null>;
 
   /** Closes the database. Call once, when done with this storage */
@@ -278,9 +281,11 @@ export type ContextShrinkTrigger =
 
 class SqliteStorage implements Storage {
   private readonly db: DatabaseSync;
+  private readonly home: string;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, home: string) {
     this.db = db;
+    this.home = home;
   }
 
   async createDomain(name: string): Promise<boolean> {
@@ -416,8 +421,55 @@ class SqliteStorage implements Storage {
   async updateSession(id: string, changes: SessionChanges): Promise<void> { throw new Error("not built yet"); }
   async closeSession(id: string, outcome: SessionResult): Promise<void> { throw new Error("not built yet"); }
   async releaseSession(id: string): Promise<void> { throw new Error("not built yet"); }
-  async saveArtifact(sessionId: string, callItemId: number, ext: string, bytes: Uint8Array): Promise<string> { throw new Error("not built yet"); }
-  async readArtifact(sessionId: string, name: string): Promise<Uint8Array | null> { throw new Error("not built yet"); }
+
+  async saveArtifact(sessionId: string, callItemId: number, ext: string, bytes: Uint8Array): Promise<string> {
+    const name = artifactName(callItemId, ext);
+    const folder = join(this.home, ARTIFACTS_FOLDER, sessionId);
+    const temp = join(folder, `.${name}.${randomUUID()}`);
+
+    await mkdir(folder, { recursive: true });
+
+    // Written beside its final name, then renamed, so a reader never sees half a file.
+    try {
+      await writeFile(temp, bytes);
+      await rename(temp, join(folder, name));
+    } catch (error) {
+      await rm(temp, { force: true });
+      throw error;
+    }
+
+    return name;
+  }
+
+  async readArtifact(sessionId: string, name: string): Promise<Uint8Array | null> {
+    // The name comes from the model, so only "57.txt" shapes reach the filesystem.
+    if (!ARTIFACT_NAME.test(name)) {
+      return null;
+    }
+
+    try {
+      return await readFile(join(this.home, ARTIFACTS_FOLDER, sessionId, name));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return null;
+      }
+      throw error;
+    }
+  }
+}
+
+const ARTIFACTS_FOLDER = "artifacts";
+const ARTIFACT_NAME = /^\d+\.[a-z0-9]+$/;
+
+/** One artifact per tool call: "57.txt" for call 57. Context uses it to point the model at the file. */
+export function artifactName(callItemId: number, ext: string): string {
+  const name = `${callItemId}.${ext}`;
+
+  if (!ARTIFACT_NAME.test(name)) {
+    throw new Error(`Not an artifact name: ${name}`);
+  }
+
+  return name;
 }
 
 /** An items row as SQLite returns it; JSON columns are still text. */
