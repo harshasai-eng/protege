@@ -5,13 +5,15 @@ import {
   type CreateSessionOptions,
   type Mode,
   type ResumeSessionOptions,
+  type RunEndReason,
   type RunEvent,
+  type RunStopReason,
   type Session,
 } from "../protocol/index.ts";
 import type { Config, ProtegePaths } from "../config/index.ts";
 import { buildModelRequestItems } from "../context/index.ts";
-import { INSTRUCTIONS } from "../prompts/index.ts";
-import type { CallModel, ModelResponseItem } from "../provider/index.ts";
+import { INSTRUCTIONS, stoppedText, TOOL_NOT_RUN } from "../prompts/index.ts";
+import { ProviderError, type CallModel, type ModelResponseItem } from "../provider/index.ts";
 import type {
   DomainRow,
   ModelResponseInfo,
@@ -20,15 +22,22 @@ import type {
   Storage,
   StoredItem,
 } from "../storage/index.ts";
+import type { RunTool, ToolContext, ToolResult } from "../tools/index.ts";
 import { createWorkspace, type Workspace } from "../workspace/index.ts";
+
+/** Each turn is one model call and the tools it asks for. A run stops with turn_limit after this many. */
+const MAX_TURNS = 50;
 
 export type SessionDependencies = {
   paths: ProtegePaths;
   version: string;
   storage: Storage;
   callModel: CallModel;
+  runTool: RunTool;
   config: Config;
 };
+
+type ToolCallItem = Extract<StoredItem, { kind: "tool_call" }>;
 
 /** A new session: nothing is saved until its first run */
 export function createLiveSession(deps: SessionDependencies, options: CreateLiveSessionOptions): Session {
@@ -39,21 +48,24 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
   // Session owns the in-memory history; each save returns the items to append.
   const history: StoredItem[] = [];
   let saved = false;
-  let running = false;
 
-  async function* run(message: string): AsyncGenerator<RunEvent> {
-    // Throwing before the first yield fails the run before any event.
+  // The running run's controller; cancel() aborts it.
+  let controller: AbortController | null = null;
+
+  async function run(message: string, onEvent: (event: RunEvent) => void): Promise<void> {
     if (message.trim() === "") {
       throw new ApiError("invalid_request", "The message is empty");
     }
 
-    if (running) {
+    if (controller) {
       throw new ApiError("invalid_request", "A run is already going");
     }
 
-    running = true;
+    controller = new AbortController();
+    const { signal } = controller;
 
     try {
+      // Failing here throws: nothing was saved and no event was sent.
       const start = await deps.storage.beginRun({
         sessionId: id,
         // The session itself is saved with its first run, together with the message.
@@ -73,40 +85,136 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
       });
 
       saved = true;
-      history.push(start.message);
-      yield { kind: "item", item: toClientItem(start.message) };
+      const { runIndex } = start;
 
-      // Cancellation comes later; for now the signal never fires.
-      const response = await deps.callModel(
-        { prompt, items: buildModelRequestItems(history), cacheKey: id },
-        new AbortController().signal,
-        () => {},
-      );
-
-      const endReason = response.stopReason === "done" ? "completed" : response.stopReason;
-      const items = await deps.storage.endRun({
-        sessionId: id,
-        runIndex: start.runIndex,
-        endReason,
-        items: response.items.map((item, index) => toNewItem(item, 1, index === 0 ? response.info : null)),
-      });
-
-      history.push(...items);
-
-      for (const item of items) {
-        yield { kind: "item", item: toClientItem(item) };
+      // The run must not depend on whoever is listening.
+      function emit(event: RunEvent) {
+        try {
+          onEvent(event);
+        } catch {
+          // A listener's failure is the listener's problem.
+        }
       }
 
-      yield { kind: "run_result", endReason };
+      // Every save is followed by updating history and telling the client.
+      function publish(items: StoredItem[]) {
+        history.push(...items);
+
+        for (const item of items) {
+          emit({ kind: "item", item: toClientItem(item) });
+        }
+      }
+
+      async function save(items: NewItem[]): Promise<StoredItem[]> {
+        const stored = await deps.storage.addItems(id, runIndex, items);
+        publish(stored);
+        return stored;
+      }
+
+      publish([start.message]);
+
+      let turn = 1;
+      // Tool calls from the latest reply that have no output yet.
+      let unanswered: ToolCallItem[] = [];
+      let endReason: RunEndReason;
+
+      async function loop(): Promise<RunEndReason> {
+        while (true) {
+          // A checkpoint: a cancel that arrived between steps stops the run here.
+          signal.throwIfAborted();
+
+          const response = await deps.callModel(
+            { prompt, items: buildModelRequestItems(history), cacheKey: id },
+            signal,
+            () => emit({ kind: "activity", activity: "retrying" }),
+          );
+
+          const reply = await save(
+            response.items.map((item, index) => toNewItem(item, turn, index === 0 ? response.info : null)),
+          );
+
+          unanswered = reply.filter(isToolCall);
+
+          // A cut-off reply's tool calls may be incomplete, so none of them run.
+          if (response.stopReason !== "done") {
+            return response.stopReason;
+          }
+
+          if (unanswered.length === 0) {
+            return "completed";
+          }
+
+          // One workspace per batch, so a mode change applies from the next batch.
+          const workspace = workspaceForBatch(deps.paths, options.workspaceId, mode);
+
+          while (unanswered[0]) {
+            signal.throwIfAborted();
+
+            const call = unanswered[0];
+            const result = await deps.runTool(call.content, toolContext(workspace, signal));
+            await save([toToolOutput(call, result, turn)]);
+            unanswered.shift();
+          }
+
+          if (turn === MAX_TURNS) {
+            return "turn_limit";
+          }
+
+          turn += 1;
+        }
+      }
+
+      // Every early exit, whatever its cause, lands in this catch.
+      try {
+        endReason = await loop();
+      } catch (error) {
+        endReason = signal.aborted
+          ? "cancelled"
+          : error instanceof ProviderError
+            ? error.endReason
+            : "internal_error";
+      }
+
+      // The one place a run ends. A stop answers every unanswered call, then says why it stopped.
+      // Items are sent only once saved, since their ids come from the save.
+      const stopReason = endReason === "completed" ? null : endReason;
+      const last: NewItem[] = stopReason
+        ? [...unanswered.map((call) => notRunOutput(call, stopReason, turn)), stoppedItem(stopReason, turn)]
+        : [];
+
+      try {
+        publish(await deps.storage.endRun({ sessionId: id, runIndex, endReason, items: last }));
+      } catch {
+        // Nothing more was saved; resume repairs the unfinished run.
+        endReason = "internal_error";
+      }
+
+      emit({ kind: "run_result", endReason });
     } finally {
-      running = false;
+      controller = null;
     }
+  }
+
+  /** What a tool can ask of the session. Approvals, tasks, mode changes, artifacts and sub-agents come later. */
+  function toolContext(workspace: Workspace, signal: AbortSignal): ToolContext {
+    return {
+      workspace,
+      mode,
+      signal,
+      async ask() { throw new Error("not built yet"); },
+      async setTasks() { throw new Error("not built yet"); },
+      async setMode() { throw new Error("not built yet"); },
+      async readArtifact() { throw new Error("not built yet"); },
+      async runSubagent() { throw new Error("not built yet"); },
+    };
   }
 
   return {
     info: { id, domain: options.domain.name, mode, tasks: [], items: [] },
     run,
-    async cancel() { throw new Error("not built yet"); },
+    async cancel() {
+      controller?.abort();
+    },
     async setMode() { throw new Error("not built yet"); },
     async respond() { throw new Error("not built yet"); },
     async mark() { throw new Error("not built yet"); },
@@ -138,6 +246,10 @@ function titleFrom(message: string): string {
   return firstLine.slice(0, 60);
 }
 
+function isToolCall(item: StoredItem): item is ToolCallItem {
+  return item.kind === "tool_call";
+}
+
 /** Only the first item of a response carries usage. */
 function toNewItem(item: ModelResponseItem, turnIndex: number, info: ModelResponseInfo | null): NewItem {
   const metadata = info ? { responseInfo: info } : null;
@@ -150,6 +262,7 @@ function toNewItem(item: ModelResponseItem, turnIndex: number, info: ModelRespon
       return {
         kind: "tool_call",
         content: item.content,
+        // The tools increment replaces the name with buildToolTitle.
         metadata: { title: item.content.name, responseInfo: info },
         turnIndex,
         providerItem,
@@ -161,6 +274,39 @@ function toNewItem(item: ModelResponseItem, turnIndex: number, info: ModelRespon
   }
 }
 
+function toToolOutput(call: ToolCallItem, result: ToolResult, turnIndex: number): NewItem {
+  return {
+    kind: "tool_output",
+    callItemId: call.itemId,
+    content: { output: result.output },
+    metadata: result.error ? { error: result.error } : null,
+    turnIndex,
+    providerItem: null,
+  };
+}
+
+/** Every tool call gets an output, even one the run stopped before. */
+function notRunOutput(call: ToolCallItem, endReason: RunStopReason, turnIndex: number): NewItem {
+  return {
+    kind: "tool_output",
+    callItemId: call.itemId,
+    content: { output: TOOL_NOT_RUN },
+    metadata: { error: endReason === "cancelled" ? "cancelled" : "interrupted" },
+    turnIndex,
+    providerItem: null,
+  };
+}
+
+function stoppedItem(endReason: RunStopReason, turnIndex: number): NewItem {
+  return {
+    kind: "stopped",
+    content: { text: stoppedText(endReason) },
+    metadata: { endReason },
+    turnIndex,
+    providerItem: null,
+  };
+}
+
 function toClientItem(item: StoredItem): ClientItem {
   const id = item.itemId;
 
@@ -168,6 +314,19 @@ function toClientItem(item: StoredItem): ClientItem {
     case "user":
     case "assistant":
       return { id, kind: item.kind, text: item.content.text };
+    case "tool_call":
+      return { id, kind: "tool_call", tool: item.content.name, title: item.metadata.title };
+    case "tool_output":
+      return {
+        id,
+        kind: "tool_output",
+        callItemId: item.callItemId,
+        output: item.content.output,
+        ...(item.content.artifact && { artifact: item.content.artifact }),
+        ...(item.metadata && { error: item.metadata.error }),
+      };
+    case "stopped":
+      return { id, kind: "stopped", endReason: item.metadata.endReason };
     case "reasoning":
     case "web_search":
     case "other":

@@ -379,6 +379,23 @@ class SqliteStorage implements Storage {
     });
   }  
 
+  async addItems(sessionId: string, runIndex: number, items: NewItem[]): Promise<StoredItem[]> {
+    const createdAt = now();
+
+    return transaction(this.db, () => {
+      const run = this.db
+        .prepare("SELECT ended_at FROM runs WHERE session_id = ? AND run_index = ?")
+        .get(sessionId, runIndex) as { ended_at: string | null } | undefined;
+
+      // An ended run's history is final.
+      if (!run || run.ended_at !== null) {
+        throw new Error(`Run ${runIndex} of session ${sessionId} isn't going`);
+      }
+
+      return items.map((item) => insertItem(this.db, sessionId, runIndex, item, createdAt));
+    });
+  }
+
   async listItems(sessionId: string): Promise<StoredItem[]> {
     const rows = this.db
       .prepare("SELECT * FROM items WHERE session_id = ? ORDER BY item_id")
@@ -398,7 +415,6 @@ class SqliteStorage implements Storage {
   async updateSession(id: string, changes: SessionChanges): Promise<void> { throw new Error("not built yet"); }
   async closeSession(id: string, outcome: SessionResult): Promise<void> { throw new Error("not built yet"); }
   async releaseSession(id: string): Promise<void> { throw new Error("not built yet"); }
-  async addItems(sessionId: string, runIndex: number, items: NewItem[]): Promise<StoredItem[]> { throw new Error("not built yet"); }
   async saveArtifact(sessionId: string, callItemId: number, ext: string, bytes: Uint8Array): Promise<string> { throw new Error("not built yet"); }
   async readArtifact(sessionId: string, name: string): Promise<Uint8Array | null> { throw new Error("not built yet"); }
 }

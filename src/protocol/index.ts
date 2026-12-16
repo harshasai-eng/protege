@@ -35,13 +35,15 @@ export type ResumeSessionOptions = { id: string; workspaceId: string };
 export interface Session {
   readonly info: SessionInfo;
 
-  /** Sends a message and runs until the run ends.
+  /** Sends a message and runs until the run ends, passing each event to onEvent as it happens.
    *  The first event is your message as an item; the last is always run_result.
+   *  The run doesn't depend on onEvent: if it throws, the run carries on.
    *  Fails, before any event, with busy (nothing saved; try again), too_long or invalid_request
-   *  (empty message, run already going) */
-  run(message: string): AsyncIterable<RunEvent>;
+   *  (empty message, run already going). Once started, it always resolves */
+  run(message: string, onEvent: (event: RunEvent) => void): Promise<void>;
 
-  /** Stops the run; it ends cancelled. Does nothing if no run is going */
+  /** Asks the run to stop; it ends cancelled unless it was already finishing.
+   *  Does nothing if no run is going */
   cancel(): Promise<void>;
 
   /** Applies at once, even mid-run. Saved, so resume restores it */

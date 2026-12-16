@@ -8,7 +8,32 @@ export const CLEARED = "Item cleared.";
 
 export const NO_LESSONS = "No lessons from past sessions yet";
 
-export function stoppedText(endReason: RunStopReason): string { throw new Error("not built yet"); }
+/** Tells the model, in later runs, why this run stopped early. */
+export function stoppedText(endReason: RunStopReason): string {
+  switch (endReason) {
+    case "cancelled":
+      return "The user stopped this run. A tool that was running may have partly finished.";
+    case "interrupted":
+      return "This run was interrupted before it finished. A tool that was running may have partly finished.";
+    case "turn_limit":
+      return "This run stopped after reaching the turn limit.";
+    case "context_limit":
+      return "This run stopped because the conversation no longer fit in the model's context.";
+    case "output_limit":
+      return "This run stopped because the response reached the output limit. Its tool calls were not run.";
+    case "content_filtered":
+      return "This run stopped because a content filter blocked the response.";
+    case "provider_unavailable":
+      return "This run stopped because the model provider couldn't be reached.";
+    case "provider_error":
+      return "This run stopped because the model provider returned an error.";
+    case "internal_error":
+      return "This run stopped because of an error in Protege.";
+  }
+}
+
+/** The output recorded for a tool call that never ran because the run stopped first. */
+export const TOOL_NOT_RUN = "Not run: the run stopped before this tool call started.";
 
 export const COMPACTION_INSTRUCTION: string = "";
 

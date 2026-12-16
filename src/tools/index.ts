@@ -16,6 +16,8 @@ export function buildToolTitle(call: ToolCall): string { throw new Error("not bu
  *  Never throws: a failure is ToolResult.error */
 export async function runTool(call: ToolCall, context: ToolContext): Promise<ToolResult> { throw new Error("not built yet"); }
 
+export type RunTool = typeof runTool;
+
 export interface ToolContext {
   readonly workspace: Workspace;
   readonly mode: Mode;

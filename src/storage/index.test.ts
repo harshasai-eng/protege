@@ -140,3 +140,23 @@ test("ends a run with its last items, once", async () => {
     storage.endRun({ sessionId: "s1", runIndex, endReason: "completed", items: [] }),
   ).rejects.toThrow("isn't going");
 });
+
+test("adds items to a run that's going, and refuses once it has ended", async () => {
+  const { runIndex, message } = await storage.beginRun({
+    sessionId: "s1",
+    newSession: await newSession("s1"),
+    message: userMessage("Hello"),
+  });
+
+  const added = await storage.addItems("s1", runIndex, [
+    { kind: "assistant", content: { text: "Hi" }, metadata: null, turnIndex: 1, providerItem: null },
+  ]);
+
+  expect(added).toMatchObject([{ kind: "assistant", runIndex, turnIndex: 1 }]);
+  expect(await storage.listItems("s1")).toEqual([message, ...added]);
+
+  await storage.endRun({ sessionId: "s1", runIndex, endReason: "completed", items: [] });
+
+  await expect(storage.addItems("s1", runIndex, [userMessage("Late")])).rejects.toThrow("isn't going");
+  expect(await storage.listItems("s1")).toEqual([message, ...added]);
+});

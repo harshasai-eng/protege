@@ -1,18 +1,21 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Config } from "../config/index.ts";
 import type { RunEvent, Session } from "../protocol/index.ts";
-import type { CallModel, ModelRequest } from "../provider/index.ts";
+import { ProviderError, type CallModel, type ModelRequest, type ModelResponse } from "../provider/index.ts";
 import { openStorage, prepareDatabase, type Storage } from "../storage/index.ts";
+import type { RunTool, ToolCall } from "../tools/index.ts";
 import { createLiveSession } from "./index.ts";
 
 const config: Config = { knowledge: { retrieval: "off" }, tools: { search: "off" } };
+const info = { model: "test-model", tokens: { input: 10, output: 2, cached: null } };
 
 let home: string;
 let storage: Storage;
 let requests: ModelRequest[];
+let toolCalls: ToolCall[];
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "protege-session-"));
@@ -20,6 +23,7 @@ beforeEach(async () => {
   storage = await openStorage(home);
   await storage.createDomain("Work");
   requests = [];
+  toolCalls = [];
 });
 
 afterEach(async () => {
@@ -27,40 +31,85 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-/** A model that records each request and answers with the same text. */
-function replyWith(text: string): CallModel {
-  return async (request) => {
-    requests.push(request);
-    return {
-      items: [{ kind: "assistant", content: { text }, providerItem: { api: "test", data: { text } } }],
-      stopReason: "done",
-      info: { model: "test-model", tokens: { input: 10, output: 2, cached: null } },
-    };
+function text(reply: string): ModelResponse {
+  return {
+    items: [{ kind: "assistant", content: { text: reply }, providerItem: { api: "test", data: reply } }],
+    stopReason: "done",
+    info,
   };
 }
 
-async function startSession(callModel: CallModel): Promise<Session> {
+function callTools(...names: string[]): ModelResponse {
+  return {
+    items: names.map((name) => ({
+      kind: "tool_call" as const,
+      content: { name, arguments: "{}" },
+      providerItem: { api: "test", data: name },
+    })),
+    stopReason: "done",
+    info,
+  };
+}
+
+type Step = ModelResponse | ((signal: AbortSignal) => Promise<ModelResponse>);
+
+/** A model that records each request and answers with the next step; the last step repeats. */
+function model(...steps: Step[]): CallModel {
+  return async (request, signal) => {
+    const step = steps[Math.min(requests.length, steps.length - 1)];
+    requests.push(request);
+    if (!step) throw new Error("no steps");
+    return typeof step === "function" ? step(signal) : step;
+  };
+}
+
+/** Settles only when the signal aborts, the way a real call rejects on cancel. */
+function untilCancelled(signal: AbortSignal): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+}
+
+/** A tool runner that records each call and reports it ran. */
+const ranTool: RunTool = async (call) => {
+  toolCalls.push(call);
+  return { output: `ran ${call.name}`, error: null, image: null };
+};
+
+async function startSession(callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {
   const domain = await storage.findDomain("Work");
   if (!domain) throw new Error("domain was not saved");
 
   return createLiveSession(
-    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, config },
+    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, runTool, config },
     { domain, workspaceId: home, kind: "interactive" },
   );
 }
 
-async function collect(events: AsyncIterable<RunEvent>): Promise<RunEvent[]> {
-  const all: RunEvent[] = [];
-  for await (const event of events) {
-    all.push(event);
-  }
-  return all;
+/** Runs to the end and returns every event. */
+async function runToEnd(session: Session, message: string): Promise<RunEvent[]> {
+  const events: RunEvent[] = [];
+  await session.run(message, (event) => events.push(event));
+  return events;
+}
+
+/** Each event as [kind, detail], to compare a run's shape at a glance. */
+function shape(events: RunEvent[]): [string, string?][] {
+  return events.map((event) => {
+    if (event.kind === "run_result") return ["run_result", event.endReason];
+    if (event.kind !== "item") return [event.kind];
+    const { item } = event;
+    if (item.kind === "tool_output") return ["tool_output", item.error ?? item.output];
+    if (item.kind === "stopped") return ["stopped", item.endReason];
+    return [item.kind];
+  });
 }
 
 test("a first run saves the message, asks the model and saves its reply", async () => {
-  const session = await startSession(replyWith("Hi there"));
+  const session = await startSession(model(text("Hi there")));
 
-  const events = await collect(session.run("Hello"));
+  const events = await runToEnd(session, "Hello");
   const saved = await storage.listItems(session.info.id);
 
   expect(events).toEqual([
@@ -84,10 +133,10 @@ test("a first run saves the message, asks the model and saves its reply", async 
 });
 
 test("a later run continues the same history", async () => {
-  const session = await startSession(replyWith("Sure"));
+  const session = await startSession(model(text("Sure")));
 
-  await collect(session.run("Hello"));
-  await collect(session.run("And again"));
+  await runToEnd(session, "Hello");
+  await runToEnd(session, "And again");
 
   const saved = await storage.listItems(session.info.id);
   expect(saved.map((item) => [item.kind, item.runIndex])).toEqual([
@@ -102,10 +151,190 @@ test("a later run continues the same history", async () => {
 });
 
 test("an empty message fails before anything is saved", async () => {
-  const session = await startSession(replyWith("unused"));
+  const session = await startSession(model(text("unused")));
 
-  await expect(collect(session.run("   "))).rejects.toMatchObject({ code: "invalid_request" });
+  await expect(runToEnd(session, "   ")).rejects.toMatchObject({ code: "invalid_request" });
 
   expect(requests).toHaveLength(0);
   expect(await storage.listItems(session.info.id)).toEqual([]);
+});
+
+test("tool calls run in order, and the model sees their outputs on the next turn", async () => {
+  const session = await startSession(model(callTools("read_file", "grep"), text("Done")));
+
+  const events = await runToEnd(session, "Look around");
+  const saved = await storage.listItems(session.info.id);
+
+  expect(shape(events)).toEqual([
+    ["user"],
+    ["tool_call"],
+    ["tool_call"],
+    ["tool_output", "ran read_file"],
+    ["tool_output", "ran grep"],
+    ["assistant"],
+    ["run_result", "completed"],
+  ]);
+  expect(toolCalls.map((call) => call.name)).toEqual(["read_file", "grep"]);
+
+  // Each output points at its call; the answer belongs to the second turn.
+  expect(saved.map((item) => [item.kind, item.turnIndex])).toEqual([
+    ["user", 1],
+    ["tool_call", 1],
+    ["tool_call", 1],
+    ["tool_output", 1],
+    ["tool_output", 1],
+    ["assistant", 2],
+  ]);
+  expect(saved[3]).toMatchObject({ callItemId: saved[1]?.itemId });
+  expect(saved[4]).toMatchObject({ callItemId: saved[2]?.itemId });
+  expect(requests[1]?.items.map((item) => item.kind)).toEqual(["user", "tool_call", "tool_call", "tool_output", "tool_output"]);
+});
+
+test("each item is saved before the client hears of it", async () => {
+  const session = await startSession(model(callTools("read_file"), text("Done")));
+  const savedWhenSent: boolean[] = [];
+
+  await session.run("Look around", (event) => {
+    if (event.kind !== "item") return;
+    // listItems is synchronous SQL underneath, so the check runs before the run moves on.
+    void storage.listItems(session.info.id).then((items) => {
+      savedWhenSent.push(items.some((item) => item.itemId === event.item.id));
+    });
+  });
+
+  expect(savedWhenSent).toEqual([true, true, true, true]);
+});
+
+test("a cut-off reply runs none of its tool calls and records why", async () => {
+  const session = await startSession(model({ ...callTools("write_file"), stopReason: "output_limit" }));
+
+  const events = await runToEnd(session, "Write it");
+
+  expect(shape(events)).toEqual([
+    ["user"],
+    ["tool_call"],
+    ["tool_output", "interrupted"],
+    ["stopped", "output_limit"],
+    ["run_result", "output_limit"],
+  ]);
+  expect(toolCalls).toEqual([]);
+});
+
+test.each([
+  [new ProviderError("provider_unavailable", "down"), "provider_unavailable"],
+  [new Error("a bug"), "internal_error"],
+])("a failed model call ends the run with a stopped item (%s)", async (error, endReason) => {
+  const session = await startSession(model(() => Promise.reject(error)));
+
+  const events = await runToEnd(session, "Hello");
+  const saved = await storage.listItems(session.info.id);
+
+  expect(shape(events)).toEqual([["user"], ["stopped", endReason], ["run_result", endReason]]);
+  expect(saved.at(-1)).toMatchObject({ kind: "stopped", metadata: { endReason } });
+});
+
+test("cancelling during the model call ends the run cancelled", async () => {
+  let session!: Session;
+  session = await startSession(
+    model((signal) => {
+      void session.cancel();
+      return untilCancelled(signal);
+    }),
+  );
+
+  const events = await runToEnd(session, "Hello");
+
+  expect(shape(events)).toEqual([["user"], ["stopped", "cancelled"], ["run_result", "cancelled"]]);
+});
+
+test("cancelling during a tool stops before the next tool, answering the calls that never ran", async () => {
+  let session!: Session;
+  session = await startSession(model(callTools("run_command", "write_file")), async (call) => {
+    toolCalls.push(call);
+    void session.cancel();
+    return { output: "stopped partway", error: "cancelled", image: null };
+  });
+
+  const events = await runToEnd(session, "Build it");
+
+  expect(shape(events)).toEqual([
+    ["user"],
+    ["tool_call"],
+    ["tool_call"],
+    ["tool_output", "cancelled"],
+    ["tool_output", "cancelled"],
+    ["stopped", "cancelled"],
+    ["run_result", "cancelled"],
+  ]);
+  // The checkpoint before write_file stopped it from starting.
+  expect(toolCalls.map((call) => call.name)).toEqual(["run_command"]);
+  expect(requests).toHaveLength(1);
+});
+
+test("a cancel that arrives with the reply still stops before its tools", async () => {
+  let session!: Session;
+  session = await startSession(
+    model(async () => {
+      void session.cancel();
+      return callTools("write_file");
+    }),
+  );
+
+  const events = await runToEnd(session, "Write it");
+  const saved = await storage.listItems(session.info.id);
+
+  // The reply is kept, since it arrived; its tool call never runs.
+  expect(shape(events)).toEqual([
+    ["user"],
+    ["tool_call"],
+    ["tool_output", "cancelled"],
+    ["stopped", "cancelled"],
+    ["run_result", "cancelled"],
+  ]);
+  expect(toolCalls).toEqual([]);
+  expect(saved.map((item) => item.kind)).toEqual(["user", "tool_call", "tool_output", "stopped"]);
+});
+
+test("a run that keeps calling tools stops at the turn limit", async () => {
+  const session = await startSession(model(callTools("read_file")));
+
+  const events = await runToEnd(session, "Keep going");
+
+  expect(requests).toHaveLength(50);
+  expect(toolCalls).toHaveLength(50);
+  expect(shape(events).slice(-2)).toEqual([["stopped", "turn_limit"], ["run_result", "turn_limit"]]);
+});
+
+test("if the end can't be saved, the client still gets run_result", async () => {
+  const session = await startSession(model(text("Hi there")));
+  vi.spyOn(storage, "endRun").mockRejectedValueOnce(new Error("disk full"));
+
+  const events = await runToEnd(session, "Hello");
+
+  // The reply was saved and shown before the end failed.
+  expect(shape(events)).toEqual([["user"], ["assistant"], ["run_result", "internal_error"]]);
+});
+
+test("a run that stopped early is explained to the model on the next run", async () => {
+  const session = await startSession(
+    model(() => Promise.reject(new ProviderError("provider_unavailable", "down")), text("Back")),
+  );
+
+  await runToEnd(session, "Hello");
+  const events = await runToEnd(session, "Try again");
+
+  expect(shape(events).at(-1)).toEqual(["run_result", "completed"]);
+  const stopped = requests[1]?.items.find((item) => item.kind === "stopped");
+  expect(stopped?.content).toEqual({ text: "This run stopped because the model provider couldn't be reached." });
+});
+
+test("a listener that throws doesn't stop the run", async () => {
+  const session = await startSession(model(text("Hi there")));
+
+  await session.run("Hello", () => {
+    throw new Error("socket closed");
+  });
+
+  const saved = await storage.listItems(session.info.id);
+  expect(saved.map((item) => item.kind)).toEqual(["user", "assistant"]);
 });

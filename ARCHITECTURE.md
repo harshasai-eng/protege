@@ -121,6 +121,12 @@ metadata. The JSON response carries it as base64. Output over the limit is
 `too_large`, never a partial image. A truncated or damaged image is
 `not_image`.
 
+The image stays base64 from the helper to the model. Its tool output item
+stores it inline with its media type, like Codex and pi, so history alone
+rebuilds any request and resume needs nothing else. A session's images load
+with its history. If that becomes slow, they can move to a separate table
+referenced by hash; only storage and context would change.
+
 `grep` and `glob` run ripgrep from the helper. Results are sorted by path and
 skip hidden files and anything in `.gitignore` or `.ignore`, even outside a
 git repository. A glob is an rg override: it can include an ignored file it
@@ -241,7 +247,7 @@ the assistant's answer. A follow-up starts a new run at turn one.
    selection rule is settled with context.
 5. On the first request, optionally search for knowledge and tools. Add a
    reminder if needed. Save new items together and refresh the view.
-6. Load images just before the call. Save the model response items, then
+6. Call the model. Save the model response items, then
    execute any tool calls if generation finished normally. Save artifacts
    before the outputs that reference them. Repeat from step 4 after tools.
 7. End the run. An early stop records missing tool outputs and a stopped item.
@@ -289,8 +295,20 @@ publishes them. Storage keeps history append-only. Context is stateless.
   Markers can signal reasoning without revealing native data. The client
   chooses what to display.
 
-A run can fail before its stream starts. Once started, the stream ends with
-`run_result`. Handles stay local. The protocol and storage
+A run can fail before it starts. Once started, `run` passes each event to the
+caller's `onEvent` and always ends with `run_result`. The run never depends on
+its listener. Items reach the client only after they are saved.
+
+Cancel only asks a run to stop. The run checks its signal before each model
+call and each tool; work in flight sees the signal itself. Every early exit
+reaches one finish, which picks the end reason (`cancelled`, the provider's
+reason or `internal_error`) and calls `endRun` once with an output for each
+unanswered tool call and a stopped item. A reply cut off by its output limit
+runs none of its tool calls. If the end can't be saved, the client still gets
+`run_result` with `internal_error`, and resume repairs the run. Tool calls run
+one at a time, and a run stops after 50 turns.
+
+Handles stay local. The protocol and storage
 JSON checks verify public data and persisted bodies at compile time.
 Opaque provider data is outside that guarantee.
 
