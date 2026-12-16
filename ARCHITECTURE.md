@@ -36,6 +36,13 @@ a tool asks for approval through `ToolContext.ask`. Session queues the request
 and matches the answer by tool call ID. Subagents share this queue but keep
 their own histories. Requests are live only.
 
+A request waits until it is answered, the run is cancelled or the session is
+released; it never times out. `respond` ignores a call that isn't waiting and
+refuses an answer of the wrong kind or length with `invalid_request`, leaving
+the request waiting. Cancelling wakes the waiting tool, which returns a
+`cancelled` output, and the run then finishes as usual. If Protege stops
+while a request waits, resume marks the call `interrupted`.
+
 ## Domains, workspaces and sessions
 
 A domain is an area of knowledge and learning. A workspace supplies files and

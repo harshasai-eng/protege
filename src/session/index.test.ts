@@ -6,7 +6,7 @@ import type { Config } from "../config/index.ts";
 import type { RunEvent, Session } from "../protocol/index.ts";
 import { ProviderError, type CallModel, type ModelRequest, type ModelResponse } from "../provider/index.ts";
 import { openStorage, prepareDatabase, type Storage } from "../storage/index.ts";
-import type { RunTool, ToolCall } from "../tools/index.ts";
+import { runTool, type RunTool, type ToolCall } from "../tools/index.ts";
 import { createLiveSession } from "./index.ts";
 
 const config: Config = { knowledge: { retrieval: "off" }, tools: { search: "off" } };
@@ -387,4 +387,113 @@ test("an output over the limit is replaced by a request to narrow it", async () 
     content: { output: "The output was 100001 characters, over the 100000 limit. Request a smaller part." },
     metadata: { error: "failed" },
   });
+});
+
+/** A tool that asks for approval and reports the answer it got. */
+const askingTool: RunTool = async (call, context) => {
+  toolCalls.push(call);
+  const answer = await context.ask({ kind: "approval", title: "Write notes.md" });
+  const approved = answer.kind === "approval" && answer.approved;
+  return { output: approved ? "wrote" : "declined", error: approved ? null : "declined", image: null };
+};
+
+test("a request waits for respond, then the tool carries on with the answer", async () => {
+  const session = await startSession(model(callTools("write_file"), text("Done")), askingTool);
+  const events: RunEvent[] = [];
+
+  await session.run("Write my notes", (event) => {
+    events.push(event);
+    if (event.kind === "request") {
+      void session.respond(event.callItemId, { kind: "approval", approved: true });
+    }
+  });
+
+  const saved = await storage.listItems(session.info.id);
+  expect(shape(events)).toEqual([
+    ["user"],
+    ["tool_call"],
+    ["request"],
+    ["tool_output", "wrote"],
+    ["assistant"],
+    ["run_result", "completed"],
+  ]);
+  expect(events[2]).toEqual({
+    kind: "request",
+    callItemId: saved[1]?.itemId,
+    request: { kind: "approval", title: "Write notes.md" },
+  });
+});
+
+test("in Ask mode the real gate asks through the session, and a decline never touches the workspace", async () => {
+  const write = { name: "write_file", arguments: JSON.stringify({ path: "notes.md", content: "hi" }) };
+  const session = await startSession(model(callWith(write), text("OK")), runTool);
+  const requests: RunEvent[] = [];
+
+  await session.run("Write my notes", (event) => {
+    if (event.kind !== "request") return;
+    requests.push(event);
+    void session.respond(event.callItemId, { kind: "approval", approved: false, feedback: "not now" });
+  });
+
+  expect(requests).toMatchObject([{ request: { kind: "approval", title: "Write notes.md", detail: "hi" } }]);
+  const saved = await storage.listItems(session.info.id);
+  expect(saved[2]).toMatchObject({
+    kind: "tool_output",
+    content: { output: "The user declined this call: not now" },
+    metadata: { error: "declined" },
+  });
+});
+
+test("an answer that doesn't fit is refused, and the request keeps waiting", async () => {
+  const session = await startSession(model(callTools("write_file"), text("Done")), askingTool);
+  let refusal: unknown;
+
+  await session.run("Write my notes", (event) => {
+    if (event.kind !== "request") return;
+
+    session
+      .respond(event.callItemId, { kind: "questions", answers: ["yes"] })
+      .catch((error: unknown) => {
+        refusal = error;
+        return session.respond(event.callItemId, { kind: "approval", approved: false });
+      });
+  });
+
+  expect(refusal).toMatchObject({ code: "invalid_request" });
+  const saved = await storage.listItems(session.info.id);
+  expect(saved[2]).toMatchObject({ kind: "tool_output", content: { output: "declined" } });
+});
+
+test("an answer for a call that isn't waiting is ignored", async () => {
+  const session = await startSession(model(text("Hi")));
+
+  await expect(session.respond(999, { kind: "approval", approved: true })).resolves.toBeUndefined();
+});
+
+test("cancelling while a request waits ends the run cancelled, and a late answer is ignored", async () => {
+  const session = await startSession(model(callTools("write_file", "edit_file")), askingTool);
+  const events: RunEvent[] = [];
+  let callItemId = 0;
+
+  await session.run("Write my notes", (event) => {
+    events.push(event);
+    if (event.kind === "request") {
+      callItemId = event.callItemId;
+      void session.cancel();
+    }
+  });
+
+  expect(shape(events)).toEqual([
+    ["user"],
+    ["tool_call"],
+    ["tool_call"],
+    ["request"],
+    ["tool_output", "cancelled"],
+    ["tool_output", "cancelled"],
+    ["stopped", "cancelled"],
+    ["run_result", "cancelled"],
+  ]);
+  expect(toolCalls).toHaveLength(1);
+
+  await expect(session.respond(callItemId, { kind: "approval", approved: true })).resolves.toBeUndefined();
 });

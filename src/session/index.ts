@@ -9,6 +9,8 @@ import {
   type RunEvent,
   type RunStopReason,
   type Session,
+  type UserAnswer,
+  type UserRequest,
 } from "../protocol/index.ts";
 import type { Config, ProtegePaths } from "../config/index.ts";
 import { buildModelRequestItems, capToolOutput } from "../context/index.ts";
@@ -46,6 +48,9 @@ export type SessionDependencies = {
 
 type ToolCallItem = Extract<StoredItem, { kind: "tool_call" }>;
 
+/** A tool paused on a question to the user; respond() resumes it. */
+type WaitingRequest = { request: UserRequest; resolve: (answer: UserAnswer) => void };
+
 /** A new session: nothing is saved until its first run */
 export function createLiveSession(deps: SessionDependencies, options: CreateLiveSessionOptions): Session {
   const id = randomUUID();
@@ -58,6 +63,9 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
 
   // The running run's controller; cancel() aborts it.
   let controller: AbortController | null = null;
+
+  // Requests waiting for respond(), by tool call. Live only: a restart loses them.
+  const waiting = new Map<number, WaitingRequest>();
 
   async function run(message: string, onEvent: (event: RunEvent) => void): Promise<void> {
     if (message.trim() === "") {
@@ -112,6 +120,47 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
         }
       }
 
+      /** Sends the request and waits for respond(); cancelling the run stops the wait. */
+      function ask(callItemId: number, request: UserRequest): Promise<UserAnswer> {
+        return new Promise((resolve, reject) => {
+          if (signal.aborted) {
+            reject(signal.reason);
+            return;
+          }
+
+          const stopWaiting = () => {
+            waiting.delete(callItemId);
+            reject(signal.reason);
+          };
+
+          signal.addEventListener("abort", stopWaiting, { once: true });
+
+          waiting.set(callItemId, {
+            request,
+            resolve(answer) {
+              signal.removeEventListener("abort", stopWaiting);
+              resolve(answer);
+            },
+          });
+
+          emit({ kind: "request", callItemId, request });
+        });
+      }
+
+      /** What a tool can ask of the session. Tasks, mode changes, artifacts and sub-agents come later. */
+      function toolContext(workspace: Workspace, callItemId: number): ToolContext {
+        return {
+          workspace,
+          mode,
+          signal,
+          ask: (request) => ask(callItemId, request),
+          async setTasks() { throw new Error("not built yet"); },
+          async setMode() { throw new Error("not built yet"); },
+          async readArtifact() { throw new Error("not built yet"); },
+          async runSubagent() { throw new Error("not built yet"); },
+        };
+      }
+
       async function save(items: NewItem[]): Promise<StoredItem[]> {
         const stored = await deps.storage.addItems(id, runIndex, items);
         publish(stored);
@@ -158,7 +207,7 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
             signal.throwIfAborted();
 
             const call = unanswered[0];
-            const result = await deps.runTool(call.content, toolContext(workspace, signal));
+            const result = await deps.runTool(call.content, toolContext(workspace, call.itemId));
             const overflow = toolOverflow(call.content.name);
             const capped = capToolOutput(result.output, call.itemId, overflow);
 
@@ -207,20 +256,6 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
     }
   }
 
-  /** What a tool can ask of the session. Approvals, tasks, mode changes, artifacts and sub-agents come later. */
-  function toolContext(workspace: Workspace, signal: AbortSignal): ToolContext {
-    return {
-      workspace,
-      mode,
-      signal,
-      async ask() { throw new Error("not built yet"); },
-      async setTasks() { throw new Error("not built yet"); },
-      async setMode() { throw new Error("not built yet"); },
-      async readArtifact() { throw new Error("not built yet"); },
-      async runSubagent() { throw new Error("not built yet"); },
-    };
-  }
-
   return {
     info: { id, domain: options.domain.name, mode, tasks: [], items: [] },
     run,
@@ -228,7 +263,24 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
       controller?.abort();
     },
     async setMode() { throw new Error("not built yet"); },
-    async respond() { throw new Error("not built yet"); },
+
+    async respond(callItemId, answer) {
+      const entry = waiting.get(callItemId);
+
+      // Already answered, cancelled or never asked: nothing to do.
+      if (!entry) {
+        return;
+      }
+
+      // A wrong answer is refused and the request keeps waiting.
+      if (!answerFits(entry.request, answer)) {
+        throw new ApiError("invalid_request", "The answer doesn't fit the request");
+      }
+
+      waiting.delete(callItemId);
+      entry.resolve(answer);
+    },
+
     async mark() { throw new Error("not built yet"); },
     async release() { throw new Error("not built yet"); },
   };
@@ -250,6 +302,15 @@ function workspaceForBatch(paths: ProtegePaths, workspaceId: string, mode: Mode)
     paths,
     access: mode === "plan" ? "read_only" : "read_write",
   });
+}
+
+/** The answer must be for the same kind of request, with one answer per question. */
+function answerFits(request: UserRequest, answer: UserAnswer): boolean {
+  if (request.kind === "questions") {
+    return answer.kind === "questions" && answer.answers.length === request.questions.length;
+  }
+
+  return answer.kind === request.kind;
 }
 
 /** The message's first line, short enough for a session list. */
