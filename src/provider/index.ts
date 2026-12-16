@@ -1,5 +1,5 @@
 import type { RunEndReason } from "../protocol/index.ts";
-import type { Image, SessionPrompt, ProviderItem, ModelResponseInfo, StoredItem } from "../storage/index.ts";
+import type { SessionPrompt, ProviderItem, ModelResponseInfo, StoredItem } from "../storage/index.ts";
 import { createOpenAIAttempt } from "./openai-responses.ts";
 
 export function createCallModel(apiKey: string): CallModel {
@@ -22,7 +22,6 @@ export type ModelRequest = {
 };
 
 export type ModelRequestItem = StoredItem & {
-  image: Image | null;
   cleared: boolean;
 };
 

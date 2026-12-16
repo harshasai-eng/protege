@@ -284,7 +284,7 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
           value: { mediaType: "image/png", width: 10, height: 5 },
         });
         const signature = [0x89, 0x50, 0x4e, 0x47];
-        expect(result.ok && [...result.value.bytes.subarray(0, 4)]).toEqual(signature);
+        expect(result.ok && [...Buffer.from(result.value.data, "base64").subarray(0, 4)]).toEqual(signature);
       }, 10000);
 
       test("shrinks a large JPEG to 2048 px on its long edge", async () => {

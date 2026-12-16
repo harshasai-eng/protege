@@ -43,6 +43,14 @@ export function cutNote(name: string): string { throw new Error("not built yet")
 
 export const PROTECTED_PATH: string = "";
 
-export const PLAN_MODE_BLOCKED: string = "";
+export const PLAN_MODE_BLOCKED = "Not run: Plan mode doesn't allow changing files.";
 
-export const IMAGE_MISSING = "image missing";
+/** The output of a call the user declined, with their reason if they gave one. */
+export function declinedText(feedback?: string): string {
+  return feedback ? `The user declined this call: ${feedback}` : "The user declined this call.";
+}
+
+/** Replaces a read, search or image output over the limit; these can be repeated more narrowly. */
+export function outputTooLargeText(length: number, limit: number): string {
+  return `The output was ${length} characters, over the ${limit} limit. Request a smaller part.`;
+}

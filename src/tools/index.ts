@@ -1,8 +1,16 @@
 import type { UserAnswer, Mode, Task, ToolError, UserRequest } from "../protocol/index.ts";
+import { declinedText, PLAN_MODE_BLOCKED } from "../prompts/index.ts";
 import type { ItemBody, Image, ToolDefinition } from "../storage/index.ts";
 import type { Workspace } from "../workspace/index.ts";
+import type { PreparedCall, Tool } from "./define.ts";
+import { checkPermission } from "./permissions.ts";
+import { WORKSPACE_TOOLS } from "./workspace-tools.ts";
 
-export function listBuiltInTools(): ToolDefinition[] { throw new Error("not built yet"); }
+const TOOLS = new Map<string, Tool>(WORKSPACE_TOOLS.map((tool) => [tool.definition.name, tool]));
+
+export function listBuiltInTools(): ToolDefinition[] {
+  return [...TOOLS.values()].map((tool) => tool.definition);
+}
 
 /** Tool search: an added_tools item, or none. added: the names of tools still in the model's view.
  *  Today a placeholder that gives back none */
@@ -10,13 +18,76 @@ export async function searchTools(input: { summary: string; added: string[] }): 
 
 export type ToolCall = { name: string; arguments: string };
 
-export function buildToolTitle(call: ToolCall): string { throw new Error("not built yet"); }
+/** A short label for the client, such as "Edit README.md". A call that can't run is titled by its name. */
+export function buildToolTitle(call: ToolCall): string {
+  const found = prepare(call);
+  return "problem" in found ? call.name : found.prepared.title;
+}
+
+/** Over the output limit: "artifact" output is saved in full, "error" output is replaced by an error. */
+export function toolOverflow(name: string): "artifact" | "error" {
+  return TOOLS.get(name)?.overflow ?? "error";
+}
 
 /** Runs one call: checks its arguments, asks the permission gate, runs it.
  *  Never throws: a failure is ToolResult.error */
-export async function runTool(call: ToolCall, context: ToolContext): Promise<ToolResult> { throw new Error("not built yet"); }
+export async function runTool(call: ToolCall, context: ToolContext): Promise<ToolResult> {
+  try {
+    const found = prepare(call);
+
+    // A bad call goes back to the model to fix, so it never reaches the gate.
+    if ("problem" in found) {
+      return { output: found.problem, error: "invalid_call", image: null };
+    }
+
+    const { tool, prepared } = found;
+    const decision = checkPermission({ mode: context.mode, effect: tool.effect });
+
+    if (decision.kind === "deny") {
+      return { output: PLAN_MODE_BLOCKED, error: "declined", image: null };
+    }
+
+    if (decision.kind === "ask") {
+      const { title, detail } = prepared;
+      const answer = await context.ask({ kind: "approval", title, ...(detail !== undefined && { detail }) });
+      const approved = answer.kind === "approval" && answer.approved;
+
+      if (!approved) {
+        const feedback = "feedback" in answer ? answer.feedback : undefined;
+        return { output: declinedText(feedback), error: "declined", image: null };
+      }
+    }
+
+    return await prepared.run(context);
+  } catch {
+    // A tool that throws is a bug, unless the run was cancelled while it waited.
+    return context.signal.aborted
+      ? { output: "Cancelled.", error: "cancelled", image: null }
+      : { output: "Protege couldn't run this tool.", error: "internal_error", image: null };
+  }
+}
 
 export type RunTool = typeof runTool;
+
+/** Finds the tool and checks the model's arguments, which arrive as a JSON string. */
+function prepare(call: ToolCall): { tool: Tool; prepared: PreparedCall } | { problem: string } {
+  const tool = TOOLS.get(call.name);
+
+  if (!tool) {
+    return { problem: `There is no tool named ${call.name}.` };
+  }
+
+  let args: unknown;
+
+  try {
+    args = JSON.parse(call.arguments);
+  } catch {
+    return { problem: "The arguments aren't valid JSON." };
+  }
+
+  const prepared = tool.prepare(args);
+  return "problem" in prepared ? prepared : { tool, prepared };
+}
 
 export interface ToolContext {
   readonly workspace: Workspace;

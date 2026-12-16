@@ -1,0 +1,150 @@
+import { z } from "zod";
+import type { FileResult } from "../workspace/index.ts";
+import { defineTool, type Tool } from "./define.ts";
+import type { ToolResult } from "./index.ts";
+
+const path = z.string().describe("Relative to the workspace root, or absolute");
+
+const readFile = defineTool({
+  name: "read_file",
+  description:
+    "Reads a UTF-8 text file. Returns the lines exactly as they are, with no line numbers. " +
+    "Use offset and limit to read part of a large file.",
+  effect: "read",
+  overflow: "error",
+  schema: z.strictObject({
+    path,
+    offset: z.number().int().min(1).nullable().describe("First line to read, counted from 1; null = 1"),
+    limit: z.number().int().min(1).nullable().describe("Most lines to read; null = to the end"),
+  }),
+  title: (args) => `Read ${args.path}`,
+  async run(args, { workspace, signal }) {
+    const offset = args.offset ?? 1;
+    const result = await workspace.readFile({ path: args.path, offset, limit: args.limit, signal });
+
+    return toToolResult(result, (text) => text || `No lines at or after line ${offset}.`);
+  },
+});
+
+const writeFile = defineTool({
+  name: "write_file",
+  description:
+    "Creates a UTF-8 text file, or replaces one, with exactly this content. Creates missing folders. " +
+    "For a change to part of a file, use edit_file.",
+  effect: "write",
+  overflow: "error",
+  schema: z.strictObject({ path, content: z.string() }),
+  title: (args) => `Write ${args.path}`,
+  detail: (args) => args.content,
+  async run(args, { workspace, signal }) {
+    const result = await workspace.writeFile({ path: args.path, content: args.content, signal });
+    return toToolResult(result, () => `Wrote ${args.path}`);
+  },
+});
+
+const editFile = defineTool({
+  name: "edit_file",
+  description:
+    "Replaces one exact occurrence of oldText with newText. oldText must appear exactly once: " +
+    "include enough surrounding lines to make it unique.",
+  effect: "write",
+  overflow: "error",
+  schema: z.strictObject({ path, oldText: z.string().min(1), newText: z.string() }),
+  title: (args) => `Edit ${args.path}`,
+  detail: (args) => `${prefixLines("- ", args.oldText)}\n${prefixLines("+ ", args.newText)}`,
+  async run(args, { workspace, signal }) {
+    const { path, oldText, newText } = args;
+    const result = await workspace.editFile({ path, oldText, newText, signal });
+    return toToolResult(result, () => `Edited ${path}`);
+  },
+});
+
+const viewImage = defineTool({
+  name: "view_image",
+  description: "Shows you an image file, such as a PNG, JPEG or screenshot.",
+  effect: "read",
+  overflow: "error",
+  schema: z.strictObject({ path }),
+  title: (args) => `View ${args.path}`,
+  async run(args, { workspace, signal }) {
+    const result = await workspace.viewImage({ path: args.path, signal });
+
+    if (!result.ok) {
+      return toToolResult(result, () => "");
+    }
+
+    const { mediaType, data, width, height } = result.value;
+    return { output: `${args.path} (${width}×${height})`, error: null, image: { mediaType, data } };
+  },
+});
+
+const grep = defineTool({
+  name: "grep",
+  description:
+    "Searches file contents for a regular expression (ripgrep syntax). Returns matching lines as " +
+    "path:line: text, sorted by path. Skips hidden and .gitignore'd files.",
+  effect: "read",
+  overflow: "error",
+  schema: z.strictObject({
+    pattern: z.string().min(1),
+    path: z.string().nullable().describe("A file or folder to search; null = the whole workspace"),
+    glob: z.string().nullable().describe('Only search files matching this glob, such as "*.md"; null = all'),
+    ignoreCase: z.boolean(),
+  }),
+  title: (args) => `Search for "${args.pattern}"${args.path ? ` in ${args.path}` : ""}`,
+  async run(args, { workspace, signal }) {
+    const result = await workspace.searchFiles({ ...args, signal });
+
+    return toToolResult(result, ({ matches, truncated, warning }) => {
+      const lines = matches.map((match) => `${match.path}:${match.line}: ${match.text}`);
+      if (lines.length === 0) lines.push("No matches.");
+      if (truncated) lines.push(`(Showing the first ${matches.length} matches; narrow the search for more.)`);
+      if (warning) lines.push(`Warning: ${warning}`);
+      return lines.join("\n");
+    });
+  },
+});
+
+const glob = defineTool({
+  name: "glob",
+  description:
+    'Finds files whose paths match a glob: "*.csv" matches at any depth, "reports/*.md" in one folder. ' +
+    "Returns paths sorted, skipping hidden and .gitignore'd files.",
+  effect: "read",
+  overflow: "error",
+  schema: z.strictObject({
+    pattern: z.string().min(1),
+    path: z.string().nullable().describe("A folder to search; null = the whole workspace"),
+  }),
+  title: (args) => `Find ${args.pattern}${args.path ? ` in ${args.path}` : ""}`,
+  async run(args, { workspace, signal }) {
+    const result = await workspace.findFiles({ ...args, signal });
+
+    return toToolResult(result, ({ paths, truncated, warning }) => {
+      const lines = paths.length > 0 ? [...paths] : ["No files found."];
+      if (truncated) lines.push(`(Showing the first ${paths.length} files; narrow the pattern for more.)`);
+      if (warning) lines.push(`Warning: ${warning}`);
+      return lines.join("\n");
+    });
+  },
+});
+
+export const WORKSPACE_TOOLS: Tool[] = [readFile, writeFile, editFile, viewImage, grep, glob];
+
+/** A success becomes text for the model; an expected failure becomes its message and error code. */
+function toToolResult<T>(result: FileResult<T>, describe: (value: T) => string): ToolResult {
+  if (result.ok) {
+    return { output: describe(result.value), error: null, image: null };
+  }
+
+  const { code, message } = result.error;
+  const error = code === "timeout" || code === "cancelled" ? code : "failed";
+  return { output: message, error, image: null };
+}
+
+function prefixLines(prefix: string, text: string): string {
+  return text
+    .split("\n")
+    .map((line) => prefix + line)
+    .join("\n");
+}

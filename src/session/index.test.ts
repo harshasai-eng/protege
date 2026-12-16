@@ -40,11 +40,15 @@ function text(reply: string): ModelResponse {
 }
 
 function callTools(...names: string[]): ModelResponse {
+  return callWith(...names.map((name) => ({ name, arguments: "{}" })));
+}
+
+function callWith(...calls: ToolCall[]): ModelResponse {
   return {
-    items: names.map((name) => ({
+    items: calls.map((call) => ({
       kind: "tool_call" as const,
-      content: { name, arguments: "{}" },
-      providerItem: { api: "test", data: name },
+      content: call,
+      providerItem: { api: "test", data: call.name },
     })),
     stopReason: "done",
     info,
@@ -125,10 +129,15 @@ test("a first run saves the message, asks the model and saves its reply", async 
   });
 
   expect(requests).toHaveLength(1);
-  expect(requests[0]).toMatchObject({
-    cacheKey: session.info.id,
-    prompt: { protegeVersion: "0.0.0-test", tools: [] },
-  });
+  expect(requests[0]).toMatchObject({ cacheKey: session.info.id, prompt: { protegeVersion: "0.0.0-test" } });
+  expect(requests[0]?.prompt.tools.map((tool) => tool.name)).toEqual([
+    "read_file",
+    "write_file",
+    "edit_file",
+    "view_image",
+    "grep",
+    "glob",
+  ]);
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user"]);
 });
 
@@ -337,4 +346,45 @@ test("a listener that throws doesn't stop the run", async () => {
 
   const saved = await storage.listItems(session.info.id);
   expect(saved.map((item) => item.kind)).toEqual(["user", "assistant"]);
+});
+
+test("a tool call is titled for the client", async () => {
+  const read = { name: "read_file", arguments: JSON.stringify({ path: "notes.md", offset: null, limit: null }) };
+  const session = await startSession(model(callWith(read), text("Done")));
+
+  const events = await runToEnd(session, "Read my notes");
+
+  expect(events[1]).toMatchObject({ item: { kind: "tool_call", tool: "read_file", title: "Read notes.md" } });
+});
+
+test("an image a tool returns is saved inline and sent to the model", async () => {
+  const image = { mediaType: "image/png", data: "iVBORw0KGgo=" };
+  const session = await startSession(model(callTools("view_image"), text("A logo")), async () => ({
+    output: "logo.png (10×5)",
+    error: null,
+    image,
+  }));
+
+  await runToEnd(session, "What's this?");
+
+  const saved = await storage.listItems(session.info.id);
+  expect(saved[2]).toMatchObject({ kind: "tool_output", content: { output: "logo.png (10×5)", image } });
+  expect(requests[1]?.items[2]).toMatchObject({ content: { image } });
+});
+
+test("an output over the limit is replaced by a request to narrow it", async () => {
+  const session = await startSession(model(callTools("read_file"), text("Done")), async () => ({
+    output: "x".repeat(100_001),
+    error: null,
+    image: null,
+  }));
+
+  await runToEnd(session, "Read it all");
+
+  const saved = await storage.listItems(session.info.id);
+  expect(saved[2]).toMatchObject({
+    kind: "tool_output",
+    content: { output: "The output was 100001 characters, over the 100000 limit. Request a smaller part." },
+    metadata: { error: "failed" },
+  });
 });

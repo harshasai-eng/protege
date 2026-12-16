@@ -143,6 +143,18 @@ reproducible, so Session saves it as an artifact and the model gets a preview
 and a pointer. Reads, searches and images can be repeated more narrowly, so
 they return an error instead and never create artifacts. There is no per-turn
 budget: when parallel outputs overflow the context, shrinking handles it.
+The limit is 100,000 characters, the same as a user message; token counts
+are estimated at four characters per token.
+
+Each tool has one Zod schema. It generates the definition the model sees and
+checks the arguments the model sends back. Every field is required, with null
+for "not given", and no others, which is what strict tool calling accepts.
+`runTool` checks a call once and binds the checked arguments to its title,
+approval request and run. A call that can't be checked returns `invalid_call`
+before the permission gate. Plan mode declines writes; Ask mode asks through
+`ToolContext.ask`. Workspace failures return the helper's message to the model.
+Session imports the tool list, titles and overflow choices, which are pure,
+and receives `runTool` as a dependency, like `callModel`.
 
 ## Architecture enforcement
 
@@ -308,9 +320,11 @@ runs none of its tool calls. If the end can't be saved, the client still gets
 `run_result` with `internal_error`, and resume repairs the run. Tool calls run
 one at a time, and a run stops after 50 turns.
 
-Handles stay local. The protocol and storage
-JSON checks verify public data and persisted bodies at compile time.
-Opaque provider data is outside that guarantee.
+The engine is an in-process TypeScript API whose data is JSON, so a server
+can expose it over JSON-RPC: methods become requests, session handles become
+IDs and `onEvent` becomes notifications. Handles and callbacks stay local.
+The protocol and storage JSON checks verify public data and persisted bodies
+at compile time. Opaque provider data is outside that guarantee.
 
 ## Storage
 

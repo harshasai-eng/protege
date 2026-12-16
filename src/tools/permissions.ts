@@ -14,9 +14,11 @@ export function checkPermission(check: PermissionCheck): PermissionDecision {
   return { kind: "allow" };
 }
 
+export type ToolEffect = "read" | "write" | "execute";
+
 type PermissionCheck = {
   mode: Mode;
-  effect: "read" | "write" | "execute";
+  effect: ToolEffect;
 };
 
 type PermissionDecision =

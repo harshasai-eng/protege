@@ -167,7 +167,8 @@ export interface Storage {
 
 export type DomainRow = { id: number; name: string };
 
-export type Image = { mediaType: string; bytes: Uint8Array };
+/** data is base64, so an image can be saved inside an item. */
+export type Image = { mediaType: string; data: string };
 
 export type SessionKind = "interactive" | "worker" | "subagent";
 
@@ -233,7 +234,7 @@ export type ItemBody =
   | { kind: "assistant"; content: { text: string }; metadata: ResponseMetadata }
   | { kind: "reasoning"; content: null; metadata: ResponseMetadata }
   | { kind: "tool_call"; content: { name: string; arguments: string }; metadata: { title: string; responseInfo: ModelResponseInfo | null } }
-  | { kind: "tool_output"; callItemId: number; content: { output: string; artifact?: { name: string; mediaType: string } }; metadata: { error: ToolError } | null }
+  | { kind: "tool_output"; callItemId: number; content: { output: string; artifact?: { name: string; mediaType: string }; image?: Image }; metadata: { error: ToolError } | null }
   | { kind: "web_search"; content: null; metadata: ResponseMetadata }
   | { kind: "stopped"; content: { text: string }; metadata: { endReason: RunStopReason } }
   | { kind: "compaction"; content: { summary: string }; metadata: { keep: number[]; responseInfo: ModelResponseInfo; trigger: ContextShrinkTrigger; estimateBefore: number } }

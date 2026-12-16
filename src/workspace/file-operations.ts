@@ -59,10 +59,10 @@ export type ViewImageOptions = {
   signal: AbortSignal;
 };
 
-/** Upright, at most 2048 px on the long edge, without metadata. */
+/** Upright, at most 2048 px on the long edge, without metadata. data is base64. */
 export type ImageContent = {
   mediaType: "image/png" | "image/jpeg";
-  bytes: Uint8Array;
+  data: string;
   width: number;
   height: number;
 };
@@ -113,18 +113,13 @@ const helperError = z.object({
   message: z.string(),
 });
 
-// The wire carries base64 text; callers get bytes.
-const imageContent = z
-  .object({
-    mediaType: z.enum(["image/png", "image/jpeg"]),
-    data: z.base64(),
-    width: z.number().int().positive(),
-    height: z.number().int().positive(),
-  })
-  .transform(({ data, ...image }): ImageContent => ({
-    ...image,
-    bytes: Buffer.from(data, "base64"),
-  }));
+// Stays base64 all the way to the model, which takes images as base64.
+const imageContent = z.object({
+  mediaType: z.enum(["image/png", "image/jpeg"]),
+  data: z.base64(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+});
 
 const searchMatches = z.object({
   matches: z.array(

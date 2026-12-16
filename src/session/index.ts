@@ -11,7 +11,7 @@ import {
   type Session,
 } from "../protocol/index.ts";
 import type { Config, ProtegePaths } from "../config/index.ts";
-import { buildModelRequestItems } from "../context/index.ts";
+import { buildModelRequestItems, capToolOutput } from "../context/index.ts";
 import { INSTRUCTIONS, stoppedText, TOOL_NOT_RUN } from "../prompts/index.ts";
 import { ProviderError, type CallModel, type ModelResponseItem } from "../provider/index.ts";
 import type {
@@ -22,7 +22,14 @@ import type {
   Storage,
   StoredItem,
 } from "../storage/index.ts";
-import type { RunTool, ToolContext, ToolResult } from "../tools/index.ts";
+import {
+  buildToolTitle,
+  listBuiltInTools,
+  toolOverflow,
+  type RunTool,
+  type ToolContext,
+  type ToolResult,
+} from "../tools/index.ts";
 import { createWorkspace, type Workspace } from "../workspace/index.ts";
 
 /** Each turn is one model call and the tools it asks for. A run stops with turn_limit after this many. */
@@ -43,7 +50,7 @@ type ToolCallItem = Extract<StoredItem, { kind: "tool_call" }>;
 export function createLiveSession(deps: SessionDependencies, options: CreateLiveSessionOptions): Session {
   const id = randomUUID();
   const mode: Mode = options.kind === "worker" ? "auto" : "ask";
-  const prompt: SessionPrompt = { protegeVersion: deps.version, instructions: INSTRUCTIONS, tools: [] };
+  const prompt: SessionPrompt = { protegeVersion: deps.version, instructions: INSTRUCTIONS, tools: listBuiltInTools() };
 
   // Session owns the in-memory history; each save returns the items to append.
   const history: StoredItem[] = [];
@@ -152,7 +159,12 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
 
             const call = unanswered[0];
             const result = await deps.runTool(call.content, toolContext(workspace, signal));
-            await save([toToolOutput(call, result, turn)]);
+            const overflow = toolOverflow(call.content.name);
+            const capped = capToolOutput(result.output, call.itemId, overflow);
+
+            // An "error" tool over the limit failed: the model gets a request to narrow it.
+            const error = capped.cut && overflow === "error" ? "failed" : result.error;
+            await save([toToolOutput(call, { ...result, output: capped.output, error }, turn)]);
             unanswered.shift();
           }
 
@@ -262,8 +274,7 @@ function toNewItem(item: ModelResponseItem, turnIndex: number, info: ModelRespon
       return {
         kind: "tool_call",
         content: item.content,
-        // The tools increment replaces the name with buildToolTitle.
-        metadata: { title: item.content.name, responseInfo: info },
+        metadata: { title: buildToolTitle(item.content), responseInfo: info },
         turnIndex,
         providerItem,
       };
@@ -278,7 +289,8 @@ function toToolOutput(call: ToolCallItem, result: ToolResult, turnIndex: number)
   return {
     kind: "tool_output",
     callItemId: call.itemId,
-    content: { output: result.output },
+    // An image is saved inline, so history alone can rebuild any request.
+    content: { output: result.output, ...(result.image && { image: result.image }) },
     metadata: result.error ? { error: result.error } : null,
     turnIndex,
     providerItem: null,
