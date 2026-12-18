@@ -57,6 +57,9 @@ import { createWorkspace, type Workspace } from "../workspace/index.ts";
 /** Each turn is one model call and the tools it asks for. A run stops with turn_limit after this many. */
 const MAX_TURNS = 50;
 
+/** The longest message a run accepts. It also bounds the message a compaction keeps. */
+const MAX_MESSAGE_CHARS = 100_000;
+
 export type SessionDependencies = {
   paths: ProtegePaths;
   version: string;
@@ -106,6 +109,10 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
   async function run(message: string, onEvent: (event: RunEvent) => void): Promise<void> {
     if (message.trim() === "") {
       throw new ApiError("invalid_request", "The message is empty");
+    }
+
+    if (message.length > MAX_MESSAGE_CHARS) {
+      throw new ApiError("too_long", `The message is ${message.length} characters; the limit is ${MAX_MESSAGE_CHARS}`);
     }
 
     if (controller) {

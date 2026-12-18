@@ -424,8 +424,8 @@ session, its run and the user's message in one transaction.
 Only `prepareDatabase` creates the database. It records the schema version
 in `PRAGMA user_version` in the same transaction as the schema and refuses
 a newer version. `openStorage` opens an existing database and never creates
-one. Storage enforces integrity, not product limits: session rejects an
-oversized message with `too_long` before anything is saved.
+one. Storage enforces integrity, not product limits: session rejects a
+message over 100,000 characters with `too_long` before anything is saved.
 
 Artifacts are files under `<home>/artifacts/<session>/`, one per tool call,
 named like `57.txt`. They are written to a temporary file and renamed, so a

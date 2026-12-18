@@ -184,6 +184,17 @@ test("an empty message fails before anything is saved", async () => {
   expect(await savedItems(session.info.id)).toEqual([]);
 });
 
+test("a message over 100,000 characters fails with too_long before anything is saved", async () => {
+  const session = await startSession(model(text("OK")));
+
+  await expect(runToEnd(session, "x".repeat(100_001))).rejects.toMatchObject({ code: "too_long" });
+  expect(requests).toHaveLength(0);
+  expect(await storage.listItems(session.info.id)).toEqual([]);
+
+  // At the limit is fine, and the session is still free to run.
+  expect(shape(await runToEnd(session, "x".repeat(100_000)))).toEqual([["user"], ["assistant"], ["run_result", "completed"]]);
+});
+
 test("tool calls run in order, and the model sees their outputs on the next turn", async () => {
   const session = await startSession(model(callTools("read_file", "grep"), text("Done")));
 
