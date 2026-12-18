@@ -458,6 +458,17 @@ connection, timeout, or a failed response the server blamed on itself),
 `context_limit` (a 400 for context length) or `provider_error`; a cancel stays
 a cancel. The live smoke test runs only when `PROTEGE_API_KEY` is set.
 
+`withRetries` retries only `provider_unavailable`, at most 4 times, so a run
+makes up to 5 attempts per model call. Before each retry it calls `onRetry`,
+which session turns into `activity: "retrying"`; the next item event ends that
+activity. It waits for the provider's hint when there is one (the adapter
+reads OpenAI's `retry-after-ms` into `ProviderError.retryAfterMs`), otherwise
+backoff of 1s, 2s, 4s and 8s, each varied by up to 20% so workers that hit the
+same limit don't retry together. No wait exceeds 60s, whatever the hint says.
+A cancel ends the wait at once. Retrying is safe because requests are
+stateless: a failed attempt leaves nothing stored at the provider. After the
+last retry, the last error ends the run.
+
 ## Naming
 
 1. Name types for the concept they represent.

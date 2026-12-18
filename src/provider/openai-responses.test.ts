@@ -174,6 +174,17 @@ describe("errors", () => {
     expect(classifyError(error)).toBeInstanceOf(ProviderError);
   });
 
+  test("a busy provider's retry-after-ms is the retry hint; a missing or garbled one is none", () => {
+    const hint = (value?: string) => {
+      const error = new RateLimitError(429, {}, "slow down", new Headers(value === undefined ? {} : { "retry-after-ms": value }));
+      return (classifyError(error) as ProviderError).retryAfterMs;
+    };
+
+    expect(hint("2500")).toBe(2500);
+    expect(hint()).toBeUndefined();
+    expect(hint("soon")).toBeUndefined();
+  });
+
   test("a cancel and a bug pass through unchanged", () => {
     const abort = new APIUserAbortError();
     const bug = new TypeError("oops");

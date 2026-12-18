@@ -230,7 +230,7 @@ export function classifyError(error: unknown): unknown {
     const status = error.status ?? 0;
 
     if (status === 429 || status >= 500) {
-      return new ProviderError("provider_unavailable", error.message);
+      return new ProviderError("provider_unavailable", error.message, retryAfterMs(error));
     }
 
     if (status === 400 && error.code === "context_length_exceeded") {
@@ -242,4 +242,16 @@ export function classifyError(error: unknown): unknown {
 
   // Not from the API: a bug, which session ends as internal_error.
   return error;
+}
+
+/** The provider's retry-after-ms header. A missing or garbled one is no hint. */
+function retryAfterMs(error: APIError): number | undefined {
+  const header = error.headers?.get("retry-after-ms");
+
+  if (header === null || header === undefined) {
+    return undefined;
+  }
+
+  const ms = Number(header);
+  return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
 }

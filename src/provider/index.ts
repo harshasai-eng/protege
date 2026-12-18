@@ -13,8 +13,59 @@ export function createCallModel(apiKey: string): CallModel {
   return withRetries(createOpenAIAttempt(apiKey));
 }
 
-function withRetries(attempt: ModelAttempt): CallModel {
-  throw new Error("not built yet");
+/** A busy provider is tried this many more times before the run ends provider_unavailable. */
+const MAX_RETRIES = 4;
+/** The first backoff; each later one doubles. */
+const FIRST_RETRY_MS = 1000;
+/** No wait is longer, even when the provider asks for one. */
+const MAX_RETRY_WAIT_MS = 60_000;
+
+/** Retries only provider_unavailable. Anything else, or the last failure, is thrown as is. */
+export function withRetries(attempt: ModelAttempt): CallModel {
+  return async (request, signal, onRetry) => {
+    for (let retry = 0; ; retry++) {
+      try {
+        return await attempt(request, signal);
+      } catch (error) {
+        const busy = error instanceof ProviderError && error.endReason === "provider_unavailable";
+
+        if (!busy || retry === MAX_RETRIES) {
+          throw error;
+        }
+
+        onRetry();
+        await sleep(retryWait(error, retry), signal);
+      }
+    }
+  };
+}
+
+/** The provider's hint if it gave one, else backoff of 1s, 2s, 4s, 8s, give or take 20%. */
+function retryWait(error: ProviderError, retry: number): number {
+  const backoff = FIRST_RETRY_MS * 2 ** retry * (0.8 + Math.random() * 0.4);
+  return Math.min(error.retryAfterMs ?? backoff, MAX_RETRY_WAIT_MS);
+}
+
+/** Waits, or rejects as soon as the run is cancelled. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 export type ModelAttempt = (request: ModelRequest, signal: AbortSignal) => Promise<ModelResponse>;
@@ -52,8 +103,11 @@ export type ProviderErrorKind = Extract<RunEndReason, "provider_unavailable" | "
 export class ProviderError extends Error {
   override name = "ProviderError";
   readonly endReason: ProviderErrorKind;
-  constructor(endReason: ProviderErrorKind, message: string) {
+  /** How long the provider asked us to wait before retrying, when it said. */
+  readonly retryAfterMs: number | undefined;
+  constructor(endReason: ProviderErrorKind, message: string, retryAfterMs?: number) {
     super(message);
     this.endReason = endReason;
+    this.retryAfterMs = retryAfterMs;
   }
 }
