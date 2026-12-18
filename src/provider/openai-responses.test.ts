@@ -1,0 +1,223 @@
+import {
+  APIConnectionTimeoutError,
+  APIUserAbortError,
+  AuthenticationError,
+  BadRequestError,
+  InternalServerError,
+  RateLimitError,
+} from "openai";
+import type { Response } from "openai/resources/responses/responses";
+import { describe, expect, test } from "vitest";
+import type { ItemBody, ProviderItem, SessionPrompt } from "../storage/index.ts";
+import { ProviderError, type ModelRequest, type ModelRequestItem, type ModelResponseItem } from "./index.ts";
+import { buildRequestBody, classifyError, createOpenAIAttempt, readResponse } from "./openai-responses.ts";
+
+const prompt: SessionPrompt = {
+  protegeVersion: "0.0.0-test",
+  instructions: "Be helpful.",
+  tools: [{ name: "grep", description: "Search", parameters: { type: "object", properties: {}, required: [], additionalProperties: false } }],
+};
+
+function item(itemId: number, body: ItemBody, providerItem: ProviderItem | null = null, cleared = false): ModelRequestItem {
+  return { ...body, itemId, runIndex: 1, turnIndex: 1, createdAt: "", providerItem, cleared };
+}
+
+const nativeCall = { type: "function_call", id: "fc_1", call_id: "call_1", name: "grep", arguments: "{}", status: "completed" };
+const nativeReasoning = { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "opaque" };
+const native = (data: object): ProviderItem => ({ api: "openai-responses", data });
+const call: ItemBody = { kind: "tool_call", content: { name: "grep", arguments: "{}" }, metadata: { title: "Search", responseInfo: null } };
+
+function request(items: ModelRequestItem[], summaryInstruction?: string): ModelRequest {
+  return { prompt, items, cacheKey: "session-1", ...(summaryInstruction !== undefined && { summaryInstruction }) };
+}
+
+describe("the request", () => {
+  test("is stateless and cached by session, with strict tools", () => {
+    const body = buildRequestBody(request([item(1, { kind: "user", content: { text: "Hi" }, metadata: null })]));
+
+    expect(body).toEqual({
+      model: "gpt-6.2-sol",
+      instructions: "Be helpful.",
+      input: [{ role: "user", content: "Hi" }],
+      tools: [{ type: "function", name: "grep", description: "Search", parameters: prompt.tools[0]?.parameters, strict: true }],
+      tool_choice: "auto",
+      store: false,
+      include: ["reasoning.encrypted_content"],
+      prompt_cache_key: "session-1",
+      reasoning: { effort: "medium" },
+    });
+  });
+
+  test("replays the model's items, answers calls by call_id, and sends Protege's text as developer messages", () => {
+    const image = { mediaType: "image/png", data: "iVBORw0KGgo=" };
+    const body = buildRequestBody(
+      request([
+        item(1, { kind: "user", content: { text: "Look" }, metadata: null }),
+        item(2, { kind: "reminder", content: { text: "You're in Ask mode." }, metadata: { mode: "ask", tasks: [] } }),
+        item(3, { kind: "reasoning", content: null, metadata: null }, native(nativeReasoning)),
+        item(4, call, native(nativeCall)),
+        item(5, { kind: "tool_output", callItemId: 4, content: { output: "logo.png", image }, metadata: null }),
+        item(6, { kind: "tool_output", callItemId: 4, content: { output: "Item cleared." }, metadata: null }, null, true),
+        item(7, { kind: "compaction", content: { summary: "So far…" }, metadata: { keep: [1], responseInfo: { model: "m", tokens: null }, trigger: "near_limit", estimateBefore: 0 } }),
+      ]),
+    );
+
+    expect(body.input).toEqual([
+      { role: "user", content: "Look" },
+      { role: "developer", content: "You're in Ask mode." },
+      nativeReasoning,
+      nativeCall,
+      {
+        type: "function_call_output",
+        call_id: "call_1",
+        output: [
+          { type: "input_text", text: "logo.png" },
+          { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=", detail: "auto" },
+        ],
+      },
+      { type: "function_call_output", call_id: "call_1", output: "Item cleared." },
+      { role: "developer", content: "So far…" },
+    ]);
+  });
+
+  test("for a summary, keeps the same tools but forbids calling them, and asks last", () => {
+    const body = buildRequestBody(request([item(1, { kind: "user", content: { text: "Hi" }, metadata: null })], "Summarize."));
+
+    expect(body.tools).toHaveLength(1);
+    expect(body.tool_choice).toBe("none");
+    expect(body.input).toEqual([
+      { role: "user", content: "Hi" },
+      { role: "developer", content: "Summarize." },
+    ]);
+  });
+
+  test("refuses an item it can't replay, or an output without its call", () => {
+    const foreign = item(1, call, { api: "other-api", data: nativeCall });
+    const orphan = item(2, { kind: "tool_output", callItemId: 99, content: { output: "x" }, metadata: null });
+
+    expect(() => buildRequestBody(request([foreign]))).toThrow("didn't come from this API");
+    expect(() => buildRequestBody(request([orphan]))).toThrow("has no call before it");
+  });
+});
+
+/** A response with only the fields the adapter reads; the rest of the type is irrelevant here. */
+function response(fields: Partial<Response>): Response {
+  return {
+    status: "completed",
+    model: "gpt-6.2-sol-2026-11-01",
+    output: [],
+    error: null,
+    incomplete_details: null,
+    usage: {
+      input_tokens: 1200,
+      output_tokens: 80,
+      total_tokens: 1280,
+      input_tokens_details: { cached_tokens: 1024, cache_write_tokens: 0 },
+      output_tokens_details: { reasoning_tokens: 40 },
+    },
+    ...fields,
+  } as Response;
+}
+
+describe("the response", () => {
+  test("becomes Protege items that keep their native form, with usage", () => {
+    const message = {
+      type: "message",
+      id: "msg_1",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text: "Found it.", annotations: [] }],
+    };
+
+    const read = readResponse(response({ output: [nativeReasoning, message, nativeCall] as Response["output"] }));
+
+    expect(read).toEqual({
+      items: [
+        { kind: "reasoning", content: null, providerItem: native(nativeReasoning) },
+        { kind: "assistant", content: { text: "Found it." }, providerItem: native(message) },
+        { kind: "tool_call", content: { name: "grep", arguments: "{}" }, providerItem: native(nativeCall) },
+      ],
+      stopReason: "done",
+      info: { model: "gpt-6.2-sol-2026-11-01", tokens: { input: 1200, output: 80, cached: 1024 } },
+    });
+  });
+
+  test("an incomplete response says why it stopped", () => {
+    const incomplete = (reason: "max_output_tokens" | "content_filter") =>
+      readResponse(response({ status: "incomplete", incomplete_details: { reason } })).stopReason;
+
+    expect(incomplete("max_output_tokens")).toBe("output_limit");
+    expect(incomplete("content_filter")).toBe("content_filtered");
+  });
+
+  test("a failed response is a provider error, retryable when the provider was busy", () => {
+    const failed = (code: "server_error" | "invalid_prompt") => () =>
+      readResponse(response({ status: "failed", error: { code, message: "no" } }));
+
+    expect(failed("server_error")).toThrow(expect.objectContaining({ endReason: "provider_unavailable" }));
+    expect(failed("invalid_prompt")).toThrow(expect.objectContaining({ endReason: "provider_error" }));
+  });
+});
+
+describe("errors", () => {
+  const headers = new Headers();
+
+  test.each([
+    ["a rate limit", new RateLimitError(429, {}, "slow down", headers), "provider_unavailable"],
+    ["a server error", new InternalServerError(503, {}, "down", headers), "provider_unavailable"],
+    ["a timeout", new APIConnectionTimeoutError(), "provider_unavailable"],
+    ["too much context", new BadRequestError(400, { code: "context_length_exceeded" }, "too long", headers), "context_limit"],
+    ["another bad request", new BadRequestError(400, { code: "invalid_value" }, "bad", headers), "provider_error"],
+    ["a bad key", new AuthenticationError(401, {}, "bad key", headers), "provider_error"],
+  ])("%s becomes %s", (_label, error, endReason) => {
+    expect(classifyError(error)).toMatchObject({ endReason });
+    expect(classifyError(error)).toBeInstanceOf(ProviderError);
+  });
+
+  test("a cancel and a bug pass through unchanged", () => {
+    const abort = new APIUserAbortError();
+    const bug = new TypeError("oops");
+
+    expect(classifyError(abort)).toBe(abort);
+    expect(classifyError(bug)).toBe(bug);
+  });
+});
+
+/** A response item as session saves it; the adapter never reads the metadata. */
+function saved(reply: ModelResponseItem): ItemBody {
+  switch (reply.kind) {
+    case "assistant":
+      return { kind: "assistant", content: reply.content, metadata: null };
+    case "tool_call":
+      return { kind: "tool_call", content: reply.content, metadata: { title: reply.content.name, responseInfo: null } };
+    case "reasoning":
+    case "web_search":
+    case "other":
+      return { kind: reply.kind, content: null, metadata: null };
+  }
+}
+
+// Real calls cost tokens, so this runs only when a key is set: PROTEGE_API_KEY=… npx vitest run src/provider
+const apiKey = process.env["PROTEGE_API_KEY"];
+
+test.skipIf(!apiKey)("smoke: a tool call round trip works statelessly against the real API", { timeout: 300_000 }, async () => {
+  const attempt = createOpenAIAttempt(apiKey ?? "");
+  const { signal } = new AbortController();
+  const tools = [{ name: "get_weather", description: "Today's weather in a city", parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"], additionalProperties: false } }];
+  const smokePrompt = { protegeVersion: "smoke", instructions: "Use tools when they help.", tools };
+  const ask = item(1, { kind: "user", content: { text: "What's the weather in Paris? Use the tool." }, metadata: null });
+
+  const first = await attempt({ prompt: smokePrompt, items: [ask], cacheKey: "smoke" }, signal);
+  const calls = first.items.filter((reply) => reply.kind === "tool_call");
+  expect(first.stopReason).toBe("done");
+  expect(calls.length).toBeGreaterThan(0);
+
+  // Replay the reply as session would have saved it, answer each call, and expect the model to reply in text.
+  const replayed = first.items.map((reply, index) => item(2 + index, saved(reply), reply.providerItem));
+  const outputs = replayed
+    .filter((reply) => reply.kind === "tool_call")
+    .map((reply, index) => item(100 + index, { kind: "tool_output", callItemId: reply.itemId, content: { output: "Sunny, 21°C" }, metadata: null }));
+
+  const second = await attempt({ prompt: smokePrompt, items: [ask, ...replayed, ...outputs], cacheKey: "smoke" }, signal);
+  expect(second.items.some((reply) => reply.kind === "assistant" && reply.content.text.length > 0)).toBe(true);
+});

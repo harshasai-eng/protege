@@ -442,6 +442,22 @@ serialization, failure classification and retry hints. The shared `CallModel`
 owns retry timing, cancellation coordination and retry notifications.
 Only the adapter should know about the provider SDK.
 
+The OpenAI adapter calls the Responses API through the official `openai` SDK,
+without streaming and with the SDK's own retries off. It is stateless:
+`store: false`, the whole view on every call, encrypted reasoning included so
+it can be sent back, and the session ID as `prompt_cache_key`. Items the model
+produced are replayed exactly as saved in `providerItem`; the adapter refuses
+one from another API. A tool output answers its call by the `call_id` in that
+call's native item, with any image as an `input_image` data URL. User messages
+are user messages, and text Protege wrote (reminders, clear notes, summaries,
+stopped and knowledge items) goes as developer messages. A summary call keeps
+the same tools, so its prefix stays cached, with `tool_choice: "none"` and the
+instruction last. A response maps `incomplete` to `output_limit` or
+`content_filtered`. Failures become `provider_unavailable` (429, 5xx, no
+connection, timeout, or a failed response the server blamed on itself),
+`context_limit` (a 400 for context length) or `provider_error`; a cancel stays
+a cancel. The live smoke test runs only when `PROTEGE_API_KEY` is set.
+
 ## Naming
 
 1. Name types for the concept they represent.

@@ -1,4 +1,21 @@
-import type { ModelAttempt } from "./index.ts";
+import OpenAI, { APIConnectionError, APIError, APIUserAbortError } from "openai";
+import type {
+  FunctionTool,
+  Response,
+  ResponseCreateParamsNonStreaming,
+  ResponseInputItem,
+  ResponseOutputItem,
+} from "openai/resources/responses/responses";
+import type { Json } from "../protocol/index.ts";
+import {
+  ProviderError,
+  type ModelAttempt,
+  type ModelRequest,
+  type ModelRequestItem,
+  type ModelResponse,
+  type ModelResponseItem,
+  type ModelStopReason,
+} from "./index.ts";
 
 const BASE_URL = "https://api.openai.com/v1";
 const MODEL = "gpt-6.2-sol";
@@ -6,4 +23,223 @@ const REASONING_EFFORT = "medium";
 
 const MAX_OUTPUT_TOKENS: number | undefined = undefined;
 
-export function createOpenAIAttempt(apiKey: string): ModelAttempt { throw new Error("not built yet"); }
+/** Marks the native items this adapter saves in providerItem, and the only ones it replays. */
+const API = "openai-responses";
+
+export function createOpenAIAttempt(apiKey: string): ModelAttempt {
+  // Retries belong to withRetries, which knows about cancellation and tells the client.
+  const client = new OpenAI({ apiKey, baseURL: BASE_URL, maxRetries: 0 });
+
+  return async (request, signal) => {
+    let response: Response;
+
+    try {
+      response = await client.responses.create(buildRequestBody(request), { signal });
+    } catch (error) {
+      throw classifyError(error);
+    }
+
+    return readResponse(response);
+  };
+}
+
+/** Stateless: the whole view goes every time, and nothing is stored at OpenAI. */
+export function buildRequestBody(request: ModelRequest): ResponseCreateParamsNonStreaming {
+  const { prompt, items, cacheKey, summaryInstruction } = request;
+  const input = toInput(items);
+
+  // The summary call keeps the same tools, so its prefix matches the cache, but may not call them.
+  if (summaryInstruction !== undefined) {
+    input.push({ role: "developer", content: summaryInstruction });
+  }
+
+  return {
+    model: MODEL,
+    instructions: prompt.instructions === "" ? null : prompt.instructions,
+    input,
+    tools: prompt.tools.map(
+      (tool): FunctionTool => ({
+        type: "function",
+        name: tool.name,
+        description: tool.description,
+        parameters: asObject(tool.parameters),
+        strict: true,
+      }),
+    ),
+    tool_choice: summaryInstruction === undefined ? "auto" : "none",
+    store: false,
+    include: ["reasoning.encrypted_content"],
+    prompt_cache_key: cacheKey,
+    reasoning: { effort: REASONING_EFFORT },
+    ...(MAX_OUTPUT_TOKENS !== undefined && { max_output_tokens: MAX_OUTPUT_TOKENS }),
+  };
+}
+
+/** The model's own items go back exactly as they came; Protege's become messages. */
+function toInput(items: ModelRequestItem[]): ResponseInputItem[] {
+  // A tool output names its call by the call's call_id, which only the native call item has.
+  const callIds = new Map<number, string>();
+
+  return items.flatMap((item): ResponseInputItem[] => {
+    switch (item.kind) {
+      case "user":
+        return [{ role: "user", content: item.content.text }];
+
+      case "assistant":
+      case "reasoning":
+      case "web_search":
+      case "other":
+        return [replay(item)];
+
+      case "tool_call": {
+        const call = replay(item);
+
+        if (call.type !== "function_call") {
+          throw new Error(`Tool call ${item.itemId} isn't a function call`);
+        }
+
+        callIds.set(item.itemId, call.call_id);
+        return [call];
+      }
+
+      case "tool_output": {
+        const callId = callIds.get(item.callItemId);
+
+        if (callId === undefined) {
+          throw new Error(`Tool output ${item.itemId} has no call before it`);
+        }
+
+        const { output, image } = item.content;
+
+        return [
+          {
+            type: "function_call_output",
+            call_id: callId,
+            output: image
+              ? [
+                  { type: "input_text", text: output },
+                  { type: "input_image", image_url: `data:${image.mediaType};base64,${image.data}`, detail: "auto" },
+                ]
+              : output,
+          },
+        ];
+      }
+
+      // Text Protege wrote for the model to read as it is.
+      case "reminder":
+      case "clear":
+      case "stopped":
+      case "knowledge":
+        return [{ role: "developer", content: item.content.text }];
+      case "compaction":
+        return [{ role: "developer", content: item.content.summary }];
+
+      case "added_tools":
+        throw new Error("Tool search isn't supported yet");
+    }
+  });
+}
+
+/** A model item's native form, which only this adapter can have saved. */
+function replay(item: ModelRequestItem): ResponseInputItem {
+  if (item.providerItem?.api !== API) {
+    throw new Error(`Item ${item.itemId} didn't come from this API`);
+  }
+
+  return item.providerItem.data as ResponseInputItem;
+}
+
+/** Tool parameters are JSON Schema objects; the API types them as a plain object. */
+function asObject(json: Json): { [key: string]: unknown } {
+  if (typeof json !== "object" || json === null || Array.isArray(json)) {
+    throw new Error("Tool parameters must be an object");
+  }
+
+  return json;
+}
+
+/** Translates the response; a failed or unfinished one is a ProviderError. */
+export function readResponse(response: Response): ModelResponse {
+  if (response.status === "failed") {
+    const code = response.error?.code;
+    const busy = code === "server_error" || code === "rate_limit_exceeded";
+    throw new ProviderError(busy ? "provider_unavailable" : "provider_error", response.error?.message ?? "The response failed");
+  }
+
+  const { usage } = response;
+
+  return {
+    items: response.output.map(toModelItem),
+    stopReason: stopReason(response),
+    info: {
+      model: response.model,
+      tokens: usage
+        ? { input: usage.input_tokens, output: usage.output_tokens, cached: usage.input_tokens_details.cached_tokens }
+        : null,
+    },
+  };
+}
+
+function stopReason(response: Response): ModelStopReason {
+  if (response.status === "completed") {
+    return "done";
+  }
+
+  if (response.status === "incomplete") {
+    const reason = response.incomplete_details?.reason;
+
+    if (reason === "max_output_tokens") return "output_limit";
+    if (reason === "content_filter") return "content_filtered";
+  }
+
+  throw new ProviderError("provider_error", `The response ended ${response.status}`);
+}
+
+function toModelItem(item: ResponseOutputItem): ModelResponseItem {
+  const providerItem = { api: API, data: item };
+
+  switch (item.type) {
+    case "message": {
+      // A refusal is kept as the reply's text.
+      const text = item.content.map((part) => (part.type === "output_text" ? part.text : part.refusal)).join("");
+      return { kind: "assistant", content: { text }, providerItem };
+    }
+    case "function_call":
+      return { kind: "tool_call", content: { name: item.name, arguments: item.arguments }, providerItem };
+    case "reasoning":
+      return { kind: "reasoning", content: null, providerItem };
+    case "web_search_call":
+      return { kind: "web_search", content: null, providerItem };
+    default:
+      return { kind: "other", content: null, providerItem };
+  }
+}
+
+/** Busy or unreachable is worth retrying; a request the API refused is not. A cancel stays a cancel. */
+export function classifyError(error: unknown): unknown {
+  if (error instanceof APIUserAbortError) {
+    return error;
+  }
+
+  // Includes timeouts.
+  if (error instanceof APIConnectionError) {
+    return new ProviderError("provider_unavailable", error.message);
+  }
+
+  if (error instanceof APIError) {
+    const status = error.status ?? 0;
+
+    if (status === 429 || status >= 500) {
+      return new ProviderError("provider_unavailable", error.message);
+    }
+
+    if (status === 400 && error.code === "context_length_exceeded") {
+      return new ProviderError("context_limit", error.message);
+    }
+
+    return new ProviderError("provider_error", error.message);
+  }
+
+  // Not from the API: a bug, which session ends as internal_error.
+  return error;
+}
