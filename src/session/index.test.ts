@@ -839,3 +839,34 @@ test("once the cache has gone cold, the next call first clears old outputs", asy
     vi.useRealTimers();
   }
 });
+
+test("once the view is over the budget, the model summarizes it and carries on from the summary", async () => {
+  const reads = (count: number) => callTools(...Array<string>(count).fill("read_file"));
+  // 17 outputs of 50,000 characters come to about 212,500 tokens by the third call.
+  const session = await startSession(model(reads(9), reads(8), text("Read 17 files so far."), text("Done")), async () => ({
+    output: "x".repeat(50_000),
+    error: null,
+    image: null,
+  }));
+
+  const events = await runToEnd(session, "Read everything");
+
+  const compacting = events.findIndex((event) => event.kind === "activity" && event.activity === "compacting");
+  const compactionEvent = events.findIndex((event) => event.kind === "item" && event.item.kind === "compaction");
+  expect(compacting).toBeGreaterThan(0);
+  expect(compactionEvent).toBeGreaterThan(compacting);
+  expect(shape(events).slice(-2)).toEqual([["assistant"], ["run_result", "completed"]]);
+
+  // The summary call sends the whole view: the second request's items, then turn 2's calls and outputs.
+  const ids = (request: ModelRequest | undefined) => request?.items.map((item) => item.itemId) ?? [];
+  expect(requests[2]?.summaryInstruction).toBeDefined();
+  expect(ids(requests[2])).toHaveLength(ids(requests[1]).length + 16);
+  expect(ids(requests[2]).slice(0, ids(requests[1]).length)).toEqual(ids(requests[1]));
+
+  // Then the model sees the message, the summary and a fresh reminder.
+  expect(requests[3]?.items.map((item) => item.kind)).toEqual(["user", "compaction", "reminder"]);
+  expect(requests[3]?.items.at(-2)).toMatchObject({
+    content: { summary: "Earlier work in this conversation was summarized to save space:\n\nRead 17 files so far." },
+    metadata: { trigger: "near_limit" },
+  });
+});

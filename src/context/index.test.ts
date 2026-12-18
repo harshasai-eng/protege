@@ -1,6 +1,13 @@
 import { expect, test } from "vitest";
 import type { Mode } from "../protocol/index.ts";
-import { CACHE_RETENTION_MS, type ModelRequest, type ModelRequestItem } from "../provider/index.ts";
+import { SUMMARY_INSTRUCTION } from "../prompts/index.ts";
+import {
+  CACHE_RETENTION_MS,
+  ProviderError,
+  type ModelRequest,
+  type ModelRequestItem,
+  type ModelResponse,
+} from "../provider/index.ts";
 import type { ItemBody, StoredItem } from "../storage/index.ts";
 import {
   buildModelRequestItems,
@@ -68,9 +75,9 @@ test("a reminder is added when the view has none, or its latest one shows anothe
 const start = Date.parse("2026-12-01T09:00:00.000Z");
 const prompt = { protegeVersion: "0.0.0-test", instructions: "", tools: [] };
 
-function stored(itemId: number, body: ItemBody, minute = 0): StoredItem {
+function stored(itemId: number, body: ItemBody, minute = 0, turnIndex = 1): StoredItem {
   const createdAt = new Date(start + minute * 60_000).toISOString();
-  return { ...body, itemId, runIndex: 1, turnIndex: 1, createdAt, providerItem: null };
+  return { ...body, itemId, runIndex: 1, turnIndex, createdAt, providerItem: null };
 }
 
 const call: ItemBody = { kind: "tool_call", content: { name: "grep", arguments: "{}" }, metadata: { title: "Search", responseInfo: null } };
@@ -150,4 +157,72 @@ test("a later clear lists only outputs no earlier clear did, and nothing new mea
   const second = stored(16, { kind: "clear", content: { text: "" }, metadata: { cleared: [7], trigger: "cache_cold", estimateBefore: 0 } });
   const latest = [...later, second, stored(17, answer, 80)];
   expect(await shrinkContext(request(latest), callModel, start + 80 * 60_000 + CACHE_RETENTION_MS + 1)).toBeNull();
+});
+
+const info = { model: "test-model", tokens: null };
+
+function summaryModel(response: Omit<ModelResponse, "info">) {
+  const calls: ModelRequest[] = [];
+  const call = async (request: ModelRequest): Promise<ModelResponse> => {
+    calls.push(request);
+    return { ...response, info };
+  };
+  return { calls, call };
+}
+
+const summaryReply = { items: [{ kind: "assistant" as const, content: { text: "Goal: fix the bug." }, providerItem: { api: "test", data: "" } }], stopReason: "done" as const };
+
+/** An earlier message and a huge output, then the latest message and a response of two calls whose outputs the model hasn't read. */
+const overBudget = [
+  stored(1, { kind: "user", content: { text: "Find the bug" }, metadata: null }),
+  stored(2, call),
+  stored(3, output(2, "y".repeat(810_000))),
+  stored(4, { kind: "user", content: { text: "Fix it" }, metadata: null }, 1, 2),
+  stored(5, call, 1, 2),
+  stored(6, call, 1, 2),
+  stored(7, output(5), 1, 2),
+  stored(8, output(6), 1, 2),
+];
+
+test("after a compaction the model sees what it kept, then the summary, then everything since", () => {
+  const items = buildModelRequestItems([
+    stored(1, { kind: "user", content: { text: "Earlier" }, metadata: null }),
+    stored(2, call),
+    stored(3, output(2)),
+    stored(4, { kind: "clear", content: { text: "" }, metadata: { cleared: [3], trigger: "cache_cold", estimateBefore: 0 } }),
+    stored(5, { kind: "user", content: { text: "Now" }, metadata: null }),
+    stored(6, call),
+    stored(7, output(6)),
+    stored(8, { kind: "compaction", content: { summary: "So far" }, metadata: { keep: [5], responseInfo: info, trigger: "near_limit", estimateBefore: 0 } }),
+    stored(9, answer),
+  ]);
+
+  expect(items.map((item) => item.itemId)).toEqual([5, 8, 9]);
+  expect(items.every((item) => !item.cleared)).toBe(true);
+});
+
+test("over the budget, the model summarizes and the compaction keeps only the latest user message", async () => {
+  const model = summaryModel(summaryReply);
+  const over = request(overBudget);
+
+  // Compacting comes first, even with the cache cold.
+  const compaction = await shrinkContext(over, model.call, start + 10 * CACHE_RETENTION_MS);
+
+  expect(model.calls).toEqual([{ ...over, summaryInstruction: SUMMARY_INSTRUCTION }]);
+  expect(compaction).toEqual({
+    kind: "compaction",
+    content: { summary: "Earlier work in this conversation was summarized to save space:\n\nGoal: fix the bug." },
+    metadata: { keep: [4], responseInfo: info, trigger: "near_limit", estimateBefore: estimateRequestTokens(over) },
+  });
+});
+
+test("an empty or cut-off summary is a provider error, and nothing is compacted", async () => {
+  const empty = summaryModel({ items: [], stopReason: "done" });
+  const cut = summaryModel({ ...summaryReply, stopReason: "output_limit" });
+
+  for (const model of [empty, cut]) {
+    const failure = shrinkContext(request(overBudget), model.call, start);
+    await expect(failure).rejects.toBeInstanceOf(ProviderError);
+    await expect(failure).rejects.toMatchObject({ endReason: "provider_error" });
+  }
 });

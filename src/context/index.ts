@@ -1,14 +1,35 @@
 import type { Mode, Task } from "../protocol/index.ts";
-import { CLEAR_NOTE, CLEARED, cutNote, outputTooLargeText, reminderText } from "../prompts/index.ts";
-import { CACHE_RETENTION_MS, type ModelResponse, type ModelRequest, type ModelRequestItem } from "../provider/index.ts";
+import {
+  CLEAR_NOTE,
+  CLEARED,
+  compactionText,
+  cutNote,
+  outputTooLargeText,
+  reminderText,
+  SUMMARY_INSTRUCTION,
+} from "../prompts/index.ts";
+import {
+  CACHE_RETENTION_MS,
+  COMPACT_ABOVE_TOKENS,
+  ProviderError,
+  type ModelResponse,
+  type ModelRequest,
+  type ModelRequestItem,
+} from "../provider/index.ts";
 import { artifactName, type ItemBody, type ModelResponseInfo, type StoredItem } from "../storage/index.ts";
 
 /** Apply the latest compaction and clears. */
 export function buildModelRequestItems(items: StoredItem[]): ModelRequestItem[] {
-  // Every clear applies; no compactions exist yet.
-  const cleared = new Set(items.flatMap((item) => (item.kind === "clear" ? item.metadata.cleared : [])));
+  // After a compaction the model sees what it kept, then the compaction, then everything since, in saved order.
+  const compaction = items.findLast((item) => item.kind === "compaction");
+  const kept = new Set(compaction?.kind === "compaction" ? compaction.metadata.keep : []);
+  const visible = compaction
+    ? items.filter((item) => item.itemId >= compaction.itemId || kept.has(item.itemId))
+    : items;
 
-  return items.map((item) =>
+  const cleared = new Set(visible.flatMap((item) => (item.kind === "clear" ? item.metadata.cleared : [])));
+
+  return visible.map((item) =>
     item.kind === "tool_output" && cleared.has(item.itemId)
       ? { ...item, content: { output: CLEARED }, cleared: true }
       : { ...item, cleared: false },
@@ -18,11 +39,39 @@ export function buildModelRequestItems(items: StoredItem[]): ModelRequestItem[] 
 /** The most recent outputs the model has read that a clear keeps. */
 const KEEP_READ_OUTPUTS = 3;
 
-/** Once the cache has gone cold, the next request pays for everything anyway, so clearing old
- *  outputs costs nothing extra. Keeps outputs the model hasn't read and the latest few it has.
- *  Returns null if nothing needs shrinking. */
+/** Over the budget, compacts: callModel is used only for the summary. Otherwise, once the cache
+ *  has gone cold, clears old outputs. Returns null if nothing needs shrinking. */
 export async function shrinkContext(request: ModelRequest, callModel: CallModelForRun, now: number): Promise<ItemBody | null> {
-  const { items } = request;
+  const estimate = estimateRequestTokens(request);
+
+  if (estimate > COMPACT_ABOVE_TOKENS) {
+    return compact(request, callModel, estimate);
+  }
+
+  return clearIfCold(request.items, now, estimate);
+}
+
+/** Replaces the view with a summary, keeping only the latest user message: the summary was written
+ *  with everything else in view, including outputs the model hadn't read yet. */
+async function compact(request: ModelRequest, callModel: CallModelForRun, estimate: number): Promise<ItemBody> {
+  const summary = await summarize(request, callModel, SUMMARY_INSTRUCTION);
+  const lastUser = request.items.findLast((item) => item.kind === "user");
+
+  return {
+    kind: "compaction",
+    content: { summary: compactionText(summary.text) },
+    metadata: {
+      keep: lastUser ? [lastUser.itemId] : [],
+      responseInfo: summary.responseInfo,
+      trigger: "near_limit",
+      estimateBefore: estimate,
+    },
+  };
+}
+
+/** Once the cache has gone cold, the next request pays for everything anyway, so clearing old
+ *  outputs costs nothing extra. Keeps outputs the model hasn't read and the latest few it has. */
+function clearIfCold(items: ModelRequestItem[], now: number, estimate: number): ItemBody | null {
   const lastResponse = items.findLast(isFromModel);
 
   if (!lastResponse || now - Date.parse(lastResponse.createdAt) <= CACHE_RETENTION_MS) {
@@ -41,7 +90,7 @@ export async function shrinkContext(request: ModelRequest, callModel: CallModelF
   return {
     kind: "clear",
     content: { text: CLEAR_NOTE },
-    metadata: { cleared: clear, trigger: "cache_cold", estimateBefore: estimateRequestTokens(request) },
+    metadata: { cleared: clear, trigger: "cache_cold", estimateBefore: estimate },
   };
 }
 
@@ -95,8 +144,21 @@ function readText(item: ModelRequestItem): string {
   }
 }
 
-/** Tool calls are disabled during summarization. */
-export async function summarize(request: ModelRequest, callModel: CallModelForRun, instruction: string): Promise<ContextSummary> { throw new Error("not built yet"); }
+/** The same request with the instruction added, so it reuses the cached prefix; tool calls are disabled.
+ *  An empty or cut-off summary is a provider error. */
+export async function summarize(request: ModelRequest, callModel: CallModelForRun, instruction: string): Promise<ContextSummary> {
+  const response = await callModel({ ...request, summaryInstruction: instruction });
+  const text = response.items
+    .flatMap((item) => (item.kind === "assistant" ? [item.content.text] : []))
+    .join("\n\n")
+    .trim();
+
+  if (response.stopReason !== "done" || text === "") {
+    throw new ProviderError("provider_error", "The model gave no usable summary");
+  }
+
+  return { text, responseInfo: response.info };
+}
 
 export type ContextSummary = {
   text: string;

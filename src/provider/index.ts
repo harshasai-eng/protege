@@ -5,6 +5,10 @@ import { createOpenAIAttempt } from "./openai-responses.ts";
 /** How long the provider keeps a request's prefix cached. After that, the next request pays for all of it. */
 export const CACHE_RETENTION_MS = 30 * 60 * 1000;
 
+/** Above this many input tokens the conversation is compacted: well under the 272K at which the
+ *  whole request is billed at double the input rate. */
+export const COMPACT_ABOVE_TOKENS = 200_000;
+
 export function createCallModel(apiKey: string): CallModel {
   return withRetries(createOpenAIAttempt(apiKey));
 }

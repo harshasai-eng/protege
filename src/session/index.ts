@@ -244,6 +244,12 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
       const callModel: CallModelForRun = (request) =>
         deps.callModel(request, signal, () => emit({ kind: "activity", activity: "retrying" }));
 
+      // Context calls the model only to summarize, so the client hears it's compacting.
+      const summarizing: CallModelForRun = (request) => {
+        emit({ kind: "activity", activity: "compacting" });
+        return callModel(request);
+      };
+
       function modelRequest(items: ModelRequestItem[]): ModelRequest {
         return { prompt, items, cacheKey: id };
       }
@@ -269,7 +275,7 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
           let view = buildModelRequestItems(history);
 
           // A shrink is saved like any item, so the view it leads to can always be rebuilt.
-          const shrink = await shrinkContext(modelRequest(view), callModel, Date.now());
+          const shrink = await shrinkContext(modelRequest(view), summarizing, Date.now());
 
           if (shrink) {
             await save([{ ...shrink, turnIndex: turn, providerItem: null }]);
@@ -565,6 +571,8 @@ function toClientItem(item: StoredItem): ClientItem {
       return { id, kind: "reminder", text: item.content.text };
     case "clear":
       return { id, kind: "clear" };
+    case "compaction":
+      return { id, kind: "compaction" };
     case "reasoning":
     case "web_search":
     case "other":

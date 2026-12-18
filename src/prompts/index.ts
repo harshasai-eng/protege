@@ -26,6 +26,18 @@ function modeText(mode: Mode): string {
 
 export const CLEARED = "Item cleared.";
 
+/** Asks the model to summarize the conversation so far, so it can continue from the summary. */
+export const SUMMARY_INSTRUCTION =
+  "Summarize this conversation so you can continue from the summary alone; the earlier messages will " +
+  "be removed. Include the user's goal, the progress and key decisions so far, constraints and preferences " +
+  "the user stated, what remains to be done, and anything needed to continue, such as file paths, " +
+  "names and numbers. Be concise and structured.";
+
+/** What the model reads in place of the conversation a compaction summarized. */
+export function compactionText(summary: string): string {
+  return `Earlier work in this conversation was summarized to save space:\n\n${summary}`;
+}
+
 /** A clear's own text, which the model reads after the outputs it cleared. */
 export const CLEAR_NOTE =
   "Older tool outputs were cleared to save space; their calls remain. Run a tool again if you need its output.";

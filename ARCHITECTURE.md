@@ -295,8 +295,7 @@ the assistant's answer. A follow-up starts a new run at turn one.
 3. Before the first request of each run, refresh the saved `SessionPrompt`
    if the Protege version changed. It contains instructions and tool definitions.
 4. Build the model's view. If shrinking produces a clear or compaction, save it
-   and rebuild the view. Shrinking preserves the items it selects; the
-   selection rule is settled with context.
+   and rebuild the view.
 5. On the first request, optionally search for knowledge and tools. Add a
    reminder if needed. Save new items together and refresh the view.
 6. Call the model. Save the model response items, then
@@ -328,8 +327,20 @@ prefix anyway, so clearing costs nothing extra. A clear lists the tool outputs
 it blanks: every output the model has read, except the three it read last and
 any already cleared. Outputs after its latest response stay. The view keeps
 each cleared output's call and swaps its content for `CLEARED`, so each call
-still has an output. A `compaction` happens only when the estimate is over the
-budget. The estimate counts the instructions, tool definitions and the text
+still has an output.
+
+A `compaction` happens when the estimate is over the provider's budget
+(200,000 tokens, under the 272K at which the request is billed at double the
+input rate), and takes precedence over a clear. The summary call is the same
+request with `summaryInstruction` added and tools disabled, so it reuses the
+cached prefix; session reports it as `compacting`. An empty or cut-off summary
+is a `provider_error`, and any failure ends the run like a failed model call.
+The compaction keeps only the latest user message, which `too_long` bounds.
+The summary was written with everything else in view, including outputs the
+model hadn't read yet, and keeping no calls means none loses its output. The
+view then shows that message, the compaction and everything after it, in saved
+order; older reminders and clears drop out, and a fresh reminder follows. The saved summary is the text
+the model reads. The estimate counts the instructions, tool definitions and the text
 the model reads of each item at four characters a token, plus 1,500 per image.
 Shrink items record their trigger and the estimate before.
 
