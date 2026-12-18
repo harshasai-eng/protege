@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -142,6 +143,7 @@ test("a first run saves the message, asks the model and saves its reply", async 
     "update_tasks",
     "ask_user",
     "submit_plan",
+    "call_agent",
   ]);
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user"]);
 });
@@ -611,4 +613,138 @@ test("a worker's mode can't change", async () => {
   );
 
   await expect(worker.setMode("ask")).rejects.toMatchObject({ code: "invalid_request" });
+});
+
+/** A call_agent call, as the parent model would make it. */
+function callAgent(task: string): ModelResponse {
+  return callWith({ name: "call_agent", arguments: JSON.stringify({ description: "Find it", task }) });
+}
+
+/** Runs call_agent for real; any other tool records the mode it ran under, and asks only in Ask mode. */
+function agentAndAskingTools(modes: string[]): RunTool {
+  return async (call, context) => {
+    if (call.name === "call_agent") return runTool(call, context);
+    modes.push(`${context.kind}:${context.mode}`);
+    return context.mode === "ask" ? askingTool(call, context) : { output: "wrote", error: null, image: null };
+  };
+}
+
+test("call_agent runs a sub-agent in a session of its own and returns its final reply", async () => {
+  const session = await startSession(
+    model(callAgent("Find where config loads."), text("It's in src/config."), text("Done")),
+    runTool,
+  );
+
+  const events = await runToEnd(session, "Where is config loaded?");
+
+  expect(shape(events)).toEqual([
+    ["user"],
+    ["tool_call"],
+    ["tool_output", "It's in src/config."],
+    ["assistant"],
+    ["run_result", "completed"],
+  ]);
+
+  // The sub-agent saw only its task, and none of the tools that ask the user or start agents.
+  const child = requests[1];
+  expect(child?.items).toMatchObject([{ kind: "user", content: { text: "Find where config loads." } }]);
+  expect(child?.prompt.tools.map((tool) => tool.name)).not.toContain("call_agent");
+  expect(child?.prompt.tools.map((tool) => tool.name)).not.toContain("ask_user");
+
+  const parentItems = await storage.listItems(session.info.id);
+  const db = new DatabaseSync(join(home, "protege.db"));
+  const row = db.prepare("SELECT * FROM sessions WHERE kind = 'subagent'").get();
+  db.close();
+  expect(row).toMatchObject({
+    session_id: child?.cacheKey,
+    parent_session_id: session.info.id,
+    parent_call_item_id: parentItems[1]?.itemId,
+    title: "Find where config loads.",
+    mode: "ask",
+  });
+});
+
+test("a sub-agent's request reaches the client, and it works under the parent's current mode", async () => {
+  const modes: string[] = [];
+  const session = await startSession(
+    model(callAgent("Write the notes."), callTools("write_file"), callTools("write_file"), text("Wrote them."), text("Done")),
+    agentAndAskingTools(modes),
+  );
+  const events: RunEvent[] = [];
+
+  await session.run("Write my notes", (event) => {
+    events.push(event);
+    if (event.kind === "request") {
+      // Switching the parent's mode switches the sub-agent's, from its next batch.
+      void session.setMode("auto").then(() => session.respond(event.callItemId, { kind: "approval", approved: true }));
+    }
+  });
+
+  expect(shape(events)).toEqual([
+    ["user"],
+    ["tool_call"],
+    ["request"],
+    ["tool_output", "Wrote them."],
+    ["assistant"],
+    ["run_result", "completed"],
+  ]);
+  expect(modes).toEqual(["subagent:ask", "subagent:auto"]);
+});
+
+test("cancelling while a sub-agent's request waits cancels the sub-agent and the run", async () => {
+  const session = await startSession(
+    model(callAgent("Write the notes."), callTools("write_file")),
+    agentAndAskingTools([]),
+  );
+  const events: RunEvent[] = [];
+
+  await session.run("Write my notes", (event) => {
+    events.push(event);
+    if (event.kind === "request") void session.cancel();
+  });
+
+  expect(shape(events)).toEqual([
+    ["user"],
+    ["tool_call"],
+    ["request"],
+    ["tool_output", "cancelled"],
+    ["stopped", "cancelled"],
+    ["run_result", "cancelled"],
+  ]);
+
+  const db = new DatabaseSync(join(home, "protege.db"));
+  const runs = db.prepare("SELECT s.kind, r.end_reason FROM runs r JOIN sessions s USING (session_id)").all();
+  db.close();
+  expect(runs).toEqual(
+    expect.arrayContaining([
+      { kind: "subagent", end_reason: "cancelled" },
+      { kind: "interactive", end_reason: "cancelled" },
+    ]),
+  );
+});
+
+test("a sub-agent that stops early is a failed call that says why", async () => {
+  const session = await startSession(
+    model(callAgent("Summarize the logs."), { ...text("The logs show"), stopReason: "output_limit" }, text("Sorry")),
+    runTool,
+  );
+
+  await runToEnd(session, "Summarize the logs");
+
+  const saved = await storage.listItems(session.info.id);
+  expect(saved[2]).toMatchObject({
+    kind: "tool_output",
+    content: { output: "The sub-agent stopped before finishing (output_limit)." },
+    metadata: { error: "failed" },
+  });
+});
+
+test("only an interactive session's mode can change", async () => {
+  const domain = await storage.findDomain("Work");
+  if (!domain) throw new Error("domain was not saved");
+  const deps = { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel: model(text("Hi")), runTool: ranTool, config };
+  const parent = { sessionId: "p", callItemId: 1, mode: () => "ask" as const, waiting: new Map() };
+  const subagent = createLiveSession(deps, { domain, workspaceId: home, kind: "subagent", parent });
+
+  await expect(subagent.setMode("auto")).rejects.toMatchObject({ code: "invalid_request" });
 });

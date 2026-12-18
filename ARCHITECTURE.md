@@ -178,9 +178,23 @@ one to four questions with two to four options each. `submit_plan` asks the
 user to approve the plan the model has just written as an assistant item; it
 works in any mode. Approval switches to the mode the user picks, saved and
 emitted as `mode_changed`, from the next tool batch; a decline returns the
-feedback. Workers never ask, so their tool list leaves out `ask_user` and
-`submit_plan`, and they refuse `setMode`. A client's `setMode` before the
-first run is saved by `beginRun` with the session.
+feedback. Only interactive sessions ask the user, so workers and sub-agents
+are not offered `ask_user` or `submit_plan` and refuse `setMode`. `runTool`
+refuses a tool the session doesn't offer as `invalid_call`. A client's
+`setMode` before the first run is saved by `beginRun` with the session.
+
+`call_agent` takes a short `description`, shown as the call's title, and a
+`task`. Session starts a sub-agent: a session of kind `subagent`, saved with
+its parent session and tool call, running the same loop with its own history,
+prompt, tasks and artifacts. Its only message is the task. The call waits for
+it to end and returns its last assistant text, or which way it stopped, as
+`cancelled` or `failed`. It shares three things with its parent: it reads the
+parent's mode live, it uses the parent's request queue (item IDs are unique
+across sessions, so the parent's `respond` answers it), and cancelling the
+parent cancels it. The parent forwards only its `request` events, since events
+carry no session ID. Sub-agents can't call `call_agent`, and calls run one at
+a time. `call_agent` is a read, since each tool the sub-agent calls is gated,
+and an over-long reply becomes an artifact. Resume never reopens sub-agents.
 
 ## Architecture enforcement
 

@@ -15,12 +15,19 @@ import {
 } from "../protocol/index.ts";
 import type { Config, ProtegePaths } from "../config/index.ts";
 import { buildModelRequestItems, capToolOutput } from "../context/index.ts";
-import { INSTRUCTIONS, stoppedText, TOOL_NOT_RUN } from "../prompts/index.ts";
+import {
+  INSTRUCTIONS,
+  stoppedText,
+  SUBAGENT_NO_REPLY,
+  subagentStoppedText,
+  TOOL_NOT_RUN,
+} from "../prompts/index.ts";
 import { ProviderError, type CallModel, type ModelResponseItem } from "../provider/index.ts";
 import type {
   DomainRow,
   ModelResponseInfo,
   NewItem,
+  SessionKind,
   SessionPrompt,
   Storage,
   StoredItem,
@@ -61,9 +68,17 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
     tools: listBuiltInTools(options.kind),
   };
 
+  // A sub-agent works for its parent's tool call, sharing its mode and request queue.
+  const parent = options.kind === "subagent" ? options.parent : null;
+
   // Session owns the mode and tasks; each change is saved before it applies.
   let mode: Mode = options.kind === "worker" ? "auto" : "ask";
   let tasks: Task[] = [];
+
+  /** A sub-agent has no mode of its own: it reads its parent's, so a change applies to both. */
+  function currentMode(): Mode {
+    return parent ? parent.mode() : mode;
+  }
 
   // Session owns the in-memory history; each save returns the items to append.
   const history: StoredItem[] = [];
@@ -73,7 +88,8 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
   let controller: AbortController | null = null;
 
   // Requests waiting for respond(), by tool call. Live only: a restart loses them.
-  const waiting = new Map<number, WaitingRequest>();
+  // Item IDs are unique across sessions, so sub-agents share their parent's queue.
+  const waiting = parent ? parent.waiting : new Map<number, WaitingRequest>();
 
   async function run(message: string, onEvent: (event: RunEvent) => void): Promise<void> {
     if (message.trim() === "") {
@@ -99,9 +115,9 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
               domainId: options.domain.id,
               workspaceId: options.workspaceId,
               kind: options.kind,
-              parent: null,
+              parent: parent && { sessionId: parent.sessionId, callItemId: parent.callItemId },
               title: titleFrom(message),
-              mode,
+              mode: currentMode(),
               prompt,
             },
         message: { kind: "user", content: { text: message }, metadata: null, turnIndex: 1, providerItem: null },
@@ -155,11 +171,47 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
         });
       }
 
-      /** What a tool can ask of the session. Sub-agents come later. */
+      /** Runs a sub-agent to its end. Its requests reach the client through this run; cancelling this run cancels it. */
+      async function runSubagent(callItemId: number, task: string): Promise<ToolResult> {
+        signal.throwIfAborted();
+
+        const child = createLiveSession(deps, {
+          domain: options.domain,
+          workspaceId: options.workspaceId,
+          kind: "subagent",
+          parent: { sessionId: id, callItemId, mode: currentMode, waiting },
+        });
+
+        const stop = () => void child.cancel();
+        signal.addEventListener("abort", stop, { once: true });
+
+        let reply: string | null = null;
+        let endReason: RunEndReason = "internal_error";
+
+        try {
+          // Events carry no session ID, so only requests, which the client must answer, are passed on.
+          await child.run(task, (event) => {
+            if (event.kind === "request") {
+              emit(event);
+            } else if (event.kind === "item" && event.item.kind === "assistant") {
+              reply = event.item.text;
+            } else if (event.kind === "run_result") {
+              endReason = event.endReason;
+            }
+          });
+        } finally {
+          signal.removeEventListener("abort", stop);
+        }
+
+        return subagentResult(endReason, reply);
+      }
+
+      /** What a tool can ask of the session. */
       function toolContext(workspace: Workspace, callItemId: number): ToolContext {
         return {
+          kind: options.kind,
           workspace,
-          mode,
+          mode: currentMode(),
           signal,
           ask: (request) => ask(callItemId, request),
           async setTasks(next) {
@@ -172,7 +224,7 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
             emit({ kind: "mode_changed", mode });
           },
           readArtifact: (name) => deps.storage.readArtifact(id, name),
-          async runSubagent() { throw new Error("not built yet"); },
+          runSubagent: (task) => runSubagent(callItemId, task),
         };
       }
 
@@ -216,7 +268,7 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
           }
 
           // One workspace per batch, so a mode change applies from the next batch.
-          const workspace = workspaceForBatch(deps.paths, options.workspaceId, mode);
+          const workspace = workspaceForBatch(deps.paths, options.workspaceId, currentMode());
 
           while (unanswered[0]) {
             signal.throwIfAborted();
@@ -291,14 +343,14 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
   }
 
   return {
-    info: { id, domain: options.domain.name, mode, tasks, items: [] },
+    info: { id, domain: options.domain.name, mode: currentMode(), tasks, items: [] },
     run,
     async cancel() {
       controller?.abort();
     },
     async setMode(next) {
-      if (options.kind === "worker") {
-        throw new ApiError("invalid_request", "A worker's mode can't change");
+      if (options.kind !== "interactive") {
+        throw new ApiError("invalid_request", "Only an interactive session's mode can change");
       }
 
       // The client made the change, so it gets no mode_changed event.
@@ -330,7 +382,19 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
 export type CreateLiveSessionOptions = {
   domain: DomainRow;
   workspaceId: string;
-  kind: CreateSessionOptions["kind"];
+} & (
+  | { kind: CreateSessionOptions["kind"] }
+  | { kind: Extract<SessionKind, "subagent">; parent: SubagentParent }
+);
+
+/** What a sub-agent shares with the session whose tool call started it. */
+type SubagentParent = {
+  sessionId: string;
+  callItemId: number;
+  /** Read live, so the sub-agent always works under its parent's current mode. */
+  mode: () => Mode;
+  /** The parent's queue, so the client answers the sub-agent through the parent's respond(). */
+  waiting: Map<number, WaitingRequest>;
 };
 
 /** Holds the session, repairs an unfinished run, loads every item. Fails with not_found or in_use */
@@ -405,6 +469,19 @@ function toToolOutput(
     metadata: result.error ? { error: result.error } : null,
     turnIndex,
     providerItem: null,
+  };
+}
+
+/** call_agent's output: the sub-agent's final reply, or why it stopped. */
+function subagentResult(endReason: RunEndReason, reply: string | null): ToolResult {
+  if (endReason === "completed") {
+    return { output: reply ?? SUBAGENT_NO_REPLY, error: null, image: null };
+  }
+
+  return {
+    output: subagentStoppedText(endReason),
+    error: endReason === "cancelled" ? "cancelled" : "failed",
+    image: null,
   };
 }
 

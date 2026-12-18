@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 import type { Mode, UserAnswer } from "../protocol/index.ts";
+import type { SessionKind } from "../storage/index.ts";
 import type { Workspace } from "../workspace/index.ts";
 import { buildToolTitle, listBuiltInTools, runTool, type ToolCall, type ToolContext } from "./index.ts";
 
@@ -22,8 +23,11 @@ function fakeWorkspace(overrides: Partial<Workspace> = {}): Workspace {
   };
 }
 
-function fakeContext(options: { workspace?: Workspace; mode?: Mode; answer?: UserAnswer } = {}): ToolContext {
+function fakeContext(
+  options: { kind?: SessionKind; workspace?: Workspace; mode?: Mode; answer?: UserAnswer } = {},
+): ToolContext {
   return {
+    kind: options.kind ?? "interactive",
     workspace: options.workspace ?? fakeWorkspace(),
     mode: options.mode ?? "auto",
     signal: new AbortController().signal,
@@ -259,13 +263,43 @@ test("read_artifact reads lines of a saved artifact, or says there's none", asyn
   });
 });
 
-test("workers aren't offered the tools that ask the user", () => {
-  const names = (kind: "interactive" | "worker") => listBuiltInTools(kind).map((tool) => tool.name);
+test("only interactive sessions ask the user, and sub-agents can't start sub-agents", () => {
+  const names = (kind: SessionKind) => listBuiltInTools(kind).map((tool) => tool.name);
+  const userAndAgents = ["ask_user", "submit_plan", "call_agent"];
 
-  expect(names("interactive")).toEqual(expect.arrayContaining(["ask_user", "submit_plan"]));
+  expect(names("interactive")).toEqual(expect.arrayContaining(userAndAgents));
+  expect(names("worker")).toContain("call_agent");
   expect(names("worker")).not.toContain("ask_user");
   expect(names("worker")).not.toContain("submit_plan");
-  expect(names("worker")).toContain("update_tasks");
+  expect(names("subagent").filter((name) => userAndAgents.includes(name))).toEqual([]);
+  expect(names("subagent")).toContain("update_tasks");
+});
+
+test("a tool the session doesn't offer is refused like an unknown one, before it can ask", async () => {
+  const context = fakeContext({ kind: "worker", answer: { kind: "questions", answers: ["Q4"] } });
+  const questions = [{ question: "Which quarter?", options: ["Q3", "Q4"] }];
+
+  expect(await runTool(call("ask_user", { questions }), context)).toEqual({
+    output: "There is no tool named ask_user.",
+    error: "invalid_call",
+    image: null,
+  });
+  expect(context.ask).not.toHaveBeenCalled();
+});
+
+test("call_agent hands the task to a sub-agent and returns its result, without asking first", async () => {
+  const context = fakeContext({ mode: "ask" });
+  const result = { output: "It's in src/config.", error: null, image: null };
+  vi.mocked(context.runSubagent).mockResolvedValue(result);
+  const agent = call("call_agent", { description: "Find the config loader", task: "Find where config loads." });
+
+  expect(await runTool(agent, context)).toEqual(result);
+  expect(context.runSubagent).toHaveBeenCalledWith("Find where config loads.");
+  expect(context.ask).not.toHaveBeenCalled();
+  expect(buildToolTitle(agent)).toBe("Find the config loader");
+
+  const blank = call("call_agent", { description: "Nothing", task: "  " });
+  expect((await runTool(blank, context)).error).toBe("invalid_call");
 });
 
 test("update_tasks replaces the list through the session", async () => {

@@ -113,5 +113,26 @@ const submitPlan = defineTool({
   },
 });
 
+const callAgent = defineTool({
+  name: "call_agent",
+  description:
+    "Hands a task to a sub-agent and waits for its final reply. The sub-agent starts a fresh conversation " +
+    "in the same workspace and mode, with your tools except call_agent and asking the user. It sees only " +
+    "the task, so include everything it needs and say what to reply with. Use it for self-contained work " +
+    "whose steps you don't need to see, such as searching many files.",
+  // Not gated itself: each tool the sub-agent calls goes through the gate.
+  effect: "read",
+  // A long final reply is saved in full rather than lost.
+  overflow: "artifact",
+  schema: z.strictObject({
+    description: z.string().min(1).describe('3 to 5 words the user sees, such as "Find the config loader"'),
+    task: z.string().trim().min(1).describe("The complete task, with the context it needs and the reply you want"),
+  }),
+  title: (args) => args.description,
+  async run(args, context) {
+    return context.runSubagent(args.task);
+  },
+});
+
 /** Tools that work through the session rather than the workspace. */
-export const SESSION_TOOLS: Tool[] = [readArtifact, updateTasks, askUser, submitPlan];
+export const SESSION_TOOLS: Tool[] = [readArtifact, updateTasks, askUser, submitPlan, callAgent];

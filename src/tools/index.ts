@@ -11,11 +11,18 @@ const TOOLS = new Map<string, Tool>(
   [...WORKSPACE_TOOLS, ...SESSION_TOOLS].map((tool) => [tool.definition.name, tool]),
 );
 
-/** The tools a session of this kind offers the model. Workers never ask the user. */
+/** The tools a session of this kind offers the model. */
 export function listBuiltInTools(kind: SessionKind): ToolDefinition[] {
-  return [...TOOLS.values()]
-    .filter((tool) => kind !== "worker" || !tool.needsUser)
-    .map((tool) => tool.definition);
+  return [...TOOLS.values()].filter((tool) => offered(tool, kind)).map((tool) => tool.definition);
+}
+
+/** Only interactive sessions ask the user. Sub-agents don't start sub-agents of their own. */
+function offered(tool: Tool, kind: SessionKind): boolean {
+  if (tool.needsUser && kind !== "interactive") {
+    return false;
+  }
+
+  return kind !== "subagent" || tool.definition.name !== "call_agent";
 }
 
 /** Tool search: an added_tools item, or none. added: the names of tools still in the model's view.
@@ -47,6 +54,12 @@ export async function runTool(call: ToolCall, context: ToolContext): Promise<Too
     }
 
     const { tool, prepared } = found;
+
+    // A tool this session doesn't offer is refused like an unknown one, so a worker can't wait on a question.
+    if (!offered(tool, context.kind)) {
+      return { output: noSuchTool(call.name), error: "invalid_call", image: null };
+    }
+
     const decision = checkPermission({ mode: context.mode, effect: tool.effect });
 
     if (decision.kind === "deny") {
@@ -80,7 +93,7 @@ function prepare(call: ToolCall): { tool: Tool; prepared: PreparedCall } | { pro
   const tool = TOOLS.get(call.name);
 
   if (!tool) {
-    return { problem: `There is no tool named ${call.name}.` };
+    return { problem: noSuchTool(call.name) };
   }
 
   let args: unknown;
@@ -95,7 +108,12 @@ function prepare(call: ToolCall): { tool: Tool; prepared: PreparedCall } | { pro
   return "problem" in prepared ? prepared : { tool, prepared };
 }
 
+function noSuchTool(name: string): string {
+  return `There is no tool named ${name}.`;
+}
+
 export interface ToolContext {
+  readonly kind: SessionKind;
   readonly workspace: Workspace;
   readonly mode: Mode;
   readonly signal: AbortSignal;
@@ -107,7 +125,7 @@ export interface ToolContext {
   setMode(mode: Mode): Promise<void>;
   /** read_artifact: a file saved for this session ("57.txt"); none = no such file */
   readArtifact(name: string): Promise<Uint8Array | null>;
-  /** call_agent: runs a sub-agent on the task and gives back its result */
+  /** call_agent: runs a sub-agent on the task to its end and gives back its final reply */
   runSubagent(task: string): Promise<ToolResult>;
 }
 

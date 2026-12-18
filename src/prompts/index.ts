@@ -54,6 +54,14 @@ export function declinedText(feedback?: string): string {
 }
 
 /** The output of an approved plan: the model carries on in the mode the user chose. */
+/** call_agent's output when the sub-agent ended without a final reply. */
+export const SUBAGENT_NO_REPLY = "The sub-agent finished without a reply.";
+
+/** call_agent's output when the sub-agent's run stopped early. */
+export function subagentStoppedText(endReason: RunStopReason): string {
+  return `The sub-agent stopped before finishing (${endReason}).`;
+}
+
 export function planApprovedText(mode: Mode): string {
   const name = mode === "auto" ? "Auto" : mode === "ask" ? "Ask" : "Plan";
   return `The user approved your plan. You're in ${name} mode now: carry it out.`;
