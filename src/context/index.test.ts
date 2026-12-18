@@ -1,5 +1,15 @@
 import { expect, test } from "vitest";
-import { capToolOutput, MAX_TOOL_OUTPUT_CHARS } from "./index.ts";
+import type { Mode } from "../protocol/index.ts";
+import { CACHE_RETENTION_MS, type ModelRequest, type ModelRequestItem } from "../provider/index.ts";
+import type { ItemBody, StoredItem } from "../storage/index.ts";
+import {
+  buildModelRequestItems,
+  buildReminder,
+  capToolOutput,
+  estimateRequestTokens,
+  MAX_TOOL_OUTPUT_CHARS,
+  shrinkContext,
+} from "./index.ts";
 
 test("an output within the limit passes through with a token estimate", () => {
   expect(capToolOutput("12345678", 7, "error")).toEqual({ output: "12345678", tokens: 2, cut: false });
@@ -23,4 +33,121 @@ test("an artifact-overflow output keeps its start and end, with a note naming th
   expect(capped.output.startsWith("a".repeat(25_000) + "\n\n[")).toBe(true);
   expect(capped.output.endsWith("]\n\n" + "c".repeat(25_000))).toBe(true);
   expect(capped.output).toContain("saved as 57.txt");
+});
+
+function user(itemId: number): ModelRequestItem {
+  const base = { itemId, runIndex: 1, turnIndex: 1, createdAt: "", providerItem: null, cleared: false };
+  return { ...base, kind: "user", content: { text: "Hi" }, metadata: null };
+}
+
+function reminder(itemId: number, mode: Mode): ModelRequestItem {
+  const base = { itemId, runIndex: 1, turnIndex: 1, createdAt: "", providerItem: null, cleared: false };
+  return { ...base, kind: "reminder", content: { text: "" }, metadata: { mode, tasks: [] } };
+}
+
+test("a reminder is added when the view has none, or its latest one shows another mode", () => {
+  const tasks = [{ task: "Read the report", status: "completed" as const }];
+
+  expect(buildReminder({ mode: "plan", tasks, view: [user(1)] })).toEqual({
+    kind: "reminder",
+    content: {
+      text:
+        "You're in Plan mode: you can read and run commands, but not change files. Write your plan, then call submit_plan.\n" +
+        "\nYour tasks:\n- Read the report (completed)",
+    },
+    metadata: { mode: "plan", tasks },
+  });
+
+  expect(buildReminder({ mode: "ask", tasks, view: [user(1), reminder(2, "ask")] })).toBeNull();
+  expect(buildReminder({ mode: "ask", tasks: [], view: [reminder(1, "ask"), reminder(2, "auto")] })).toMatchObject({
+    metadata: { mode: "ask" },
+  });
+  expect(buildReminder({ mode: "auto", tasks: [], view: [reminder(1, "ask"), reminder(2, "auto")] })).toBeNull();
+});
+
+const start = Date.parse("2026-12-01T09:00:00.000Z");
+const prompt = { protegeVersion: "0.0.0-test", instructions: "", tools: [] };
+
+function stored(itemId: number, body: ItemBody, minute = 0): StoredItem {
+  const createdAt = new Date(start + minute * 60_000).toISOString();
+  return { ...body, itemId, runIndex: 1, turnIndex: 1, createdAt, providerItem: null };
+}
+
+const call: ItemBody = { kind: "tool_call", content: { name: "grep", arguments: "{}" }, metadata: { title: "Search", responseInfo: null } };
+const answer: ItemBody = { kind: "assistant", content: { text: "OK" }, metadata: null };
+
+function output(callItemId: number, text = "found"): Extract<ItemBody, { kind: "tool_output" }> {
+  return { kind: "tool_output", callItemId, content: { output: text }, metadata: null };
+}
+
+function request(items: StoredItem[]): ModelRequest {
+  return { prompt, items: buildModelRequestItems(items), cacheKey: "s1" };
+}
+
+const callModel = () => Promise.reject(new Error("no model call expected"));
+
+/** Five calls the model has read the outputs of, then a sixth it hasn't. Its last response is at minute 1. */
+const history = [
+  stored(1, { kind: "user", content: { text: "Look around" }, metadata: null }),
+  ...[2, 4, 6, 8, 10].flatMap((id) => [stored(id, call), stored(id + 1, output(id))]),
+  stored(12, call, 1),
+  stored(13, output(12)),
+];
+
+test("a clear blanks the outputs it lists, and keeps their calls", () => {
+  const image = { mediaType: "image/png", data: "iVBORw0KGgo=" };
+  const items = buildModelRequestItems([
+    stored(1, call),
+    stored(2, { ...output(1), content: { output: "a logo", image } }),
+    stored(3, { kind: "clear", content: { text: "Cleared" }, metadata: { cleared: [2], trigger: "cache_cold", estimateBefore: 9 } }),
+  ]);
+
+  expect(items.map((item) => item.cleared)).toEqual([false, true, false]);
+  expect(items[1]).toMatchObject({ kind: "tool_output", callItemId: 1, content: { output: "Item cleared." } });
+  expect(items[1]?.content).not.toHaveProperty("image");
+});
+
+test("the estimate counts the prompt and what the model reads, at four characters a token, plus each image", () => {
+  const image = { mediaType: "image/png", data: "x".repeat(1_000_000) };
+  const items = [
+    stored(1, { kind: "user", content: { text: "b".repeat(100) }, metadata: null }),
+    stored(2, call),
+    stored(3, { ...output(2), content: { output: "c".repeat(200), image } }),
+    stored(4, output(2, "d".repeat(5_000))),
+    stored(5, { kind: "clear", content: { text: "" }, metadata: { cleared: [4], trigger: "cache_cold", estimateBefore: 0 } }),
+  ];
+
+  // 400 + "[]" + 100 + "grep{}" + 200 + "Item cleared." = 721 characters, then one image.
+  const estimate = estimateRequestTokens({ ...request(items), prompt: { ...prompt, instructions: "a".repeat(400) } });
+  expect(estimate).toBe(Math.ceil(721 / 4) + 1_500);
+});
+
+test("while the cache is warm nothing is cleared", async () => {
+  const lastResponse = start + 60_000;
+
+  expect(await shrinkContext(request(history), callModel, lastResponse + CACHE_RETENTION_MS)).toBeNull();
+  expect(await shrinkContext(request(history.slice(0, 1)), callModel, lastResponse + 10 * CACHE_RETENTION_MS)).toBeNull();
+});
+
+test("once the cache is cold, read outputs are cleared except the latest three; unread ones stay", async () => {
+  const cold = start + 60_000 + CACHE_RETENTION_MS + 1;
+  const clear = await shrinkContext(request(history), callModel, cold);
+
+  expect(clear).toEqual({
+    kind: "clear",
+    content: { text: "Older tool outputs were cleared to save space; their calls remain. Run a tool again if you need its output." },
+    metadata: { cleared: [3, 5], trigger: "cache_cold", estimateBefore: estimateRequestTokens(request(history)) },
+  });
+});
+
+test("a later clear lists only outputs no earlier clear did, and nothing new means no clear", async () => {
+  const first = stored(14, { kind: "clear", content: { text: "" }, metadata: { cleared: [3, 5], trigger: "cache_cold", estimateBefore: 0 } });
+  const later = [...history, first, stored(15, answer, 40)];
+  const coldAgain = start + 40 * 60_000 + CACHE_RETENTION_MS + 1;
+
+  expect(await shrinkContext(request(later), callModel, coldAgain)).toMatchObject({ metadata: { cleared: [7] } });
+
+  const second = stored(16, { kind: "clear", content: { text: "" }, metadata: { cleared: [7], trigger: "cache_cold", estimateBefore: 0 } });
+  const latest = [...later, second, stored(17, answer, 80)];
+  expect(await shrinkContext(request(latest), callModel, start + 80 * 60_000 + CACHE_RETENTION_MS + 1)).toBeNull();
 });

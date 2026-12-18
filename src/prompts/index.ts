@@ -2,9 +2,33 @@ import type { Mode, RunStopReason, Task } from "../protocol/index.ts";
 
 export const INSTRUCTIONS: string = "";
 
-export function reminderText(mode: Mode, tasks: Task[]): string { throw new Error("not built yet"); }
+/** The model's current mode, then its tasks if it has any. */
+export function reminderText(mode: Mode, tasks: Task[]): string {
+  const lines = [modeText(mode)];
+
+  if (tasks.length > 0) {
+    lines.push("", "Your tasks:", ...tasks.map(({ task, status }) => `- ${task} (${status.replace("_", " ")})`));
+  }
+
+  return lines.join("\n");
+}
+
+function modeText(mode: Mode): string {
+  switch (mode) {
+    case "ask":
+      return "You're in Ask mode: the user approves each file change and command before it runs.";
+    case "plan":
+      return "You're in Plan mode: you can read and run commands, but not change files. Write your plan, then call submit_plan.";
+    case "auto":
+      return "You're in Auto mode: file changes and commands run without asking.";
+  }
+}
 
 export const CLEARED = "Item cleared.";
+
+/** A clear's own text, which the model reads after the outputs it cleared. */
+export const CLEAR_NOTE =
+  "Older tool outputs were cleared to save space; their calls remain. Run a tool again if you need its output.";
 
 export const NO_LESSONS = "No lessons from past sessions yet";
 

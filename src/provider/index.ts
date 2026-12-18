@@ -2,6 +2,9 @@ import type { RunEndReason } from "../protocol/index.ts";
 import type { SessionPrompt, ProviderItem, ModelResponseInfo, StoredItem } from "../storage/index.ts";
 import { createOpenAIAttempt } from "./openai-responses.ts";
 
+/** How long the provider keeps a request's prefix cached. After that, the next request pays for all of it. */
+export const CACHE_RETENTION_MS = 30 * 60 * 1000;
+
 export function createCallModel(apiKey: string): CallModel {
   return withRetries(createOpenAIAttempt(apiKey));
 }

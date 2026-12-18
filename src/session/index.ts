@@ -14,7 +14,13 @@ import {
   type UserRequest,
 } from "../protocol/index.ts";
 import type { Config, ProtegePaths } from "../config/index.ts";
-import { buildModelRequestItems, capToolOutput } from "../context/index.ts";
+import {
+  buildModelRequestItems,
+  buildReminder,
+  capToolOutput,
+  shrinkContext,
+  type CallModelForRun,
+} from "../context/index.ts";
 import {
   INSTRUCTIONS,
   stoppedText,
@@ -22,7 +28,13 @@ import {
   subagentStoppedText,
   TOOL_NOT_RUN,
 } from "../prompts/index.ts";
-import { ProviderError, type CallModel, type ModelResponseItem } from "../provider/index.ts";
+import {
+  ProviderError,
+  type CallModel,
+  type ModelRequest,
+  type ModelRequestItem,
+  type ModelResponseItem,
+} from "../provider/index.ts";
 import type {
   DomainRow,
   ModelResponseInfo,
@@ -228,6 +240,14 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
         };
       }
 
+      // Every model call in this run, including context's, can be cancelled and reports retries.
+      const callModel: CallModelForRun = (request) =>
+        deps.callModel(request, signal, () => emit({ kind: "activity", activity: "retrying" }));
+
+      function modelRequest(items: ModelRequestItem[]): ModelRequest {
+        return { prompt, items, cacheKey: id };
+      }
+
       async function save(items: NewItem[]): Promise<StoredItem[]> {
         const stored = await deps.storage.addItems(id, runIndex, items);
         publish(stored);
@@ -246,11 +266,25 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
           // A checkpoint: a cancel that arrived between steps stops the run here.
           signal.throwIfAborted();
 
-          const response = await deps.callModel(
-            { prompt, items: buildModelRequestItems(history), cacheKey: id },
-            signal,
-            () => emit({ kind: "activity", activity: "retrying" }),
-          );
+          let view = buildModelRequestItems(history);
+
+          // A shrink is saved like any item, so the view it leads to can always be rebuilt.
+          const shrink = await shrinkContext(modelRequest(view), callModel, Date.now());
+
+          if (shrink) {
+            await save([{ ...shrink, turnIndex: turn, providerItem: null }]);
+            view = buildModelRequestItems(history);
+          }
+
+          // Shown before the call whenever the model's view lacks the current mode.
+          const reminder = buildReminder({ mode: currentMode(), tasks, view });
+
+          if (reminder) {
+            await save([{ ...reminder, turnIndex: turn, providerItem: null }]);
+            view = buildModelRequestItems(history);
+          }
+
+          const response = await callModel(modelRequest(view));
 
           const reply = await save(
             response.items.map((item, index) => toNewItem(item, turn, index === 0 ? response.info : null)),
@@ -527,6 +561,10 @@ function toClientItem(item: StoredItem): ClientItem {
       };
     case "stopped":
       return { id, kind: "stopped", endReason: item.metadata.endReason };
+    case "reminder":
+      return { id, kind: "reminder", text: item.content.text };
+    case "clear":
+      return { id, kind: "clear" };
     case "reasoning":
     case "web_search":
     case "other":

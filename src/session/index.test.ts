@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Config } from "../config/index.ts";
 import type { RunEvent, Session } from "../protocol/index.ts";
 import { ProviderError, type CallModel, type ModelRequest, type ModelResponse } from "../provider/index.ts";
-import { openStorage, prepareDatabase, type Storage } from "../storage/index.ts";
+import { openStorage, prepareDatabase, type Storage, type StoredItem } from "../storage/index.ts";
 import { runTool, type RunTool, type ToolCall } from "../tools/index.ts";
 import { createLiveSession } from "./index.ts";
 
@@ -92,6 +92,11 @@ async function startSession(callModel: CallModel, runTool: RunTool = ranTool): P
   );
 }
 
+/** Every saved item except reminders, which have tests of their own. */
+async function savedItems(sessionId: string): Promise<StoredItem[]> {
+  return (await storage.listItems(sessionId)).filter((item) => item.kind !== "reminder");
+}
+
 /** Runs to the end and returns every event. */
 async function runToEnd(session: Session, message: string): Promise<RunEvent[]> {
   const events: RunEvent[] = [];
@@ -99,9 +104,9 @@ async function runToEnd(session: Session, message: string): Promise<RunEvent[]> 
   return events;
 }
 
-/** Each event as [kind, detail], to compare a run's shape at a glance. */
+/** Each event as [kind, detail], to compare a run's shape at a glance. Reminders have tests of their own. */
 function shape(events: RunEvent[]): [string, string?][] {
-  return events.map((event) => {
+  return events.filter((event) => !(event.kind === "item" && event.item.kind === "reminder")).map((event) => {
     if (event.kind === "run_result") return ["run_result", event.endReason];
     if (event.kind !== "item") return [event.kind];
     const { item } = event;
@@ -117,13 +122,15 @@ test("a first run saves the message, asks the model and saves its reply", async 
   const events = await runToEnd(session, "Hello");
   const saved = await storage.listItems(session.info.id);
 
+  // The first call shows the model its mode.
   expect(events).toEqual([
     { kind: "item", item: { id: saved[0]?.itemId, kind: "user", text: "Hello" } },
-    { kind: "item", item: { id: saved[1]?.itemId, kind: "assistant", text: "Hi there" } },
+    { kind: "item", item: { id: saved[1]?.itemId, kind: "reminder", text: expect.stringContaining("Ask mode") } },
+    { kind: "item", item: { id: saved[2]?.itemId, kind: "assistant", text: "Hi there" } },
     { kind: "run_result", endReason: "completed" },
   ]);
 
-  expect(saved[1]).toMatchObject({
+  expect(saved[2]).toMatchObject({
     runIndex: 1,
     turnIndex: 1,
     metadata: { responseInfo: { model: "test-model" } },
@@ -145,7 +152,7 @@ test("a first run saves the message, asks the model and saves its reply", async 
     "submit_plan",
     "call_agent",
   ]);
-  expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user"]);
+  expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
 });
 
 test("a later run continues the same history", async () => {
@@ -154,16 +161,18 @@ test("a later run continues the same history", async () => {
   await runToEnd(session, "Hello");
   await runToEnd(session, "And again");
 
+  // The mode hasn't changed, so the second run adds no reminder.
   const saved = await storage.listItems(session.info.id);
   expect(saved.map((item) => [item.kind, item.runIndex])).toEqual([
     ["user", 1],
+    ["reminder", 1],
     ["assistant", 1],
     ["user", 2],
     ["assistant", 2],
   ]);
 
   // The second request carries everything said so far, in order.
-  expect(requests[1]?.items.map((item) => item.itemId)).toEqual(saved.slice(0, 3).map((item) => item.itemId));
+  expect(requests[1]?.items.map((item) => item.itemId)).toEqual(saved.slice(0, 4).map((item) => item.itemId));
 });
 
 test("an empty message fails before anything is saved", async () => {
@@ -172,14 +181,14 @@ test("an empty message fails before anything is saved", async () => {
   await expect(runToEnd(session, "   ")).rejects.toMatchObject({ code: "invalid_request" });
 
   expect(requests).toHaveLength(0);
-  expect(await storage.listItems(session.info.id)).toEqual([]);
+  expect(await savedItems(session.info.id)).toEqual([]);
 });
 
 test("tool calls run in order, and the model sees their outputs on the next turn", async () => {
   const session = await startSession(model(callTools("read_file", "grep"), text("Done")));
 
   const events = await runToEnd(session, "Look around");
-  const saved = await storage.listItems(session.info.id);
+  const saved = await savedItems(session.info.id);
 
   expect(shape(events)).toEqual([
     ["user"],
@@ -203,7 +212,14 @@ test("tool calls run in order, and the model sees their outputs on the next turn
   ]);
   expect(saved[3]).toMatchObject({ callItemId: saved[1]?.itemId });
   expect(saved[4]).toMatchObject({ callItemId: saved[2]?.itemId });
-  expect(requests[1]?.items.map((item) => item.kind)).toEqual(["user", "tool_call", "tool_call", "tool_output", "tool_output"]);
+  expect(requests[1]?.items.map((item) => item.kind)).toEqual([
+    "user",
+    "reminder",
+    "tool_call",
+    "tool_call",
+    "tool_output",
+    "tool_output",
+  ]);
 });
 
 test("each item is saved before the client hears of it", async () => {
@@ -218,7 +234,7 @@ test("each item is saved before the client hears of it", async () => {
     });
   });
 
-  expect(savedWhenSent).toEqual([true, true, true, true]);
+  expect(savedWhenSent).toEqual([true, true, true, true, true]);
 });
 
 test("a cut-off reply runs none of its tool calls and records why", async () => {
@@ -243,7 +259,7 @@ test.each([
   const session = await startSession(model(() => Promise.reject(error)));
 
   const events = await runToEnd(session, "Hello");
-  const saved = await storage.listItems(session.info.id);
+  const saved = await savedItems(session.info.id);
 
   expect(shape(events)).toEqual([["user"], ["stopped", endReason], ["run_result", endReason]]);
   expect(saved.at(-1)).toMatchObject({ kind: "stopped", metadata: { endReason } });
@@ -297,7 +313,7 @@ test("a cancel that arrives with the reply still stops before its tools", async 
   );
 
   const events = await runToEnd(session, "Write it");
-  const saved = await storage.listItems(session.info.id);
+  const saved = await savedItems(session.info.id);
 
   // The reply is kept, since it arrived; its tool call never runs.
   expect(shape(events)).toEqual([
@@ -351,7 +367,7 @@ test("a listener that throws doesn't stop the run", async () => {
     throw new Error("socket closed");
   });
 
-  const saved = await storage.listItems(session.info.id);
+  const saved = await savedItems(session.info.id);
   expect(saved.map((item) => item.kind)).toEqual(["user", "assistant"]);
 });
 
@@ -361,7 +377,7 @@ test("a tool call is titled for the client", async () => {
 
   const events = await runToEnd(session, "Read my notes");
 
-  expect(events[1]).toMatchObject({ item: { kind: "tool_call", tool: "read_file", title: "Read notes.md" } });
+  expect(events[2]).toMatchObject({ item: { kind: "tool_call", tool: "read_file", title: "Read notes.md" } });
 });
 
 test("an image a tool returns is saved inline and sent to the model", async () => {
@@ -374,9 +390,9 @@ test("an image a tool returns is saved inline and sent to the model", async () =
 
   await runToEnd(session, "What's this?");
 
-  const saved = await storage.listItems(session.info.id);
+  const saved = await savedItems(session.info.id);
   expect(saved[2]).toMatchObject({ kind: "tool_output", content: { output: "logo.png (10×5)", image } });
-  expect(requests[1]?.items[2]).toMatchObject({ content: { image } });
+  expect(requests[1]?.items[3]).toMatchObject({ content: { image } });
 });
 
 test("a read over the limit is replaced by a request to narrow it", async () => {
@@ -388,7 +404,7 @@ test("a read over the limit is replaced by a request to narrow it", async () => 
 
   await runToEnd(session, "Read it all");
 
-  const saved = await storage.listItems(session.info.id);
+  const saved = await savedItems(session.info.id);
   expect(saved[2]).toMatchObject({
     kind: "tool_output",
     content: { output: "The output was 50001 characters, over the 50000 limit. Request a smaller part." },
@@ -406,7 +422,7 @@ test("a command's long output is saved as an artifact, and the model sees its st
 
   await runToEnd(session, "Run the build");
 
-  const saved = await storage.listItems(session.info.id);
+  const saved = await savedItems(session.info.id);
   const name = `${saved[1]?.itemId}.txt`;
   expect(saved[2]).toMatchObject({
     kind: "tool_output",
@@ -430,7 +446,7 @@ test("a tool reads this session's artifacts through the context", async () => {
     async (call, context) => {
       if (call.name === "run_command") return { output: "y".repeat(60_000), error: null, image: null };
 
-      const items = await storage.listItems(session.info.id);
+      const items = await savedItems(session.info.id);
       const bytes = await context.readArtifact(`${items[1]?.itemId}.txt`);
       read = bytes && new TextDecoder().decode(bytes);
       return { output: "read", error: null, image: null };
@@ -462,7 +478,7 @@ test("a request waits for respond, then the tool carries on with the answer", as
     }
   });
 
-  const saved = await storage.listItems(session.info.id);
+  const saved = await savedItems(session.info.id);
   expect(shape(events)).toEqual([
     ["user"],
     ["tool_call"],
@@ -471,7 +487,7 @@ test("a request waits for respond, then the tool carries on with the answer", as
     ["assistant"],
     ["run_result", "completed"],
   ]);
-  expect(events[2]).toEqual({
+  expect(events[3]).toEqual({
     kind: "request",
     callItemId: saved[1]?.itemId,
     request: { kind: "approval", title: "Write notes.md" },
@@ -490,7 +506,7 @@ test("in Ask mode the real gate asks through the session, and a decline never to
   });
 
   expect(requests).toMatchObject([{ request: { kind: "approval", title: "Write notes.md", detail: "hi" } }]);
-  const saved = await storage.listItems(session.info.id);
+  const saved = await savedItems(session.info.id);
   expect(saved[2]).toMatchObject({
     kind: "tool_output",
     content: { output: "The user declined this call: not now" },
@@ -514,7 +530,7 @@ test("an answer that doesn't fit is refused, and the request keeps waiting", asy
   });
 
   expect(refusal).toMatchObject({ code: "invalid_request" });
-  const saved = await storage.listItems(session.info.id);
+  const saved = await savedItems(session.info.id);
   expect(saved[2]).toMatchObject({ kind: "tool_output", content: { output: "declined" } });
 });
 
@@ -647,11 +663,14 @@ test("call_agent runs a sub-agent in a session of its own and returns its final 
 
   // The sub-agent saw only its task, and none of the tools that ask the user or start agents.
   const child = requests[1];
-  expect(child?.items).toMatchObject([{ kind: "user", content: { text: "Find where config loads." } }]);
+  expect(child?.items).toMatchObject([
+    { kind: "user", content: { text: "Find where config loads." } },
+    { kind: "reminder", metadata: { mode: "ask" } },
+  ]);
   expect(child?.prompt.tools.map((tool) => tool.name)).not.toContain("call_agent");
   expect(child?.prompt.tools.map((tool) => tool.name)).not.toContain("ask_user");
 
-  const parentItems = await storage.listItems(session.info.id);
+  const parentItems = await savedItems(session.info.id);
   const db = new DatabaseSync(join(home, "protege.db"));
   const row = db.prepare("SELECT * FROM sessions WHERE kind = 'subagent'").get();
   db.close();
@@ -731,7 +750,7 @@ test("a sub-agent that stops early is a failed call that says why", async () => 
 
   await runToEnd(session, "Summarize the logs");
 
-  const saved = await storage.listItems(session.info.id);
+  const saved = await savedItems(session.info.id);
   expect(saved[2]).toMatchObject({
     kind: "tool_output",
     content: { output: "The sub-agent stopped before finishing (output_limit)." },
@@ -747,4 +766,76 @@ test("only an interactive session's mode can change", async () => {
   const subagent = createLiveSession(deps, { domain, workspaceId: home, kind: "subagent", parent });
 
   await expect(subagent.setMode("auto")).rejects.toMatchObject({ code: "invalid_request" });
+});
+
+test("a mode change adds a reminder before the next call, and only then", async () => {
+  const session = await startSession(model(callTools("read_file"), callTools("read_file"), text("Done")), async (call) => {
+    if (toolCalls.push(call) === 1) await session.setMode("plan");
+    return { output: "ran", error: null, image: null };
+  });
+
+  await runToEnd(session, "Look around");
+
+  const reminders = (await storage.listItems(session.info.id)).filter((item) => item.kind === "reminder");
+  expect(reminders).toMatchObject([
+    { turnIndex: 1, metadata: { mode: "ask" } },
+    { turnIndex: 2, metadata: { mode: "plan" } },
+  ]);
+  expect(requests.map((request) => request.items.at(-1)?.kind)).toEqual(["reminder", "reminder", "tool_output"]);
+});
+
+test("a reminder carries the current tasks, but a task change alone adds none", async () => {
+  const tasks = [{ task: "Draft the summary", status: "in_progress" as const }];
+  const session = await startSession(model(callTools("update_tasks"), callTools("read_file"), text("Done")), async (call, context) => {
+    if (call.name === "update_tasks") await context.setTasks(tasks);
+    else await session.setMode("auto");
+    return { output: "ok", error: null, image: null };
+  });
+
+  await runToEnd(session, "Summarize");
+
+  const reminders = (await storage.listItems(session.info.id)).filter((item) => item.kind === "reminder");
+  expect(reminders).toMatchObject([
+    { turnIndex: 1, metadata: { mode: "ask", tasks: [] } },
+    { turnIndex: 3, metadata: { mode: "auto", tasks }, content: { text: expect.stringContaining("Draft the summary (in progress)") } },
+  ]);
+});
+
+test("once the cache has gone cold, the next call first clears old outputs", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-01T09:00:00.000Z"));
+
+  try {
+    const five = callTools("read_file", "read_file", "read_file", "read_file", "read_file");
+    const session = await startSession(model(five, text("Read them"), text("Still here")));
+    await runToEnd(session, "Read five files");
+
+    // Ten minutes later the cache is warm. The clock restarts at this run's response.
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    expect(shape(await runToEnd(session, "Still there?"))).not.toContainEqual(["clear"]);
+
+    vi.setSystemTime(Date.now() + 31 * 60_000);
+    const events = await runToEnd(session, "Back after lunch");
+
+    expect(shape(events)).toEqual([["user"], ["clear"], ["assistant"], ["run_result", "completed"]]);
+
+    const saved = await storage.listItems(session.info.id);
+    const outputs = saved.filter((item) => item.kind === "tool_output").map((item) => item.itemId);
+    expect(saved.find((item) => item.kind === "clear")).toMatchObject({
+      runIndex: 3,
+      metadata: { cleared: outputs.slice(0, 2), trigger: "cache_cold" },
+    });
+
+    const sent = requests[3]?.items ?? [];
+    expect(sent.at(-1)?.kind).toBe("clear");
+    expect(sent.flatMap((item) => (item.kind === "tool_output" ? [item.content.output] : []))).toEqual([
+      "Item cleared.",
+      "Item cleared.",
+      "ran read_file",
+      "ran read_file",
+      "ran read_file",
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -312,6 +312,27 @@ unfinished runs before returning the opening snapshot.
 
 Workers run once in Auto mode without user requests or resume.
 
+Context is stateless: from the history it builds the model's view and decides
+which items to add, and session saves them like any other item. Before each
+model call, a `reminder` item states the mode and the current tasks when the
+view has no reminder or its latest one shows another mode. So the first call
+gets one, every mode change adds one, and so will a compaction that hides the
+last. A task change alone adds none, since the model made it. Reminders are
+appended, never inserted, so the cached prefix stays the same.
+
+Shrinking comes before the reminder and saves one item. A `clear` only happens
+once the cache is cold: more than the provider's retention (30 minutes) since
+the latest model response in the view, checked before every call, so a long
+wait mid-run counts too. A cold cache makes the next request pay for its whole
+prefix anyway, so clearing costs nothing extra. A clear lists the tool outputs
+it blanks: every output the model has read, except the three it read last and
+any already cleared. Outputs after its latest response stay. The view keeps
+each cleared output's call and swaps its content for `CLEARED`, so each call
+still has an output. A `compaction` happens only when the estimate is over the
+budget. The estimate counts the instructions, tool definitions and the text
+the model reads of each item at four characters a token, plus 1,500 per image.
+Shrink items record their trigger and the estimate before.
+
 ## Item ownership
 
 ```text
