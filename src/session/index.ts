@@ -22,7 +22,7 @@ import {
   type CallModelForRun,
 } from "../context/index.ts";
 import {
-  INSTRUCTIONS,
+  instructionsFor,
   stoppedText,
   SUBAGENT_NO_REPLY,
   subagentStoppedText,
@@ -79,7 +79,7 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
   const id = randomUUID();
   const prompt: SessionPrompt = {
     protegeVersion: deps.version,
-    instructions: INSTRUCTIONS,
+    instructions: instructionsFor(options.kind),
     tools: listBuiltInTools(options.kind),
   };
 

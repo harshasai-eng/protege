@@ -311,6 +311,19 @@ unfinished runs before returning the opening snapshot.
 
 Workers run once in Auto mode without user requests or resume.
 
+The instructions in a session's `SessionPrompt` don't change within a Protege
+version, so they stay in the cached prefix; nothing that varies between runs,
+such as the date, goes there. They are a shared base plus a section for the
+session's kind. The base says what Protege is, how runs, modes, declined calls,
+the sandbox and Protege's developer messages work, and how to work. The kind's
+section says who the session works for. An interactive session can ask the
+user and submits plans for approval. A worker runs unattended, and its final
+reply is the record of the run. A sub-agent's task comes from another agent,
+it can't ask the user, and its final reply is all that agent sees. How to use
+a tool belongs in that tool's description, which only sessions offered the
+tool see. Instructions name no tool their kind lacks, and reminders, which
+every kind gets, name none that any kind lacks.
+
 Context is stateless: from the history it builds the model's view and decides
 which items to add, and session saves them like any other item. Before each
 model call, a `reminder` item states the mode and the current tasks when the

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Config } from "../config/index.ts";
 import type { RunEvent, Session } from "../protocol/index.ts";
+import { instructionsFor } from "../prompts/index.ts";
 import { ProviderError, type CallModel, type ModelRequest, type ModelResponse } from "../provider/index.ts";
 import { openStorage, prepareDatabase, type Storage, type StoredItem } from "../storage/index.ts";
 import { runTool, type RunTool, type ToolCall } from "../tools/index.ts";
@@ -137,7 +138,10 @@ test("a first run saves the message, asks the model and saves its reply", async 
   });
 
   expect(requests).toHaveLength(1);
-  expect(requests[0]).toMatchObject({ cacheKey: session.info.id, prompt: { protegeVersion: "0.0.0-test" } });
+  expect(requests[0]).toMatchObject({
+    cacheKey: session.info.id,
+    prompt: { protegeVersion: "0.0.0-test", instructions: instructionsFor("interactive") },
+  });
   expect(requests[0]?.prompt.tools.map((tool) => tool.name)).toEqual([
     "read_file",
     "write_file",
@@ -680,6 +684,7 @@ test("call_agent runs a sub-agent in a session of its own and returns its final 
   ]);
   expect(child?.prompt.tools.map((tool) => tool.name)).not.toContain("call_agent");
   expect(child?.prompt.tools.map((tool) => tool.name)).not.toContain("ask_user");
+  expect(child?.prompt.instructions).toBe(instructionsFor("subagent"));
 
   const parentItems = await savedItems(session.info.id);
   const db = new DatabaseSync(join(home, "protege.db"));

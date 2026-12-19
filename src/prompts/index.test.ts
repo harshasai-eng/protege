@@ -1,0 +1,36 @@
+import { expect, test } from "vitest";
+import type { SessionKind } from "../storage/index.ts";
+import { listBuiltInTools } from "../tools/index.ts";
+import { instructionsFor, reminderText } from "./index.ts";
+
+const kinds: SessionKind[] = ["interactive", "worker", "subagent"];
+const allTools = listBuiltInTools("interactive").map((tool) => tool.name);
+
+test.each(kinds)("the %s instructions name no tool that kind doesn't have", (kind) => {
+  const offered = listBuiltInTools(kind).map((tool) => tool.name);
+  const missing = allTools.filter((name) => !offered.includes(name));
+
+  for (const name of missing) {
+    expect(instructionsFor(kind)).not.toContain(name);
+  }
+});
+
+test("reminders, which every kind gets, name only tools every kind has", () => {
+  const everywhere = listBuiltInTools("subagent").map((tool) => tool.name);
+  const notEverywhere = allTools.filter((name) => !everywhere.includes(name));
+
+  for (const mode of ["ask", "plan", "auto"] as const) {
+    for (const name of notEverywhere) {
+      expect(reminderText(mode, [])).not.toContain(name);
+    }
+  }
+});
+
+test("each kind shares the same start, so they differ only in who the session works for", () => {
+  const [interactive, worker, subagent] = kinds.map(instructionsFor);
+  const base = interactive?.slice(0, interactive.lastIndexOf("\n\n"));
+
+  expect(worker?.startsWith(`${base}\n\n`)).toBe(true);
+  expect(subagent?.startsWith(`${base}\n\n`)).toBe(true);
+  expect(new Set([interactive, worker, subagent]).size).toBe(3);
+});

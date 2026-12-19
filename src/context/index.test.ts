@@ -59,7 +59,7 @@ test("a reminder is added when the view has none, or its latest one shows anothe
     kind: "reminder",
     content: {
       text:
-        "You're in Plan mode: you can read and run commands, but not change files. Write your plan, then call submit_plan.\n" +
+        "You're in Plan mode: you can read and run commands, but not change files.\n" +
         "\nYour tasks:\n- Read the report (completed)",
     },
     metadata: { mode: "plan", tasks },
