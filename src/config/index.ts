@@ -11,13 +11,13 @@ export type ProtegePaths = {
   home: string;
 };
 
-/** Development installs always use the repo's .local directory. */
+/** Development installs keep the app and runtime in the repo's .local directory; the home is the user's. */
 export function developmentPaths(): ProtegePaths {
   const root = resolve(import.meta.dirname, "../../.local");
   return {
     app: join(root, "app"),
     runtime: join(root, "runtime"),
-    home: join(root, "home"),
+    home: homeFolder(),
   };
 }
 

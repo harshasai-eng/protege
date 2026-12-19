@@ -4,14 +4,14 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { developmentPaths, homeFolder, loadApiKey, loadConfig } from "./index.ts";
 
-test("development paths stay inside the repo regardless of PROTEGE_HOME", () => {
+test("development keeps the app and runtime in the repo, and the home where homeFolder says", () => {
   vi.stubEnv("PROTEGE_HOME", "/other-home");
   try {
     const root = resolve(import.meta.dirname, "../../.local");
     expect(developmentPaths()).toEqual({
       app: join(root, "app"),
       runtime: join(root, "runtime"),
-      home: join(root, "home"),
+      home: "/other-home",
     });
   } finally {
     vi.unstubAllEnvs();

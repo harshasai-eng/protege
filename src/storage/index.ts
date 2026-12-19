@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { RunEndReason, Json, Mode, SessionOutcome, RunStopReason, Task, ToolError } from "../protocol/index.ts";
@@ -59,18 +59,79 @@ const SCHEMA = `
   );
 `;
 
+const RUN_INSTALLER = "Run npm run installer.";
+
 /** A problem line if the home folder is missing or not private (Mac and Linux); none = fine */
-export async function checkHome(home: string): Promise<string | null> { throw new Error("not built yet"); }
+export async function checkHome(home: string): Promise<string | null> {
+  let mode: number;
+
+  try {
+    const info = await stat(home);
+
+    if (!info.isDirectory()) {
+      return `${home} isn't a folder. Move it aside, then ${RUN_INSTALLER.toLowerCase()}`;
+    }
+
+    mode = info.mode;
+  } catch {
+    return `The home folder ${home} is missing. ${RUN_INSTALLER}`;
+  }
+
+  // Sessions and the API key live here, so only the owner may read it. Windows has no such bits.
+  if (process.platform !== "win32" && (mode & 0o077) !== 0) {
+    return `The home folder ${home} can be read by other users. ${RUN_INSTALLER}`;
+  }
+
+  return null;
+}
 
 /** Creates the home folder if missing and makes it private (Mac and Linux). Safe to repeat */
-export async function prepareHome(home: string): Promise<void> { throw new Error("not built yet"); }
+export async function prepareHome(home: string): Promise<void> {
+  await mkdir(home, { recursive: true, mode: 0o700 });
+
+  // mkdir's mode applies only to a folder it creates.
+  if (process.platform !== "win32") {
+    await chmod(home, 0o700);
+  }
+}
 
 /** After prepareHome, returns false if another installer holds this home’s lock. */
 export async function holdInstallLock(home: string): Promise<boolean> { throw new Error("not built yet"); }
 
 /** A problem line if the database is missing, needs updating, or was made by a newer Protege;
  *  none = fine */
-export async function checkDatabase(home: string): Promise<string | null> { throw new Error("not built yet"); }
+export async function checkDatabase(home: string): Promise<string | null> {
+  const path = join(home, DATABASE_FILE);
+
+  if (!existsSync(path)) {
+    return `The database is missing. ${RUN_INSTALLER}`;
+  }
+
+  let version: number;
+
+  try {
+    // Read-only, so a check never creates or changes anything.
+    const db = new DatabaseSync(path, { readOnly: true });
+
+    try {
+      version = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return `Can't read the database at ${path}: ${error instanceof Error ? error.message : String(error)}`;
+  }
+
+  if (version > SCHEMA_VERSION) {
+    return "The database was made by a newer Protege. Update Protege.";
+  }
+
+  if (version < SCHEMA_VERSION) {
+    return `The database needs updating. ${RUN_INSTALLER}`;
+  }
+
+  return null;
+}
 
 /** Creates the database, or backs it up and updates it.
  *  Fails with the problem line, changing nothing, if a newer Protege made it */
@@ -300,6 +361,20 @@ class SqliteStorage implements Storage {
     }
   }
 
+  async listDomains(): Promise<DomainRow[]> {
+    // A domain is used when one of its sessions is active; one never used counts from its creation.
+    const rows = this.db
+      .prepare(
+        `SELECT d.domain_id, d.name FROM domains d
+         LEFT JOIN sessions s ON s.domain_id = d.domain_id
+         GROUP BY d.domain_id
+         ORDER BY MAX(d.created_at, COALESCE(MAX(s.last_active_at), '')) DESC, d.domain_id DESC`,
+      )
+      .all() as { domain_id: number; name: string }[];
+
+    return rows.map((row) => ({ id: row.domain_id, name: row.name }));
+  }
+
   async findDomain(name: string): Promise<DomainRow | null> {
     // The column's NOCASE collation makes this comparison ignore case.
     const row = this.db.prepare("SELECT domain_id, name FROM domains WHERE name = ?").get(name) as
@@ -428,7 +503,6 @@ class SqliteStorage implements Storage {
     this.db.close();
   }
 
-  async listDomains(): Promise<DomainRow[]> { throw new Error("not built yet"); }
   async listOpenSessions(workspaceId: string): Promise<SessionListRow[]> { throw new Error("not built yet"); }
   async holdSession(id: string): Promise<boolean> { throw new Error("not built yet"); }
   async getSession(id: string): Promise<SessionRow | null> { throw new Error("not built yet"); }

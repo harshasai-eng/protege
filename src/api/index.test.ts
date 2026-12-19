@@ -1,0 +1,99 @@
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { developmentPaths, type ProtegePaths } from "../config/index.ts";
+import { prepareDatabase, prepareHome } from "../storage/index.ts";
+import { checkReadiness, createEngine, type Engine } from "./index.ts";
+
+const installedRuntime = developmentPaths().runtime;
+
+let folder: string;
+let paths: ProtegePaths;
+
+beforeEach(async () => {
+  folder = await mkdtemp(join(tmpdir(), "protege-api-"));
+  paths = { app: join(folder, "app"), runtime: join(folder, "runtime"), home: join(folder, "home") };
+  // Only the home's .env may supply the key, so a key in the shell can't hide the problem.
+  vi.stubEnv("PROTEGE_API_KEY", "");
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(folder, { recursive: true, force: true });
+});
+
+/** A home the installer prepared, with a key, and the runtime installed for this repo. */
+async function readyPaths(): Promise<ProtegePaths> {
+  await prepareHome(paths.home);
+  await prepareDatabase(paths.home);
+  await writeFile(join(paths.home, ".env"), "PROTEGE_API_KEY=sk-test\n");
+  return { ...paths, runtime: installedRuntime };
+}
+
+test("readiness reports every problem at once, each saying how to fix it", async () => {
+  const readiness = await checkReadiness(paths);
+
+  expect(readiness).toEqual({
+    ready: false,
+    problems: [
+      expect.stringContaining("home folder"),
+      expect.stringContaining("database is missing"),
+      expect.stringContaining("Runtime"),
+      expect.stringContaining("PROTEGE_API_KEY"),
+    ],
+  });
+});
+
+test("an engine that isn't ready fails with not_ready, listing the problems", async () => {
+  await expect(createEngine(paths)).rejects.toMatchObject({
+    code: "not_ready",
+    message: expect.stringMatching(/home folder.*\n.*database is missing/),
+  });
+});
+
+// The rest needs the runtime installed for this repo, like the installed-runtime tests.
+describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
+  let engine: Engine;
+
+  beforeEach(async () => {
+    engine = await createEngine(await readyPaths());
+  });
+
+  test("readiness hands back the config and key it loaded", async () => {
+    expect(await checkReadiness(await readyPaths())).toEqual({
+      ready: true,
+      config: { knowledge: { retrieval: "off" }, tools: { search: "off" } },
+      apiKey: "sk-test",
+    });
+  });
+
+  test("creates domains with trimmed names, refusing empty, long or taken ones", async () => {
+    expect(await engine.createDomain("  Finance ")).toEqual({ name: "Finance" });
+    expect(await engine.createDomain("x".repeat(50))).toEqual({ name: "x".repeat(50) });
+
+    await expect(engine.createDomain("   ")).rejects.toMatchObject({ code: "invalid_name" });
+    await expect(engine.createDomain("x".repeat(51))).rejects.toMatchObject({ code: "invalid_name" });
+    await expect(engine.createDomain("finance")).rejects.toMatchObject({
+      code: "invalid_name",
+      message: "There's already a domain named finance",
+    });
+
+    expect(await engine.listDomains()).toEqual([{ name: "x".repeat(50) }, { name: "Finance" }]);
+  });
+
+  test("creates a session in a domain that exists, in the mode its kind starts in", async () => {
+    await engine.createDomain("Finance");
+
+    const interactive = await engine.createSession({ domain: "finance", workspaceId: folder, kind: "interactive" });
+    const worker = await engine.createSession({ domain: "Finance", workspaceId: folder, kind: "worker" });
+
+    expect(interactive.info).toMatchObject({ domain: "Finance", mode: "ask", items: [] });
+    expect(worker.info).toMatchObject({ mode: "auto" });
+
+    await expect(engine.createSession({ domain: "Travel", workspaceId: folder, kind: "interactive" })).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
+});

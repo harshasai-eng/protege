@@ -26,7 +26,9 @@ through that entry point. The same direction applies to types and values.
 The CLI imports only `api`, which re-exports `protocol`. Internal modules
 import `protocol` directly. It has no external module dependencies.
 
-Session can use the other engine modules and infrastructure. Tools can use
+Session can use the other engine modules and infrastructure. The API
+assembles the engine, so it also uses config, storage, provider, workspace
+and the tool runner. Tools can use
 prompts, storage types and workspace. Context and knowledge can use prompts.
 Provider uses storage's item types. Storage has no dependency on provider.
 Workspace imports the `ProtegePaths` type from config.
@@ -216,9 +218,12 @@ the previous runtime in `.local/runtime.old/` until activation succeeds.
 If activation fails it restores that copy. If interrupted between renames,
 the next install restores it first. Run one installer at a time.
 
-Config defines `ProtegePaths` (app, runtime and home). The installer uses
-`developmentPaths()` to locate all three under the repo's `.local/`, ignoring
-`PROTEGE_HOME`. Callers pass individual paths to operations that need only one.
+Config defines `ProtegePaths` (app, runtime and home). `developmentPaths()`
+puts the app and runtime under the repo's `.local/` and the home where
+`homeFolder()` says: `~/.protege`, or `PROTEGE_HOME`. Development and
+production share that one home. The installer and `createEngine()` both use
+these paths; tests pass their own, so they never touch the real home.
+Callers pass individual paths to operations that need only one.
 The installed runtime tests run on macOS when `.local/runtime/` exists.
 Typechecking includes the installer and runtime builder. The application
 build compiles only `src/`.
@@ -249,6 +254,22 @@ the home once and uses validated settings and credentials to assemble the
 engine. Failed readiness checks produce an `ApiError` with code `not_ready`
 and instructions for fixing each problem. Startup never installs software
 or migrates databases.
+
+Today the development installer prepares the home (created if missing and
+made private, `0700`) and the database, installs the runtime, then runs
+`checkReadiness` and prints what's left, such as a missing API key. Readiness
+checks the home, configuration, database, runtime and API key in turn and
+reports every problem at once, one line each; a problem the installer fixes
+says to run it. The database check opens the file read-only, so it never
+creates or changes one. `createEngine` reuses the configuration and key that
+readiness loaded, opens storage, and builds the session dependencies once:
+the paths, the version from `package.json`, storage, the model call and the
+tool runner. Every session the engine starts shares them.
+
+A domain name is trimmed, then must be 1 to 50 characters and unused,
+ignoring case; otherwise `createDomain` fails with `invalid_name`. Domains
+are listed most recently used first: by their sessions' latest activity, or
+their creation if they have none.
 
 Storage prepares the home and database. Workspace checks the installed runtime.
 Reading a setting or key also validates it. Each loader returns a

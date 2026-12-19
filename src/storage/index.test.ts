@@ -1,9 +1,18 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, test } from "vitest";
-import { openStorage, prepareDatabase, type NewItem, type NewSession, type Storage } from "./index.ts";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  checkDatabase,
+  checkHome,
+  openStorage,
+  prepareDatabase,
+  prepareHome,
+  type NewItem,
+  type NewSession,
+  type Storage,
+} from "./index.ts";
 
 let home: string;
 let storage: Storage;
@@ -96,6 +105,25 @@ test("never creates a database when opening", async () => {
     await expect(openStorage(empty)).rejects.toThrow("No database");
   } finally {
     await rm(empty, { recursive: true, force: true });
+  }
+});
+
+test("lists domains most recently used first, counting one never used from its creation", async () => {
+  vi.useFakeTimers();
+
+  try {
+    for (const [time, name] of [["2026-01-01", "Work"], ["2026-01-02", "Home"], ["2026-01-03", "Travel"]]) {
+      vi.setSystemTime(new Date(`${time}T00:00:00Z`));
+      await storage.createDomain(name ?? "");
+    }
+
+    // A session in the oldest domain makes it the most recently used.
+    vi.setSystemTime(new Date("2026-01-04T00:00:00Z"));
+    await storage.beginRun({ sessionId: "s1", newSession: await newSession("s1", 1), message: userMessage("Hi") });
+
+    expect((await storage.listDomains()).map((domain) => domain.name)).toEqual(["Work", "Travel", "Home"]);
+  } finally {
+    vi.useRealTimers();
   }
 });
 
@@ -198,4 +226,46 @@ test("updates only the session fields it's given", async () => {
     prompt: JSON.stringify({ protegeVersion: "0.0.0", instructions: "Be helpful.", tools: [] }),
   });
   await expect(storage.updateSession("missing", { mode: "ask" })).rejects.toThrow("No session");
+});
+
+test("a missing or shared home is a problem until prepareHome fixes it", async () => {
+  const missing = join(home, "protege-home");
+  expect(await checkHome(missing)).toContain("is missing. Run npm run installer.");
+
+  await prepareHome(missing);
+  expect(await checkHome(missing)).toBeNull();
+
+  // Doesn't apply on Windows, which has no permission bits.
+  if (process.platform !== "win32") {
+    await chmod(missing, 0o755);
+    expect(await checkHome(missing)).toContain("can be read by other users");
+
+    await prepareHome(missing);
+    expect(await checkHome(missing)).toBeNull();
+  }
+});
+
+test("a database is a problem when missing, behind or ahead, and fine when current", async () => {
+  expect(await checkDatabase(home)).toBeNull();
+
+  const empty = await mkdtemp(join(tmpdir(), "protege-storage-"));
+
+  try {
+    expect(await checkDatabase(empty)).toBe("The database is missing. Run npm run installer.");
+    // The check opens read-only, so it creates nothing.
+    expect(await readdir(empty)).toEqual([]);
+
+    await writeFile(join(empty, "protege.db"), "");
+    expect(await checkDatabase(empty)).toBe("The database needs updating. Run npm run installer.");
+  } finally {
+    await rm(empty, { recursive: true, force: true });
+  }
+
+  storage.close();
+  const db = new DatabaseSync(join(home, "protege.db"));
+  db.exec("PRAGMA user_version = 99");
+  db.close();
+  storage = await openStorage(home);
+
+  expect(await checkDatabase(home)).toBe("The database was made by a newer Protege. Update Protege.");
 });

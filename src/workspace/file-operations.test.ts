@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -15,12 +15,17 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "vitest";
 import { developmentPaths } from "../config/index.ts";
 import { createWorkspace, runtimePaths, type Workspace } from "./index.ts";
 
-const paths = developmentPaths();
+// A home of its own, so these tests never touch the user's real Protege home.
+const paths = { ...developmentPaths(), home: mkdtempSync(join(tmpdir(), "protege-files-home-")) };
 const { python, fileOperations } = runtimePaths(paths.runtime);
+
+afterAll(async () => {
+  await rm(paths.home, { recursive: true, force: true });
+});
 
 // File operations run the installed helper; a fresh checkout skips them until it's installed.
 describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
@@ -94,8 +99,7 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
       }, 20000);
 
       test("applies the sandbox's protected and outside paths", async () => {
-        // A unique file, so the test never touches real files in the development home.
-        const outside = join(paths.home, `protege-read-test-${Date.now()}.txt`);
+        const outside = join(paths.home, "protege-read-test.txt");
         await writeFile(join(workspace.id, ".env"), "SECRET=1");
         await writeFile(outside, "");
         await symlink(outside, join(workspace.id, "link.txt"));
@@ -189,7 +193,7 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
       }, 10000);
 
       test("applies the sandbox's protected and outside paths", async () => {
-        const outside = join(paths.home, `protege-write-test-${Date.now()}.txt`);
+        const outside = join(paths.home, "protege-write-test.txt");
         const denied = { ok: false, error: { code: "permission_denied" } };
 
         expect(await write(writable(), ".env", "SECRET=1")).toMatchObject(denied);
