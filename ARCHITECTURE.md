@@ -10,7 +10,7 @@ through that entry point. The same direction applies to types and values.
 
 | Module | Responsibility |
 | --- | --- |
-| `cli` (planned) | Display the conversation and collect user input through the API |
+| `cli` | Display the conversation and collect user input through the API |
 | `api` | Expose the complete public API, implement engine operations and assemble dependencies |
 | `session` | Implement the public session handle, coordinate runs and own the live conversation |
 | `context` | Decide what the model sees and when to shrink the conversation |
@@ -297,9 +297,12 @@ supplies the inferred `Config` type. The planned tool validators will use
 Zod for incoming arguments. The existing JSON checks verify compatibility
 of declared types at compile time.
 
-Keep secrets out of YAML. The planned API key loader checks
-`PROTEGE_API_KEY` in the environment first, then the home folder's `.env`.
-Readiness checks for presence without contacting the provider.
+Keep secrets out of YAML. The API key loader checks `PROTEGE_API_KEY` in the
+environment first, then the home folder's `.env`. Readiness checks for
+presence without contacting the provider. The installer creates that `.env`
+if it's missing, private to the user (`0600`), with a comment and an empty
+`PROTEGE_API_KEY=` for them to fill in; an empty value reads as no key, so
+readiness keeps reporting it. It never overwrites an existing `.env`.
 
 ## Following a conversation
 
@@ -502,6 +505,31 @@ same limit don't retry together. No wait exceeds 60s, whatever the hint says.
 A cancel ends the wait at once. Retrying is safe because requests are
 stateless: a failed attempt leaves nothing stored at the provider. After the
 last retry, the last error ends the run.
+
+## Command line
+
+The `protege` command is `src/cli/index.ts`, declared as `bin` in
+`package.json`; `npm link` puts it on the `PATH` for development. Node runs
+the TypeScript directly, stripping the types, so there is no build step;
+`erasableSyntaxOnly` keeps the code strippable. The folder it runs in is the
+workspace. It checks readiness before reading any input and prints each
+problem, then lists the domains: a number picks one, a name picks the domain
+with that name ignoring case or creates it.
+
+It is a line-based transcript over `node:readline`, since replies arrive
+whole rather than streamed; a richer interface (Ink) can replace it without
+changing the engine. `render.ts` holds the pure parts, tested: what each event
+shows, and how typed input becomes an answer. The transcript shows replies,
+tool call titles, the first three lines of each output (in red for an
+error), tasks, mode changes, retrying and compacting, a compaction note and
+why a run stopped. It hides the user's own message, reasoning, reminders,
+clears and knowledge. Requests are asked in the terminal while the run waits,
+and re-asked until the input fits, so `respond` always gets a valid answer.
+Approval takes y or n, or text, which declines with it as feedback; a
+question takes an option's number or free text; a plan takes 1 (Ask), 2
+(Auto), n, or feedback. `/mode` changes the mode between runs, and `/exit`
+or Ctrl-D leaves. Ctrl-C cancels a run and drops a pending question; a second
+Ctrl-C, or one at the prompt, leaves at once, leaving the session open.
 
 ## Naming
 

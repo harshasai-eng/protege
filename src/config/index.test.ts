@@ -1,8 +1,8 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { developmentPaths, homeFolder, loadApiKey, loadConfig } from "./index.ts";
+import { developmentPaths, homeFolder, loadApiKey, loadConfig, prepareApiKeyFile } from "./index.ts";
 
 test("development keeps the app and runtime in the repo, and the home where homeFolder says", () => {
   vi.stubEnv("PROTEGE_HOME", "/other-home");
@@ -202,6 +202,23 @@ describe("loadApiKey", () => {
       ok: false,
       problem: expect.stringContaining("PROTEGE_API_KEY"),
     });
+  });
+
+  test("the installer's .env is private and reads as no key until filled in, and is never overwritten", async () => {
+    await prepareApiKeyFile(home);
+    const path = join(home, ".env");
+
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    expect(await loadApiKey(home)).toEqual({
+      ok: false,
+      problem: `No API key yet. Put yours in ${path} after PROTEGE_API_KEY=, or set PROTEGE_API_KEY in your environment.`,
+    });
+
+    await writeFile(path, "PROTEGE_API_KEY=file-key\n");
+    await prepareApiKeyFile(home);
+
+    expect(await readFile(path, "utf8")).toBe("PROTEGE_API_KEY=file-key\n");
+    expect(await loadApiKey(home)).toEqual({ ok: true, value: "file-key" });
   });
 
   test("reports a missing key when .env contains other settings", async () => {

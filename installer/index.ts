@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { checkReadiness } from "../src/api/index.ts";
-import { developmentPaths } from "../src/config/index.ts";
+import { developmentPaths, prepareApiKeyFile } from "../src/config/index.ts";
 import { prepareDatabase, prepareHome } from "../src/storage/index.ts";
 import { installRuntime } from "./runtime.ts";
 
@@ -11,6 +11,7 @@ async function install(): Promise<void> {
   const paths = developmentPaths();
   await mkdir(paths.app, { recursive: true });
   await prepareHome(paths.home);
+  await prepareApiKeyFile(paths.home);
   await prepareDatabase(paths.home);
 
   await installRuntime(join(distribution, "runtime"), paths.runtime);

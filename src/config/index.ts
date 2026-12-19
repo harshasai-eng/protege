@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseDocument } from "yaml";
@@ -91,6 +91,20 @@ export async function loadConfig(home: string): Promise<LoadResult<Config>> {
   return { ok: true, value: result.data };
 }
 
+/** The .env the installer leaves for the user's key. The value is empty, so it reads as no key until filled in. */
+const API_KEY_TEMPLATE = "# Your OpenAI API key, from platform.openai.com → API keys\nPROTEGE_API_KEY=\n";
+
+/** Creates the home's .env with an empty key, private to the user. Never touches one that exists */
+export async function prepareApiKeyFile(home: string): Promise<void> {
+  try {
+    await writeFile(join(home, ".env"), API_KEY_TEMPLATE, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
+      throw error;
+    }
+  }
+}
+
 /** Environment takes precedence over .env. Checks presence only. */
 export async function loadApiKey(home: string): Promise<LoadResult<string>> {
   const key = process.env.PROTEGE_API_KEY?.trim();
@@ -119,7 +133,7 @@ export async function loadApiKey(home: string): Promise<LoadResult<string>> {
 
   return {
     ok: false,
-    problem: `Set PROTEGE_API_KEY in your environment or in ${path}.`,
+    problem: `No API key yet. Put yours in ${path} after PROTEGE_API_KEY=, or set PROTEGE_API_KEY in your environment.`,
   };
 }
 
