@@ -886,3 +886,74 @@ test("once the view is over the budget, the model summarizes it and carries on f
     metadata: { trigger: "near_limit" },
   });
 });
+
+function deps(callModel: CallModel) {
+  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, runTool: ranTool, config };
+}
+
+/** Every hold, by session. */
+function heldSessions(): string[] {
+  const db = new DatabaseSync(join(home, "protege.db"), { readOnly: true });
+  const rows = db.prepare("SELECT session_id FROM holds").all();
+  db.close();
+  return rows.map((row) => String(row.session_id));
+}
+
+test("release lets go of the hold, tells the engine once, and the session then refuses everything", async () => {
+  const domain = await storage.findDomain("Work");
+  if (!domain) throw new Error("domain was not saved");
+  let releases = 0;
+
+  const session = createLiveSession(deps(model(text("Hi"))), {
+    domain,
+    workspaceId: home,
+    kind: "interactive",
+    onRelease: () => releases++,
+  });
+
+  await runToEnd(session, "Hello");
+  expect(heldSessions()).toEqual([session.info.id]);
+
+  await session.release();
+  await session.release();
+
+  expect(heldSessions()).toEqual([]);
+  expect(releases).toBe(1);
+  await expect(session.run("Again", () => {})).rejects.toMatchObject({ code: "invalid_request" });
+  await expect(session.setMode("auto")).rejects.toMatchObject({ code: "invalid_request" });
+  await expect(session.respond(1, { kind: "approval", approved: true })).rejects.toMatchObject({ code: "invalid_request" });
+});
+
+test("release during a run cancels it and waits for its end to be saved before letting go", async () => {
+  const events: RunEvent[] = [];
+  let session!: Session;
+  let released!: Promise<void>;
+  let endedFirst = false;
+
+  session = await startSession(
+    model((signal) => {
+      released = session.release().then(() => {
+        endedFirst = events.some((event) => event.kind === "run_result");
+      });
+      return untilCancelled(signal);
+    }),
+  );
+
+  await session.run("Hello", (event) => events.push(event));
+  await released;
+
+  // By the time release resolves, the run has ended and saved its end.
+  expect(endedFirst).toBe(true);
+  expect(shape(events)).toEqual([["user"], ["stopped", "cancelled"], ["run_result", "cancelled"]]);
+  expect((await savedItems(session.info.id)).at(-1)).toMatchObject({ kind: "stopped" });
+  expect(heldSessions()).toEqual([]);
+});
+
+test("releasing a session that never ran saves nothing and holds nothing", async () => {
+  const session = await startSession(model(text("Hi")));
+
+  await session.release();
+
+  expect(heldSessions()).toEqual([]);
+  expect(await storage.listItems(session.info.id)).toEqual([]);
+});

@@ -102,11 +102,25 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
   // The running run's controller; cancel() aborts it.
   let controller: AbortController | null = null;
 
+  // Settles when the running run has finished, so release() can wait for it.
+  let runFinished: Promise<void> = Promise.resolve();
+
+  // Once released, the session refuses everything; the client must resume it to go on.
+  let released = false;
+
+  function refuseIfReleased() {
+    if (released) {
+      throw new ApiError("invalid_request", "This session was released");
+    }
+  }
+
   // Requests waiting for respond(), by tool call. Live only: a restart loses them.
   // Item IDs are unique across sessions, so sub-agents share their parent's queue.
   const waiting = parent ? parent.waiting : new Map<number, WaitingRequest>();
 
   async function run(message: string, onEvent: (event: RunEvent) => void): Promise<void> {
+    refuseIfReleased();
+
     if (message.trim() === "") {
       throw new ApiError("invalid_request", "The message is empty");
     }
@@ -121,6 +135,8 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
 
     controller = new AbortController();
     const { signal } = controller;
+    const finished = Promise.withResolvers<void>();
+    runFinished = finished.promise;
 
     try {
       // Failing here throws: nothing was saved and no event was sent.
@@ -377,6 +393,7 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
       emit({ kind: "run_result", endReason });
     } finally {
       controller = null;
+      finished.resolve();
     }
   }
 
@@ -396,6 +413,8 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
       controller?.abort();
     },
     async setMode(next) {
+      refuseIfReleased();
+
       if (options.kind !== "interactive") {
         throw new ApiError("invalid_request", "Only an interactive session's mode can change");
       }
@@ -405,6 +424,7 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
     },
 
     async respond(callItemId, answer) {
+      refuseIfReleased();
       const entry = waiting.get(callItemId);
 
       // Already answered, cancelled or never asked: nothing to do.
@@ -422,7 +442,25 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
     },
 
     async mark() { throw new Error("not built yet"); },
-    async release() { throw new Error("not built yet"); },
+    async release() {
+      if (released) {
+        return;
+      }
+
+      // Refuse new work at once, stop the run, and let go only once it has ended and saved its end.
+      released = true;
+      controller?.abort();
+      await runFinished;
+
+      // An unsaved session was never held; a sub-agent never is.
+      if (saved && options.kind !== "subagent") {
+        await deps.storage.releaseSession(id);
+      }
+
+      if (options.kind !== "subagent") {
+        options.onRelease?.();
+      }
+    },
   };
 }
 
@@ -430,7 +468,8 @@ export type CreateLiveSessionOptions = {
   domain: DomainRow;
   workspaceId: string;
 } & (
-  | { kind: CreateSessionOptions["kind"] }
+  /** onRelease: told once the session has let go, so the engine can forget it */
+  | { kind: CreateSessionOptions["kind"]; onRelease?: () => void }
   | { kind: Extract<SessionKind, "subagent">; parent: SubagentParent }
 );
 

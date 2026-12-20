@@ -96,4 +96,17 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
       code: "not_found",
     });
   });
+
+  test("disconnect releases every session it handed out, then closes the database", async () => {
+    await engine.createDomain("Finance");
+    const first = await engine.createSession({ domain: "Finance", workspaceId: folder, kind: "interactive" });
+    const second = await engine.createSession({ domain: "Finance", workspaceId: folder, kind: "worker" });
+
+    // One released by the client first: disconnect doesn't need it again.
+    await first.release();
+    await engine.disconnect();
+
+    await expect(second.run("Hi", () => {})).rejects.toMatchObject({ code: "invalid_request" });
+    await expect(engine.listDomains()).rejects.toThrow();
+  });
 });

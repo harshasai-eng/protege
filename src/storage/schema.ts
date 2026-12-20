@@ -70,3 +70,13 @@ export const items = sqliteTable(
     foreignKey({ columns: [table.sessionId, table.runIndex], foreignColumns: [runs.sessionId, runs.runIndex] }),
   ],
 );
+
+// A session an engine has open. A row means held; no row means free. The holder is one storage
+// connection; its process ID lets another process tell a crashed holder from a live one.
+export const holds = sqliteTable("holds", {
+  sessionId: text("session_id").primaryKey(),
+  holder: text("holder").notNull(),
+  pid: integer("pid").notNull(),
+  // Only for debugging: nothing decides by it.
+  heldAt: text("held_at").notNull(),
+});

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { developmentPaths, loadApiKey, loadConfig, type Config, type ProtegePaths } from "../config/index.ts";
-import { ApiError, type Engine } from "../protocol/index.ts";
+import { ApiError, type Engine, type Session } from "../protocol/index.ts";
 import { createCallModel } from "../provider/index.ts";
 import { createLiveSession, type SessionDependencies } from "../session/index.ts";
 import { checkDatabase, checkHome, openStorage } from "../storage/index.ts";
@@ -32,6 +32,9 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
     runTool,
     config: readiness.config,
   };
+
+  // The sessions this engine has handed out and not yet released; disconnect lets go of them all.
+  const sessions = new Set<Session>();
 
   return {
     async listDomains() {
@@ -64,11 +67,16 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
         throw new ApiError("not_found", `There's no domain named ${options.domain}`);
       }
 
-      return createLiveSession(deps, {
+      const session: Session = createLiveSession(deps, {
         domain,
         workspaceId: localWorkspaceId(options.workspaceId),
         kind: options.kind,
+        // Runs only at release, by which time session is assigned.
+        onRelease: () => sessions.delete(session),
       });
+
+      sessions.add(session);
+      return session;
     },
 
     async listSessions() {
@@ -80,7 +88,12 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
     },
 
     async disconnect() {
-      throw new Error("not built yet");
+      // A copy, since each release removes its session from the set.
+      for (const session of [...sessions]) {
+        await session.release();
+      }
+
+      storage.close();
     },
   };
 }

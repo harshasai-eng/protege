@@ -18,8 +18,10 @@ import {
 const engine = await startEngine();
 const terminal = createInterface({ input: process.stdin, output: process.stdout });
 
-// Ctrl-D, or the terminal going away, ends Protege.
-terminal.on("close", () => process.exit(0));
+// Ctrl-D, /exit, or the terminal going away: let go of the session (stopping any run), then end.
+terminal.on("close", () => {
+  void engine.disconnect().finally(() => process.exit(0));
+});
 
 await chat();
 

@@ -1,7 +1,9 @@
-import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { drizzle } from "drizzle-orm/node-sqlite";
+import { migrate } from "drizzle-orm/node-sqlite/migrator";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   checkDatabase,
@@ -283,8 +285,8 @@ test("prepareDatabase builds a new database from the migrations, and a second ru
     const applied = db.prepare("SELECT count(*) AS count FROM __drizzle_migrations").get();
     db.close();
 
-    expect(tables.map((table) => table.name)).toEqual(["__drizzle_migrations", "domains", "items", "runs", "sessions"]);
-    expect(applied).toEqual({ count: 1 });
+    expect(tables.map((table) => table.name)).toEqual(["__drizzle_migrations", "domains", "holds", "items", "runs", "sessions"]);
+    expect(applied).toEqual({ count: 2 });
 
     // Already current: no backup, nothing applied again.
     await prepareDatabase(fresh);
@@ -304,4 +306,122 @@ test("prepareDatabase refuses a database made by a newer Protege, changing nothi
   expect(await readdir(home)).toEqual(["protege.db"]);
 
   storage = await openStorage(home);
+});
+
+test("prepareDatabase upgrades an older database, keeping its data and a backup of it as it was", async () => {
+  const old = await mkdtemp(join(tmpdir(), "protege-storage-"));
+  const firstOnly = join(old, "migrations");
+
+  try {
+    // A database from before holds existed: only the first migration, with a domain in it.
+    const [first] = (await readdir(join(import.meta.dirname, "migrations"))).sort();
+    await cp(join(import.meta.dirname, "migrations", first ?? ""), join(firstOnly, first ?? ""), { recursive: true });
+
+    const before = new DatabaseSync(join(old, "protege.db"));
+    migrate(drizzle({ client: before }), { migrationsFolder: firstOnly });
+    before.exec("INSERT INTO domains (name, created_at) VALUES ('Work', '2026-01-01')");
+    before.close();
+
+    expect(await checkDatabase(old)).toBe("The database needs updating. Run npm run installer.");
+    await prepareDatabase(old);
+    expect(await checkDatabase(old)).toBeNull();
+
+    const tablesIn = (file: string) => {
+      const db = new DatabaseSync(join(old, file), { readOnly: true });
+      const names = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name);
+      const domains = db.prepare("SELECT name FROM domains").all();
+      db.close();
+      return { holds: names.includes("holds"), domains };
+    };
+
+    expect(tablesIn("protege.db")).toEqual({ holds: true, domains: [{ name: "Work" }] });
+    // The backup is the database from just before the update: the data, and no holds table yet.
+    expect(tablesIn("protege.db.1.bak")).toEqual({ holds: false, domains: [{ name: "Work" }] });
+  } finally {
+    await rm(old, { recursive: true, force: true });
+  }
+});
+
+/** Every hold, as rows of the holds table. */
+function holdRows(): { session_id: string; holder: string; pid: number }[] {
+  const db = new DatabaseSync(join(home, "protege.db"), { readOnly: true });
+  const rows = db.prepare("SELECT session_id, holder, pid FROM holds ORDER BY session_id").all();
+  db.close();
+  return rows as { session_id: string; holder: string; pid: number }[];
+}
+
+test("a saved interactive or worker session is held from its first run; a sub-agent never is", async () => {
+  await storage.beginRun({ sessionId: "s1", newSession: await newSession("s1"), message: userMessage("Hi") });
+  const domainId = (await storage.findDomain("Work"))?.id;
+  await storage.beginRun({ sessionId: "w1", newSession: { ...(await newSession("w1", domainId)), kind: "worker" }, message: userMessage("Hi") });
+  await storage.beginRun({ sessionId: "a1", newSession: { ...(await newSession("a1", domainId)), kind: "subagent" }, message: userMessage("Hi") });
+
+  expect(holdRows().map((row) => [row.session_id, row.pid])).toEqual([
+    ["s1", process.pid],
+    ["w1", process.pid],
+  ]);
+});
+
+test("one connection holds a session at a time, and only the holder can let it go", async () => {
+  const other = await openStorage(home);
+
+  try {
+    await storage.beginRun({ sessionId: "s1", newSession: await newSession("s1"), message: userMessage("Hi") });
+
+    // Held by a live process (this one), so the other connection is refused, and so is the holder itself.
+    expect(await other.holdSession("s1")).toBe(false);
+    expect(await storage.holdSession("s1")).toBe(false);
+
+    // Not its hold to release: nothing changes.
+    await other.releaseSession("s1");
+    expect(await other.holdSession("s1")).toBe(false);
+
+    await storage.releaseSession("s1");
+    await storage.releaseSession("s1");
+    expect(holdRows()).toEqual([]);
+
+    expect(await other.holdSession("s1")).toBe(true);
+    expect(await storage.holdSession("s1")).toBe(false);
+  } finally {
+    other.close();
+  }
+});
+
+test("a hold whose process has died is taken over", async () => {
+  const other = await openStorage(home);
+
+  try {
+    expect(await storage.holdSession("s1")).toBe(true);
+
+    // As if the holder crashed: no process has this ID.
+    const db = new DatabaseSync(join(home, "protege.db"));
+    db.exec("UPDATE holds SET pid = 2000000000");
+    db.close();
+
+    expect(await other.holdSession("s1")).toBe(true);
+    expect(holdRows()).toEqual([{ session_id: "s1", holder: expect.any(String), pid: process.pid }]);
+
+    // The old holder's release no longer matches: the new holder keeps it.
+    await storage.releaseSession("s1");
+    expect(holdRows()).toHaveLength(1);
+  } finally {
+    other.close();
+  }
+});
+
+test("a hold by another user's live process still counts as held", async () => {
+  const other = await openStorage(home);
+
+  try {
+    expect(await storage.holdSession("s1")).toBe(true);
+
+    // Process 1 always runs and belongs to the system: checking it fails with EPERM, which means alive.
+    const db = new DatabaseSync(join(home, "protege.db"));
+    db.exec("UPDATE holds SET pid = 1");
+    db.close();
+
+    expect(await other.holdSession("s1")).toBe(false);
+  } finally {
+    other.close();
+  }
 });

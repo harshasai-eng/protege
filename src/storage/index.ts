@@ -8,7 +8,7 @@ import { readMigrationFiles } from "drizzle-orm/migrator";
 import { drizzle, type NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 import { migrate } from "drizzle-orm/node-sqlite/migrator";
 import type { RunEndReason, Json, Mode, SessionOutcome, RunStopReason, Task, ToolError } from "../protocol/index.ts";
-import { domains, items, runs, sessions } from "./schema.ts";
+import { domains, holds, items, runs, sessions } from "./schema.ts";
 
 const DATABASE_FILE = "protege.db";
 
@@ -335,6 +335,8 @@ class SqliteStorage implements Storage {
   private readonly sqlite: DatabaseSync;
   private readonly db: NodeSQLiteDatabase;
   private readonly home: string;
+  /** Who this connection is in the holds table: its rows are the only ones it may release. */
+  private readonly holder = randomUUID();
 
   constructor(sqlite: DatabaseSync, home: string) {
     this.sqlite = sqlite;
@@ -411,6 +413,12 @@ class SqliteStorage implements Storage {
           .where(eq(runs.sessionId, sessionId))
           .get();
         const runIndex = next?.runIndex ?? 1;
+
+        // An engine holds the sessions it hands out from the moment they exist. A sub-agent
+        // lives inside its parent's run, so the parent's hold covers it.
+        if (newSession && newSession.kind !== "subagent") {
+          tx.insert(holds).values(this.holdRow(sessionId)).run();
+        }
 
         // Fails on the foreign key if the session was never saved.
         tx.insert(runs).values({ sessionId, runIndex, startedAt: createdAt }).run();
@@ -492,15 +500,46 @@ class SqliteStorage implements Storage {
     return rows.map(toStoredItem);
   }
 
+  async holdSession(id: string): Promise<boolean> {
+    // Read and write under one write lock, so two processes can't both take over a dead holder.
+    return this.db.transaction(
+      (tx) => {
+        const held = tx.select({ pid: holds.pid }).from(holds).where(eq(holds.sessionId, id)).get();
+
+        if (held && processIsAlive(held.pid)) {
+          return false;
+        }
+
+        // Free, or its holder's process is gone: a crash or Ctrl-C left the row behind.
+        const row = this.holdRow(id);
+        tx.insert(holds).values(row).onConflictDoUpdate({ target: holds.sessionId, set: row }).run();
+        return true;
+      },
+      { behavior: "immediate" },
+    );
+  }
+
+  async releaseSession(id: string): Promise<void> {
+    try {
+      // Only this connection's own hold: releasing another's would let two engines in.
+      this.db.delete(holds).where(and(eq(holds.sessionId, id), eq(holds.holder, this.holder))).run();
+    } catch {
+      // Release runs while cleaning up, so it never throws. A row left behind is harmless: once
+      // this process ends, the next holdSession sees its holder is gone and takes it over.
+    }
+  }
+
+  private holdRow(sessionId: string) {
+    return { sessionId, holder: this.holder, pid: process.pid, heldAt: now() };
+  }
+
   close(): void {
     this.sqlite.close();
   }
 
   async listOpenSessions(workspaceId: string): Promise<SessionListRow[]> { throw new Error("not built yet"); }
-  async holdSession(id: string): Promise<boolean> { throw new Error("not built yet"); }
   async getSession(id: string): Promise<SessionRow | null> { throw new Error("not built yet"); }
   async closeSession(id: string, outcome: SessionResult): Promise<void> { throw new Error("not built yet"); }
-  async releaseSession(id: string): Promise<void> { throw new Error("not built yet"); }
 
   async saveArtifact(sessionId: string, callItemId: number, ext: string, bytes: Uint8Array): Promise<string> {
     const name = artifactName(callItemId, ext);
@@ -594,6 +633,18 @@ function toStoredItem(row: ItemRow): StoredItem {
     metadata: row.metadata,
     providerItem: row.providerItem,
   } as StoredItem;
+}
+
+/** Signal 0 sends nothing; the system only checks the process exists. On one machine only: a process
+ *  ID means nothing on another, and a dead holder's ID can be reused by a new process. */
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: it exists but belongs to another user, so it's alive. ESRCH: no such process.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 function now(): string {

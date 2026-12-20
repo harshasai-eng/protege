@@ -335,6 +335,16 @@ unfinished runs before returning the opening snapshot.
 
 Workers run once in Auto mode without user requests or resume.
 
+`Session.release()` refuses new work at once, cancels a run that's going,
+waits for it to end and save its end, then lets go of the hold. After that
+`run`, `setMode` and `respond` fail with `invalid_request`; a second release
+does nothing. The engine keeps the sessions it has handed out in a set, and
+a session tells it through `onRelease` once it has let go. `disconnect()`
+releases every one, then closes storage; a server would call it when a
+client's connection drops, since that client can no longer release its
+sessions itself. The CLI disconnects on `/exit` and Ctrl-D. Ctrl-C leaves
+at once, and its hold is taken over as a dead holder's.
+
 The instructions in a session's `SessionPrompt` don't change within a Protege
 version, so they stay in the cached prefix; nothing that varies between runs,
 such as the date, goes there. They are a shared base plus a section for the
@@ -502,6 +512,25 @@ and never creates one. A build for distribution must copy
 `storage/migrations/`, since `tsc` copies only TypeScript. A database made
 before Drizzle has no migrations table; delete it and run the installer. Storage enforces integrity, not product limits: session rejects a
 message over 100,000 characters with `too_long` before anything is saved.
+
+A hold says one engine has a session open, so two processes never append
+to it at once, and resume never repairs a run that another process is still
+running. A row in `holds` means held: the session, the holder (a random ID
+made by each `openStorage`, so two engines in one process are different
+holders) and its process ID. Interactive and worker sessions are held from
+the transaction that first saves them; a sub-agent is covered by its
+parent's hold. `holdSession` reads and writes under one `BEGIN IMMEDIATE`
+lock, so two processes can't both take a session: a live holder means
+false, including this one, and a holder whose process is gone (a crash or
+Ctrl-C left the row) is taken over. Liveness is `process.kill(pid, 0)`:
+`ESRCH` is gone, and `EPERM` (another user's process) is alive. That only
+works on one machine, and a reused process ID can make a stale hold look
+alive until that process ends; a cloud version would use leases, or a
+server owning sessions, behind the same `holdSession`. `releaseSession`
+deletes only this holder's row, so it can never free another's hold, and
+never throws, since it runs while cleaning up; a row it leaves behind is
+taken over once the process ends. A hold is a door, not a wall: writes
+don't check it, so engines hold before opening, saving or repairing.
 
 Artifacts are files under `<home>/artifacts/<session>/`, one per tool call,
 named like `57.txt`. They are written to a temporary file and renamed, so a
