@@ -5,11 +5,22 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Config } from "../config/index.ts";
 import { ApiError, type RunEvent, type Session } from "../protocol/index.ts";
-import { instructionsFor, stoppedText, TOOL_NOT_RUN } from "../prompts/index.ts";
+import { instructionsFor, NO_LESSONS, stoppedText, TASK_SUMMARY_INSTRUCTION, TOOL_NOT_RUN } from "../prompts/index.ts";
 import { ProviderError, type CallModel, type ModelRequest, type ModelResponse } from "../provider/index.ts";
 import { openStorage, prepareDatabase, type Storage, type StoredItem } from "../storage/index.ts";
-import { runTool, type RunTool, type ToolCall } from "../tools/index.ts";
+import { runTool, searchTools, type RunTool, type ToolCall } from "../tools/index.ts";
+import { searchKnowledge } from "../knowledge/index.ts";
 import { createLiveSession, resumeLiveSession } from "./index.ts";
+
+// The real searches, spied on so a test can make one return something the placeholders don't.
+vi.mock("../knowledge/index.ts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../knowledge/index.ts")>();
+  return { ...real, searchKnowledge: vi.fn(real.searchKnowledge) };
+});
+vi.mock("../tools/index.ts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../tools/index.ts")>();
+  return { ...real, searchTools: vi.fn(real.searchTools) };
+});
 
 const config: Config = { knowledge: { retrieval: "off" }, tools: { search: "off" } };
 const info = { model: "test-model", tokens: { input: 10, output: 2, cached: null } };
@@ -1231,4 +1242,88 @@ test("a busy database refuses the run before it starts, saving and sending nothi
   expect(await storage.listOpenSessions(home)).toEqual([]);
   await runToEnd(session, "Hello again");
   expect((await storage.listOpenSessions(home)).map((row) => row.title)).toEqual(["Hello again"]);
+});
+
+const searchingConfig: Config = { knowledge: { retrieval: "protege" }, tools: { search: "protege" } };
+let taskSummaries: ModelRequest[] = [];
+
+/** Answers the task-summary call itself, so a test's scripted steps are only the real model calls. */
+function summarizingTasks(callModel: CallModel): CallModel {
+  return async (request, signal, onRetry) => {
+    if (request.summaryInstruction !== TASK_SUMMARY_INSTRUCTION) return callModel(request, signal, onRetry);
+    taskSummaries.push(request);
+    return text("Closing March");
+  };
+}
+
+async function startSearchingSession(callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {
+  taskSummaries = [];
+  const domain = await storage.findDomain("Work");
+  if (!domain) throw new Error("domain was not saved");
+  return createLiveSession({ ...deps(summarizingTasks(callModel)), runTool, config: searchingConfig }, { domain, workspaceId: home, kind: "interactive" });
+}
+
+test("with knowledge and tool search off, a run neither summarizes the task nor searches", async () => {
+  const session = await startSession(summarizingTasks(model(text("Hi"))));
+  taskSummaries = [];
+
+  const events = await runToEnd(session, "Hello");
+
+  expect(taskSummaries).toEqual([]);
+  expect(events.some((event) => event.kind === "activity" && event.activity === "learning")).toBe(false);
+  expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
+});
+
+test("a run starts by summarizing the task and searching, and the model then sees what was found", async () => {
+  const session = await startSearchingSession(model(text("Hi"), text("Again")));
+
+  const events = await runToEnd(session, "Close the March books");
+
+  expect(events.findIndex((event) => event.kind === "activity" && event.activity === "learning")).toBeLessThan(
+    events.findIndex((event) => event.kind === "item" && event.item.kind === "assistant"),
+  );
+  expect(taskSummaries.map((request) => request.items.map((item) => item.kind))).toEqual([["user"]]);
+  expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "knowledge", "added_tools", "reminder"]);
+  expect(requests[0]?.items[1]).toMatchObject({ content: { text: NO_LESSONS }, metadata: { summary: "Closing March" } });
+  expect(requests[0]?.items[2]).toMatchObject({ content: { tools: [] }, metadata: { summary: "Closing March" } });
+
+  // The next run searches again, but the knowledge already in view isn't added twice.
+  await runToEnd(session, "And April");
+  expect(taskSummaries).toHaveLength(2);
+  expect(requests[1]?.items.filter((item) => item.kind === "knowledge")).toHaveLength(1);
+});
+
+test("after a compaction drops what the searches added, the next call searches again", async () => {
+  const reads = (count: number) => callTools(...Array<string>(count).fill("read_file"));
+  const session = await startSearchingSession(model(reads(9), reads(8), text("Read 17 files so far."), text("Done")), async () => ({
+    output: "x".repeat(50_000),
+    error: null,
+    image: null,
+  }));
+
+  await runToEnd(session, "Read everything");
+
+  // Once at the start of the run, once after the compaction.
+  expect(taskSummaries).toHaveLength(2);
+  expect(requests[3]?.items.map((item) => item.kind)).toEqual(["user", "compaction", "knowledge", "added_tools", "reminder"]);
+});
+
+test("a search result over its limit is logged and left out, so it never threatens the budget", async () => {
+  vi.mocked(searchKnowledge).mockResolvedValueOnce({ kind: "knowledge", content: { text: "x".repeat(50_001) }, metadata: { summary: "" } });
+  const session = await startSearchingSession(model(text("Hi")));
+
+  await runToEnd(session, "Hello");
+
+  expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "added_tools", "reminder"]);
+  await expectLogged(`search ${session.info.id}\n  Error: A knowledge search result was over its limit`);
+});
+
+test("the client sees the names of the tools a search added, not their definitions", async () => {
+  const definition = { name: "post_entry", description: "Post a journal entry", parameters: { type: "object" } };
+  vi.mocked(searchTools).mockResolvedValueOnce({ kind: "added_tools", content: { tools: [definition] }, metadata: { summary: "" } });
+  const session = await startSearchingSession(model(text("Hi")));
+
+  const events = await runToEnd(session, "Post the accruals");
+
+  expect(events).toContainEqual({ kind: "item", item: { id: expect.any(Number), kind: "added_tools", tools: ["post_entry"] } });
 });

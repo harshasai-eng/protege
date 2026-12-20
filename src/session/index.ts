@@ -18,8 +18,11 @@ import {
   buildModelRequestItems,
   buildReminder,
   capToolOutput,
+  overSearchLimit,
+  searchedFor,
   shrinkContext,
   sinceCompaction,
+  taskSummary,
   type CallModelForRun,
 } from "../context/index.ts";
 import {
@@ -39,6 +42,7 @@ import {
 import {
   logError,
   type DomainRow,
+  type ItemBody,
   type ModelResponseInfo,
   type NewItem,
   type SessionKind,
@@ -46,9 +50,11 @@ import {
   type Storage,
   type StoredItem,
 } from "../storage/index.ts";
+import { searchKnowledge } from "../knowledge/index.ts";
 import {
   buildToolTitle,
   listBuiltInTools,
+  searchTools,
   toolOverflow,
   type RunTool,
   type ToolContext,
@@ -313,6 +319,50 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
       let unanswered: ToolCallItem[] = [];
       let endReason: RunEndReason;
 
+      // When to search for knowledge and tools: once a run starts, and again after a compaction drops
+      // what earlier searches added. Which search runs is the setting's business.
+      let needsSearch = true;
+
+      /** Runs the searches the settings turn on, for the task the user is on now. Results over their limit
+       *  are a bug in the search: logged and left out, so they never threaten the budget. */
+      async function search(view: ModelRequestItem[]): Promise<ItemBody[]> {
+        const { retrieval } = deps.config.knowledge;
+        const { search: toolSearch } = deps.config.tools;
+
+        if (retrieval === "off" && toolSearch === "off") {
+          return [];
+        }
+
+        emit({ kind: "activity", activity: "learning" });
+        const summary = await taskSummary(modelRequest(view), callModel);
+        const added = searchedFor(view);
+        const found: ItemBody[] = [];
+
+        switch (retrieval) {
+          case "off":
+            break;
+          case "protege": {
+            const knowledge = await searchKnowledge({ summary, added: added.knowledge });
+            if (knowledge) found.push(knowledge);
+            break;
+          }
+        }
+
+        switch (toolSearch) {
+          case "off":
+            break;
+          case "protege":
+            found.push(await searchTools({ summary, added: added.tools }));
+            break;
+        }
+
+        return found.filter((item) => {
+          if (!overSearchLimit(item)) return true;
+          void logError(deps.paths.home, new Error(`A ${item.kind} search result was over its limit`), `search ${id}`);
+          return false;
+        });
+      }
+
       async function loop(): Promise<RunEndReason> {
         while (true) {
           // A checkpoint: a cancel that arrived between steps stops the run here.
@@ -329,16 +379,21 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
             // Nothing before a compaction is read again, so memory keeps only what the model can see.
             if (shrink.kind === "compaction") {
               history.splice(0, history.length, ...sinceCompaction(history));
+              needsSearch = true;
             }
 
             view = buildModelRequestItems(history);
           }
 
+          const found = needsSearch ? await search(view) : [];
+          needsSearch = false;
+
           // Shown before the call whenever the model's view lacks the current mode.
           const reminder = buildReminder({ mode: currentMode(), tasks, view });
+          const added = [...found, ...(reminder ? [reminder] : [])];
 
-          if (reminder) {
-            await save([{ ...reminder, turnIndex: turn, providerItem: null }]);
+          if (added.length > 0) {
+            await save(added.map((item) => ({ ...item, turnIndex: turn, providerItem: null })));
             view = buildModelRequestItems(history);
           }
 
@@ -754,7 +809,11 @@ function toClientItem(item: StoredItem): ClientItem {
     case "stopped":
       return { id, kind: "stopped", endReason: item.metadata.endReason };
     case "reminder":
-      return { id, kind: "reminder", text: item.content.text };
+    case "knowledge":
+      return { id, kind: item.kind, text: item.content.text };
+    case "added_tools":
+      // Only the names: the definitions are for the model.
+      return { id, kind: "added_tools", tools: item.content.tools.map((tool) => tool.name) };
     case "clear":
       return { id, kind: "clear" };
     case "compaction":
@@ -763,7 +822,5 @@ function toClientItem(item: StoredItem): ClientItem {
     case "web_search":
     case "other":
       return { id, kind: item.kind };
-    default:
-      throw new Error(`Items of kind ${item.kind} can't be shown yet`);
   }
 }

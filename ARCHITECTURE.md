@@ -292,6 +292,35 @@ Each setting independently accepts `off` or `protege`. Retrieval looks up
 existing knowledge during a run. Learning from past sessions is deferred
 to a separate background service that the user may initiate.
 
+Knowledge and tool search are scaffolding for now: both searches are
+placeholders. Knowledge returns `NO_LESSONS` unless the view already has it;
+tool search returns an `added_tools` item with no tools. Each setting is a
+choice of implementation, not a switch, so a later value (say, the
+provider's own tool search) is another case where session picks the search,
+not a change to when searching happens. Running a tool that a search added
+comes with MCP support; until then `runTool` only runs a session's own
+tools.
+
+When to search is session's: once a run starts, after the message is saved
+and before its first model call, and again on the first call after a
+compaction, which drops what earlier searches added. It comes after
+shrinking, so results are never compacted straight away, and before the
+reminder. Searching first asks the model for a task summary: the same
+request plus `TASK_SUMMARY_INSTRUCTION`, so its prefix is cached, and only
+when a setting is on. The client sees `activity: "learning"`. Each search
+gets that summary and what the view already holds (`searchedFor`: knowledge
+text and tool names), and returns only what's new, so nothing is added
+twice within a compaction window. The view is the record of what was added,
+so a compaction resets it to what the task needs then; compaction never
+keeps search results, which could otherwise grow past what it can shrink.
+Each result is bounded like one tool output: a knowledge item to
+`MAX_KNOWLEDGE_CHARS` and added tools to `MAX_ADDED_TOOLS_CHARS` of
+definitions as the model reads them, both 50,000, so the view after a
+compaction stays near a quarter of the budget. A result over its limit is a
+bug in the search: it's logged and left out. Tool search always returns an
+item, even empty, as a record that it ran. The client sees a knowledge item's text and
+the names of the tools a search added, not their definitions.
+
 Zod validates the parsed YAML at runtime, rejects unknown settings and
 supplies the inferred `Config` type. The planned tool validators will use
 Zod for incoming arguments. The existing JSON checks verify compatibility
@@ -321,7 +350,8 @@ the assistant's answer. A follow-up starts a new run at turn one.
    Protege saved it; within one process the version can't change.
 4. Build the model's view. If shrinking produces a clear or compaction, save it
    and rebuild the view.
-5. On the first request, optionally search for knowledge and tools. Add a
+5. If it's time to search (a run's first call, or the first after a
+   compaction) and a setting is on, search for knowledge and tools. Add a
    reminder if needed. Save new items together and refresh the view.
 6. Call the model. Save the model response items, then
    execute any tool calls if generation finished normally. Save artifacts
@@ -636,7 +666,13 @@ produced are replayed exactly as saved in `providerItem`; the adapter refuses
 one from another API. A tool output answers its call by the `call_id` in that
 call's native item, with any image as an `input_image` data URL. User messages
 are user messages, and text Protege wrote (reminders, clear notes, summaries,
-stopped and knowledge items) goes as developer messages. A summary call keeps
+stopped and knowledge items) goes as developer messages. Tools a search added
+go in an `additional_tools` input item where the `added_tools` item sits, not
+in `tools`: the provider caches the prefix, and `tools` comes before the
+conversation, so changing it would miss the cache for everything; tools in
+`additional_tools` are usable from that point on and everything before stays
+cached. `tools` is the session's own list, the same on every request. An
+`added_tools` item with no tools sends nothing. A summary call keeps
 the same tools, so its prefix stays cached, with `tool_choice: "none"` and the
 instruction last. A response maps `incomplete` to `output_limit` or
 `content_filtered`. Failures become `provider_unavailable` (429, 5xx, no

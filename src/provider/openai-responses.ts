@@ -7,6 +7,7 @@ import type {
   ResponseOutputItem,
 } from "openai/resources/responses/responses";
 import type { Json } from "../protocol/index.ts";
+import type { ToolDefinition } from "../storage/index.ts";
 import {
   ProviderError,
   type ModelAttempt,
@@ -57,15 +58,8 @@ export function buildRequestBody(request: ModelRequest): ResponseCreateParamsNon
     model: MODEL,
     instructions: prompt.instructions === "" ? null : prompt.instructions,
     input,
-    tools: prompt.tools.map(
-      (tool): FunctionTool => ({
-        type: "function",
-        name: tool.name,
-        description: tool.description,
-        parameters: asObject(tool.parameters),
-        strict: true,
-      }),
-    ),
+    // The session's own tools, the same on every request, so they stay in the cached prefix.
+    tools: prompt.tools.map(functionTool),
     tool_choice: summaryInstruction === undefined ? "auto" : "none",
     store: false,
     include: ["reasoning.encrypted_content"],
@@ -134,10 +128,18 @@ function toInput(items: ModelRequestItem[]): ResponseInputItem[] {
       case "compaction":
         return [{ role: "developer", content: item.content.summary }];
 
+      // Tools a search added: placed where they were added, not in tools, so everything before stays
+      // cached. They're usable from this point on. A search that added none sends nothing.
       case "added_tools":
-        throw new Error("Tool search isn't supported yet");
+        return item.content.tools.length === 0
+          ? []
+          : [{ type: "additional_tools", role: "developer", tools: item.content.tools.map(functionTool) }];
     }
   });
+}
+
+function functionTool(tool: ToolDefinition): FunctionTool {
+  return { type: "function", name: tool.name, description: tool.description, parameters: asObject(tool.parameters), strict: true };
 }
 
 /** A model item's native form, which only this adapter can have saved. */

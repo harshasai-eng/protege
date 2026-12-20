@@ -348,7 +348,7 @@ export type ItemBody =
   | { kind: "reminder"; content: { text: string }; metadata: { mode: Mode; tasks: Task[] } }
   | { kind: "knowledge"; content: { text: string }; metadata: { summary: string } }
   | { kind: "clear"; content: { text: string }; metadata: { cleared: number[]; trigger: ContextShrinkTrigger; estimateBefore: number } }
-  | { kind: "added_tools"; content: { tools: ToolDefinition[] }; metadata: null }
+  | { kind: "added_tools"; content: { tools: ToolDefinition[] }; metadata: { summary: string } }
   | { kind: "other"; content: null; metadata: ResponseMetadata };
 
 export type NewItem = ItemBody & {

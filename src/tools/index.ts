@@ -25,9 +25,14 @@ function offered(tool: Tool, kind: SessionKind): boolean {
   return kind !== "subagent" || tool.definition.name !== "call_agent";
 }
 
-/** Tool search: an added_tools item, or none. added: the names of tools still in the model's view.
- *  Today a placeholder that gives back none */
-export async function searchTools(input: { summary: string; added: string[] }): Promise<ItemBody | null> { throw new Error("not built yet"); }
+type AddedToolsItem = Extract<ItemBody, { kind: "added_tools" }>;
+
+/** Tool search: the tools this task needs that the model can't see yet, possibly none. summary: the task
+ *  summary. added: the names of tools still in the model's view. Its definitions stay within context's
+ *  MAX_ADDED_TOOLS_CHARS; how many tools that is, the search decides. Today a placeholder that adds none */
+export async function searchTools(input: { summary: string; added: string[] }): Promise<AddedToolsItem> {
+  return { kind: "added_tools", content: { tools: [] }, metadata: { summary: input.summary } };
+}
 
 export type ToolCall = { name: string; arguments: string };
 

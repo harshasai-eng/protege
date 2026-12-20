@@ -91,6 +91,24 @@ describe("the request", () => {
     ]);
   });
 
+  test("tools a search added go where they were added, leaving tools as it was; a search that added none sends nothing", () => {
+    const added = (tools: SessionPrompt["tools"]) => item(3, { kind: "added_tools", content: { tools }, metadata: { summary: "Close March" } });
+    const ledger = { name: "post_entry", description: "Post a journal entry", parameters: { type: "object", properties: {}, required: [], additionalProperties: false } };
+    const user = item(1, { kind: "user", content: { text: "Close March" }, metadata: null });
+    const knowledge = item(2, { kind: "knowledge", content: { text: "No lessons from past sessions yet" }, metadata: { summary: "Close March" } });
+
+    const body = buildRequestBody(request([user, knowledge, added([ledger])]));
+
+    expect(body.tools).toEqual(buildRequestBody(request([user])).tools);
+    expect(body.input).toEqual([
+      { role: "user", content: "Close March" },
+      { role: "developer", content: "No lessons from past sessions yet" },
+      { type: "additional_tools", role: "developer", tools: [{ type: "function", ...ledger, strict: true }] },
+    ]);
+
+    expect(buildRequestBody(request([user, added([])])).input).toEqual([{ role: "user", content: "Close March" }]);
+  });
+
   test("refuses an item it can't replay, or an output without its call", () => {
     const foreign = item(1, call, { api: "other-api", data: nativeCall });
     const orphan = item(2, { kind: "tool_output", callItemId: 99, content: { output: "x" }, metadata: null });
@@ -208,7 +226,7 @@ function saved(reply: ModelResponseItem): ItemBody {
   }
 }
 
-// Real calls cost tokens, so this runs only when a key is set: PROTEGE_API_KEY=… npx vitest run src/provider
+// Real calls cost tokens, so these run only when a key is set: PROTEGE_API_KEY=… npx vitest run src/provider
 const apiKey = process.env["PROTEGE_API_KEY"];
 
 test.skipIf(!apiKey)("smoke: a tool call round trip works statelessly against the real API", { timeout: 300_000 }, async () => {
@@ -231,4 +249,25 @@ test.skipIf(!apiKey)("smoke: a tool call round trip works statelessly against th
 
   const second = await attempt({ prompt: smokePrompt, items: [ask, ...replayed, ...outputs], cacheKey: "smoke" }, signal);
   expect(second.items.some((reply) => reply.kind === "assistant" && reply.content.text.length > 0)).toBe(true);
+});
+
+test.skipIf(!apiKey)("smoke: a tool added partway through the conversation can be called", { timeout: 300_000 }, async () => {
+  const attempt = createOpenAIAttempt(apiKey ?? "");
+  const { signal } = new AbortController();
+  const smokePrompt = { protegeVersion: "smoke", instructions: "Use tools when they help.", tools: [] };
+  const weather = { name: "get_weather", description: "Today's weather in a city", parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"], additionalProperties: false } };
+
+  const reply = await attempt(
+    {
+      prompt: smokePrompt,
+      items: [
+        item(1, { kind: "user", content: { text: "What's the weather in Paris? Use the tool." }, metadata: null }),
+        item(2, { kind: "added_tools", content: { tools: [weather] }, metadata: { summary: "Weather in Paris" } }),
+      ],
+      cacheKey: "smoke-added",
+    },
+    signal,
+  );
+
+  expect(reply.items.some((answer) => answer.kind === "tool_call" && answer.content.name === "get_weather")).toBe(true);
 });

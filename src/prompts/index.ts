@@ -127,7 +127,10 @@ export function stoppedText(endReason: RunStopReason): string {
 /** The output recorded for a tool call that never ran because the run stopped first. */
 export const TOOL_NOT_RUN = "Not run: the run stopped before this tool call started.";
 
-export const TASK_SUMMARY_INSTRUCTION: string = "";
+/** Asks for the task the user is on now, as the query for knowledge and tool search. */
+export const TASK_SUMMARY_INSTRUCTION =
+  "In one or two sentences, describe the task the user is working on now, specific enough to look up " +
+  "relevant lessons from past work and the tools it needs. Say only the task.";
 
 /** Marks where a command's output was cut; the full output is in the named artifact. */
 export function cutNote(name: string): string {

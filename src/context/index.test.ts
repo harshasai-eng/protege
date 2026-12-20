@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Mode } from "../protocol/index.ts";
-import { SUMMARY_INSTRUCTION } from "../prompts/index.ts";
+import { SUMMARY_INSTRUCTION, TASK_SUMMARY_INSTRUCTION } from "../prompts/index.ts";
 import {
   CACHE_RETENTION_MS,
   ProviderError,
@@ -14,8 +14,13 @@ import {
   buildReminder,
   capToolOutput,
   estimateRequestTokens,
+  MAX_ADDED_TOOLS_CHARS,
+  MAX_KNOWLEDGE_CHARS,
   MAX_TOOL_OUTPUT_CHARS,
+  overSearchLimit,
+  searchedFor,
   shrinkContext,
+  taskSummary,
 } from "./index.ts";
 
 test("an output within the limit passes through with a token estimate", () => {
@@ -225,4 +230,37 @@ test("an empty or cut-off summary is a provider error, and nothing is compacted"
     await expect(failure).rejects.toBeInstanceOf(ProviderError);
     await expect(failure).rejects.toMatchObject({ endReason: "provider_error" });
   }
+});
+
+test("what earlier searches added is read from the view: knowledge text and tool names", () => {
+  const view = [
+    { ...stored(1, { kind: "knowledge", content: { text: "Check the bank feed date" }, metadata: { summary: "s" } }), cleared: false },
+    { ...stored(2, { kind: "added_tools", content: { tools: [{ name: "post_entry", description: "", parameters: {} }] }, metadata: { summary: "s" } }), cleared: false },
+  ] as ModelRequestItem[];
+
+  expect(searchedFor(view)).toEqual({ knowledge: ["Check the bank feed date"], tools: ["post_entry"] });
+});
+
+test("a search result is over its limit past 50,000 characters, counting tools as the JSON the model reads", () => {
+  const knowledge = (length: number): ItemBody => ({ kind: "knowledge", content: { text: "x".repeat(length) }, metadata: { summary: "" } });
+  const tool = { name: "t", description: "", parameters: {} };
+  const toolsOf = (count: number): ItemBody => ({ kind: "added_tools", content: { tools: Array(count).fill(tool) }, metadata: { summary: "" } });
+
+  expect(overSearchLimit(knowledge(MAX_KNOWLEDGE_CHARS))).toBe(false);
+  expect(overSearchLimit(knowledge(MAX_KNOWLEDGE_CHARS + 1))).toBe(true);
+  expect(overSearchLimit(toolsOf(1))).toBe(false);
+  expect(JSON.stringify(Array(1300).fill(tool)).length).toBeGreaterThan(MAX_ADDED_TOOLS_CHARS);
+  expect(overSearchLimit(toolsOf(1300))).toBe(true);
+});
+
+test("the task summary asks the same request with its own instruction, and gives back the text", async () => {
+  const seen: ModelRequest[] = [];
+  const callModel = async (request: ModelRequest) => {
+    seen.push(request);
+    return { items: [{ kind: "assistant" as const, content: { text: " Closing March's books. " }, providerItem: { api: "test", data: null } }], stopReason: "done" as const, info: { model: "m", tokens: null } };
+  };
+  const request = { prompt: { protegeVersion: "t", instructions: "", tools: [] }, items: [], cacheKey: "s" };
+
+  expect(await taskSummary(request, callModel)).toBe("Closing March's books.");
+  expect(seen).toEqual([{ ...request, summaryInstruction: TASK_SUMMARY_INSTRUCTION }]);
 });

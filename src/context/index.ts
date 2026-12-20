@@ -7,6 +7,7 @@ import {
   outputTooLargeText,
   reminderText,
   SUMMARY_INSTRUCTION,
+  TASK_SUMMARY_INSTRUCTION,
 } from "../prompts/index.ts";
 import {
   CACHE_RETENTION_MS,
@@ -169,6 +170,33 @@ export async function summarize(request: ModelRequest, callModel: CallModelForRu
   return { text, responseInfo: response.info };
 }
 
+/** The task the user is on now, in a sentence or two: the query for knowledge and tool search. The same
+ *  request as the next model call plus an instruction, so its prefix is cached. */
+export async function taskSummary(request: ModelRequest, callModel: CallModelForRun): Promise<string> {
+  return (await summarize(request, callModel, TASK_SUMMARY_INSTRUCTION)).text;
+}
+
+/** What earlier searches put in the view, so a search adds only what's new. A compaction drops them from
+ *  the view, so the next search starts afresh with what the task needs now. */
+export function searchedFor(view: ModelRequestItem[]): { knowledge: string[]; tools: string[] } {
+  return {
+    knowledge: view.flatMap((item) => (item.kind === "knowledge" ? [item.content.text] : [])),
+    tools: view.flatMap((item) => (item.kind === "added_tools" ? item.content.tools.map((tool) => tool.name) : [])),
+  };
+}
+
+/** Whether a search's result is over its limit, which would be a bug in the search. */
+export function overSearchLimit(item: ItemBody): boolean {
+  switch (item.kind) {
+    case "knowledge":
+      return item.content.text.length > MAX_KNOWLEDGE_CHARS;
+    case "added_tools":
+      return JSON.stringify(item.content.tools).length > MAX_ADDED_TOOLS_CHARS;
+    default:
+      return false;
+  }
+}
+
 export type ContextSummary = {
   text: string;
   responseInfo: ModelResponseInfo;
@@ -189,6 +217,14 @@ export function buildReminder(state: { mode: Mode; tasks: Task[]; view: ModelReq
 
 /** The most characters of one tool output the model sees. */
 export const MAX_TOOL_OUTPUT_CHARS = 50_000;
+
+/** The most a knowledge search adds: one item the model reads, the same scale as a tool output, so the
+ *  view after a compaction (kept message, summary, knowledge, tools) stays well under the budget. */
+export const MAX_KNOWLEDGE_CHARS = 50_000;
+
+/** The most a tool search adds, as the model reads the definitions (JSON): the same scale as a tool output.
+ *  How many tools that is, the search decides. */
+export const MAX_ADDED_TOOLS_CHARS = 50_000;
 
 /** Per call. Over the threshold, "artifact" cuts the output and Session saves it in full;
  *  "error" tells the model to narrow the request. */
