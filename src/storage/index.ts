@@ -1,63 +1,24 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { readMigrationFiles } from "drizzle-orm/migrator";
+import { drizzle, type NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
+import { migrate } from "drizzle-orm/node-sqlite/migrator";
 import type { RunEndReason, Json, Mode, SessionOutcome, RunStopReason, Task, ToolError } from "../protocol/index.ts";
+import { domains, items, runs, sessions } from "./schema.ts";
 
 const DATABASE_FILE = "protege.db";
-const SCHEMA_VERSION = 1;
 
-// SQLite's extended error codes, on the errcode property of thrown errors.
-const SQLITE_CONSTRAINT_UNIQUE = 2067;
+/** The SQL that drizzle-kit generated from schema.ts, one folder per migration. */
+const MIGRATIONS_FOLDER = join(import.meta.dirname, "migrations");
 
-const SCHEMA = `
-  CREATE TABLE domains (
-    domain_id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    created_at TEXT NOT NULL
-  );
+/** Where Drizzle's migrator records the migrations it has applied. */
+const MIGRATIONS_TABLE = "__drizzle_migrations";
 
-  CREATE TABLE sessions (
-    session_id TEXT PRIMARY KEY,
-    domain_id INTEGER NOT NULL REFERENCES domains,
-    workspace_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    parent_session_id TEXT,
-    parent_call_item_id INTEGER,
-    created_at TEXT NOT NULL,
-    last_active_at TEXT NOT NULL,
-    title TEXT NOT NULL,
-    mode TEXT NOT NULL,
-    tasks TEXT NOT NULL,
-    prompt TEXT NOT NULL,
-    closed_at TEXT,
-    outcome TEXT
-  );
-
-  CREATE TABLE runs (
-    session_id TEXT NOT NULL REFERENCES sessions,
-    run_index INTEGER NOT NULL,
-    started_at TEXT NOT NULL,
-    ended_at TEXT,
-    end_reason TEXT,
-    PRIMARY KEY (session_id, run_index)
-  );
-
-  CREATE TABLE items (
-    item_id INTEGER PRIMARY KEY,
-    session_id TEXT NOT NULL,
-    run_index INTEGER NOT NULL,
-    turn_index INTEGER NOT NULL,
-    kind TEXT NOT NULL,
-    call_item_id INTEGER,
-    content TEXT,
-    metadata TEXT,
-    provider_item TEXT,
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (session_id, run_index) REFERENCES runs
-  );
-`;
+const NEWER_DATABASE = "The database was made by a newer Protege. Update Protege.";
 
 const RUN_INSTALLER = "Run npm run installer.";
 
@@ -107,14 +68,14 @@ export async function checkDatabase(home: string): Promise<string | null> {
     return `The database is missing. ${RUN_INSTALLER}`;
   }
 
-  let version: number;
+  let counts: MigrationCounts;
 
   try {
     // Read-only, so a check never creates or changes anything.
     const db = new DatabaseSync(path, { readOnly: true });
 
     try {
-      version = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+      counts = countMigrations(db);
     } finally {
       db.close();
     }
@@ -122,11 +83,11 @@ export async function checkDatabase(home: string): Promise<string | null> {
     return `Can't read the database at ${path}: ${error instanceof Error ? error.message : String(error)}`;
   }
 
-  if (version > SCHEMA_VERSION) {
-    return "The database was made by a newer Protege. Update Protege.";
+  if (counts.applied > counts.known) {
+    return NEWER_DATABASE;
   }
 
-  if (version < SCHEMA_VERSION) {
+  if (counts.applied < counts.known) {
     return `The database needs updating. ${RUN_INSTALLER}`;
   }
 
@@ -136,24 +97,54 @@ export async function checkDatabase(home: string): Promise<string | null> {
 /** Creates the database, or backs it up and updates it.
  *  Fails with the problem line, changing nothing, if a newer Protege made it */
 export async function prepareDatabase(home: string): Promise<void> {
-  const db = new DatabaseSync(join(home, DATABASE_FILE));
+  const path = join(home, DATABASE_FILE);
+  // timeout: wait up to 5 s for another connection's write lock instead of failing at once.
+  const db = new DatabaseSync(path, { timeout: 5000 });
 
   try {
-    const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+    const { applied, known } = countMigrations(db);
 
-    if (version > SCHEMA_VERSION) {
-      throw new Error("The database was made by a newer Protege; update Protege");
+    if (applied > known) {
+      throw new Error(NEWER_DATABASE);
     }
 
-    if (version === 0) {
-      transaction(db, () => {
-        db.exec(SCHEMA);
-        db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-      });
+    if (applied === known) {
+      return;
     }
+
+    // An existing database is copied first, so a migration that goes wrong can be undone by hand.
+    if (applied > 0) {
+      backUp(db, `${path}.${applied}.bak`);
+    }
+
+    // Applies every missing migration in one transaction, recording each in MIGRATIONS_TABLE.
+    migrate(drizzle({ client: db }), { migrationsFolder: MIGRATIONS_FOLDER });
   } finally {
     db.close();
   }
+}
+
+type MigrationCounts = { applied: number; known: number };
+
+/** How many migrations the database has had, and how many this Protege knows. History is linear,
+ *  so comparing counts tells whether it's behind, current or ahead. */
+function countMigrations(db: DatabaseSync): MigrationCounts {
+  const known = readMigrationFiles({ migrationsFolder: MIGRATIONS_FOLDER }).length;
+  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(MIGRATIONS_TABLE);
+
+  if (!table) {
+    return { applied: 0, known };
+  }
+
+  const { count } = db.prepare(`SELECT count(*) AS count FROM ${MIGRATIONS_TABLE}`).get() as { count: number };
+  return { applied: count, known };
+}
+
+/** A consistent copy made by SQLite, safe even while another process writes. Replaces a leftover
+ *  from an attempt that failed, which can't hold newer data: Protege doesn't run on an outdated database. */
+function backUp(db: DatabaseSync, path: string): void {
+  rmSync(path, { force: true });
+  db.prepare("VACUUM INTO ?").run(path);
 }
 
 /** Releases the installer lock for this home. Never fails. */
@@ -341,47 +332,43 @@ export type ContextShrinkTrigger =
   | "cache_cold";
 
 class SqliteStorage implements Storage {
-  private readonly db: DatabaseSync;
+  private readonly sqlite: DatabaseSync;
+  private readonly db: NodeSQLiteDatabase;
   private readonly home: string;
 
-  constructor(db: DatabaseSync, home: string) {
-    this.db = db;
+  constructor(sqlite: DatabaseSync, home: string) {
+    this.sqlite = sqlite;
+    this.db = drizzle({ client: sqlite });
     this.home = home;
   }
 
   async createDomain(name: string): Promise<boolean> {
-    try {
-      this.db.prepare("INSERT INTO domains (name, created_at) VALUES (?, ?)").run(name, now());
-      return true;
-    } catch (error) {
-      if (sqliteCode(error) === SQLITE_CONSTRAINT_UNIQUE) {
-        return false;
-      }
-      throw error;
-    }
+    // A name taken ignoring case hits the unique index, and nothing is inserted.
+    const inserted = this.db.insert(domains).values({ name, createdAt: now() }).onConflictDoNothing().run();
+    return inserted.changes > 0;
   }
 
   async listDomains(): Promise<DomainRow[]> {
     // A domain is used when one of its sessions is active; one never used counts from its creation.
-    const rows = this.db
-      .prepare(
-        `SELECT d.domain_id, d.name FROM domains d
-         LEFT JOIN sessions s ON s.domain_id = d.domain_id
-         GROUP BY d.domain_id
-         ORDER BY MAX(d.created_at, COALESCE(MAX(s.last_active_at), '')) DESC, d.domain_id DESC`,
-      )
-      .all() as { domain_id: number; name: string }[];
+    const lastUsed = sql`max(${domains.createdAt}, coalesce(max(${sessions.lastActiveAt}), ''))`;
 
-    return rows.map((row) => ({ id: row.domain_id, name: row.name }));
+    return this.db
+      .select({ id: domains.domainId, name: domains.name })
+      .from(domains)
+      .leftJoin(sessions, eq(sessions.domainId, domains.domainId))
+      .groupBy(domains.domainId)
+      .orderBy(desc(lastUsed), desc(domains.domainId))
+      .all();
   }
 
   async findDomain(name: string): Promise<DomainRow | null> {
-    // The column's NOCASE collation makes this comparison ignore case.
-    const row = this.db.prepare("SELECT domain_id, name FROM domains WHERE name = ?").get(name) as
-      | { domain_id: number; name: string }
-      | undefined;
+    const row = this.db
+      .select({ id: domains.domainId, name: domains.name })
+      .from(domains)
+      .where(sql`${domains.name} = ${name} COLLATE NOCASE`)
+      .get();
 
-    return row ? { id: row.domain_id, name: row.name } : null;
+    return row ?? null;
   }
 
   async beginRun(start: RunStart): Promise<{ runIndex: number; message: StoredItem }> {
@@ -394,113 +381,119 @@ class SqliteStorage implements Storage {
     const createdAt = now();
 
     // Synchronous from BEGIN to COMMIT: nothing else can run in between.
-    return transaction(this.db, () => {
-      if (newSession) {
-        this.db
-          .prepare(
-            `INSERT INTO sessions (session_id, domain_id, workspace_id, kind, parent_session_id,
-               parent_call_item_id, created_at, last_active_at, title, mode, tasks, prompt)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            newSession.id,
-            newSession.domainId,
-            newSession.workspaceId,
-            newSession.kind,
-            newSession.parent?.sessionId ?? null,
-            newSession.parent?.callItemId ?? null,
-            createdAt,
-            createdAt,
-            newSession.title,
-            newSession.mode,
-            JSON.stringify([]),
-            JSON.stringify(newSession.prompt),
-          );
-      } else {
-        this.db
-          .prepare("UPDATE sessions SET last_active_at = ? WHERE session_id = ?")
-          .run(createdAt, sessionId);
-      }
+    return this.db.transaction(
+      (tx) => {
+        if (newSession) {
+          tx.insert(sessions)
+            .values({
+              sessionId: newSession.id,
+              domainId: newSession.domainId,
+              workspaceId: newSession.workspaceId,
+              kind: newSession.kind,
+              parentSessionId: newSession.parent?.sessionId ?? null,
+              parentCallItemId: newSession.parent?.callItemId ?? null,
+              createdAt,
+              lastActiveAt: createdAt,
+              title: newSession.title,
+              mode: newSession.mode,
+              tasks: [],
+              prompt: newSession.prompt,
+            })
+            .run();
+        } else {
+          tx.update(sessions).set({ lastActiveAt: createdAt }).where(eq(sessions.sessionId, sessionId)).run();
+        }
 
-      const { runIndex } = this.db
-        .prepare("SELECT COALESCE(MAX(run_index), 0) + 1 AS runIndex FROM runs WHERE session_id = ?")
-        .get(sessionId) as { runIndex: number };
+        // A raw SQL value comes back as a BigInt; mapWith turns it into a number like the typed columns.
+        const next = tx
+          .select({ runIndex: sql<number>`coalesce(max(${runs.runIndex}), 0) + 1`.mapWith(Number) })
+          .from(runs)
+          .where(eq(runs.sessionId, sessionId))
+          .get();
+        const runIndex = next?.runIndex ?? 1;
 
-      // Fails on the foreign key if the session was never saved.
-      this.db
-        .prepare("INSERT INTO runs (session_id, run_index, started_at) VALUES (?, ?, ?)")
-        .run(sessionId, runIndex, createdAt);
+        // Fails on the foreign key if the session was never saved.
+        tx.insert(runs).values({ sessionId, runIndex, startedAt: createdAt }).run();
 
-      return { runIndex, message: insertItem(this.db, sessionId, runIndex, message, createdAt) };
-    });
+        return { runIndex, message: insertItem(tx, sessionId, runIndex, message, createdAt) };
+      },
+      { behavior: "immediate" },
+    );
   }
 
   async endRun(end: RunEnd): Promise<StoredItem[]> {
-    const { sessionId, runIndex, endReason, items } = end;
+    const { sessionId, runIndex, endReason, items: endItems } = end;
     const endedAt = now();
 
-    return transaction(this.db, () => {
-      // Only a run that is still going can end; ended_at IS NULL makes a second end change nothing.
-      const ended = this.db
-        .prepare(
-          `UPDATE runs SET ended_at = ?, end_reason = ?
-           WHERE session_id = ? AND run_index = ? AND ended_at IS NULL`,
-        )
-        .run(endedAt, endReason, sessionId, runIndex);
+    return this.db.transaction(
+      (tx) => {
+        // Only a run that is still going can end; endedAt IS NULL makes a second end change nothing.
+        const ended = tx
+          .update(runs)
+          .set({ endedAt, endReason })
+          .where(and(eq(runs.sessionId, sessionId), eq(runs.runIndex, runIndex), isNull(runs.endedAt)))
+          .run();
 
-      if (ended.changes === 0) {
-        throw new Error(`Run ${runIndex} of session ${sessionId} isn't going`);
-      }
+        if (ended.changes === 0) {
+          throw new Error(`Run ${runIndex} of session ${sessionId} isn't going`);
+        }
 
-      this.db
-        .prepare("UPDATE sessions SET last_active_at = ? WHERE session_id = ?")
-        .run(endedAt, sessionId);
+        tx.update(sessions).set({ lastActiveAt: endedAt }).where(eq(sessions.sessionId, sessionId)).run();
 
-      return items.map((item) => insertItem(this.db, sessionId, runIndex, item, endedAt));
-    });
-  }  
+        return endItems.map((item) => insertItem(tx, sessionId, runIndex, item, endedAt));
+      },
+      { behavior: "immediate" },
+    );
+  }
 
   async updateSession(id: string, changes: SessionChanges): Promise<void> {
-    // A change left out is NULL here, so COALESCE keeps the saved value.
-    const updated = this.db
-      .prepare(
-        `UPDATE sessions SET mode = COALESCE(?, mode), tasks = COALESCE(?, tasks), prompt = COALESCE(?, prompt)
-         WHERE session_id = ?`,
-      )
-      .run(changes.mode ?? null, toJson(changes.tasks), toJson(changes.prompt), id);
+    // Only the fields given are set; the rest keep their saved values.
+    const set = {
+      ...(changes.mode !== undefined && { mode: changes.mode }),
+      ...(changes.tasks !== undefined && { tasks: changes.tasks }),
+      ...(changes.prompt !== undefined && { prompt: changes.prompt }),
+    };
+
+    if (Object.keys(set).length === 0) {
+      return;
+    }
+
+    const updated = this.db.update(sessions).set(set).where(eq(sessions.sessionId, id)).run();
 
     if (updated.changes === 0) {
       throw new Error(`No session ${id}`);
     }
   }
 
-  async addItems(sessionId: string, runIndex: number, items: NewItem[]): Promise<StoredItem[]> {
+  async addItems(sessionId: string, runIndex: number, newItems: NewItem[]): Promise<StoredItem[]> {
     const createdAt = now();
 
-    return transaction(this.db, () => {
-      const run = this.db
-        .prepare("SELECT ended_at FROM runs WHERE session_id = ? AND run_index = ?")
-        .get(sessionId, runIndex) as { ended_at: string | null } | undefined;
+    return this.db.transaction(
+      (tx) => {
+        const run = tx
+          .select({ endedAt: runs.endedAt })
+          .from(runs)
+          .where(and(eq(runs.sessionId, sessionId), eq(runs.runIndex, runIndex)))
+          .get();
 
-      // An ended run's history is final.
-      if (!run || run.ended_at !== null) {
-        throw new Error(`Run ${runIndex} of session ${sessionId} isn't going`);
-      }
+        // An ended run's history is final.
+        if (!run || run.endedAt !== null) {
+          throw new Error(`Run ${runIndex} of session ${sessionId} isn't going`);
+        }
 
-      return items.map((item) => insertItem(this.db, sessionId, runIndex, item, createdAt));
-    });
+        return newItems.map((item) => insertItem(tx, sessionId, runIndex, item, createdAt));
+      },
+      { behavior: "immediate" },
+    );
   }
 
   async listItems(sessionId: string): Promise<StoredItem[]> {
-    const rows = this.db
-      .prepare("SELECT * FROM items WHERE session_id = ? ORDER BY item_id")
-      .all(sessionId) as ItemRow[];
-
+    const rows = this.db.select().from(items).where(eq(items.sessionId, sessionId)).orderBy(items.itemId).all();
     return rows.map(toStoredItem);
   }
 
   close(): void {
-    this.db.close();
+    this.sqlite.close();
   }
 
   async listOpenSessions(workspaceId: string): Promise<SessionListRow[]> { throw new Error("not built yet"); }
@@ -559,90 +552,48 @@ export function artifactName(callItemId: number, ext: string): string {
   return name;
 }
 
-/** An items row as SQLite returns it; JSON columns are still text. */
-type ItemRow = {
-  item_id: number;
-  session_id: string;
-  run_index: number;
-  turn_index: number;
-  kind: ItemKind;
-  call_item_id: number | null;
-  content: string | null;
-  metadata: string | null;
-  provider_item: string | null;
-  created_at: string;
-};
+/** The transaction a write runs in; insertItem only ever runs inside one. */
+type Transaction = Parameters<Parameters<NodeSQLiteDatabase["transaction"]>[0]>[0];
 
-function insertItem(
-  db: DatabaseSync,
-  sessionId: string,
-  runIndex: number,
-  item: NewItem,
-  createdAt: string,
-): StoredItem {
-  const row = db
-    .prepare(
-      `INSERT INTO items (session_id, run_index, turn_index, kind, call_item_id,
-         content, metadata, provider_item, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       RETURNING *`,
-    )
-    .get(
+type ItemRow = typeof items.$inferSelect;
+
+function insertItem(tx: Transaction, sessionId: string, runIndex: number, item: NewItem, createdAt: string): StoredItem {
+  const row = tx
+    .insert(items)
+    .values({
       sessionId,
       runIndex,
-      item.turnIndex,
-      item.kind,
-      item.kind === "tool_output" ? item.callItemId : null,
-      toJson(item.content),
-      toJson(item.metadata),
-      toJson(item.providerItem),
+      turnIndex: item.turnIndex,
+      kind: item.kind,
+      callItemId: item.kind === "tool_output" ? item.callItemId : null,
+      content: item.content,
+      metadata: item.metadata,
+      providerItem: item.providerItem,
       createdAt,
-    ) as ItemRow;
+    })
+    .returning()
+    .get();
+
+  if (!row) {
+    throw new Error("The item wasn't saved");
+  }
 
   return toStoredItem(row);
 }
 
 function toStoredItem(row: ItemRow): StoredItem {
-  // Storage trusts rows it wrote itself, so the cast restores the union SQL can't express.
+  // Storage trusts rows it wrote itself, so the cast restores the union a column can't express.
   return {
-    itemId: row.item_id,
-    runIndex: row.run_index,
-    turnIndex: row.turn_index,
-    createdAt: row.created_at,
+    itemId: row.itemId,
+    runIndex: row.runIndex,
+    turnIndex: row.turnIndex,
+    createdAt: row.createdAt,
     kind: row.kind,
-    ...(row.call_item_id !== null && { callItemId: row.call_item_id }),
-    content: fromJson(row.content),
-    metadata: fromJson(row.metadata),
-    providerItem: fromJson(row.provider_item),
+    ...(row.callItemId !== null && { callItemId: row.callItemId }),
+    content: row.content,
+    metadata: row.metadata,
+    providerItem: row.providerItem,
   } as StoredItem;
-}
-
-/** Runs fn between BEGIN and COMMIT; any error rolls everything back. fn must not await. */
-function transaction<T>(db: DatabaseSync, fn: () => T): T {
-  // IMMEDIATE takes the write lock now, so another writer can't slip in halfway.
-  db.exec("BEGIN IMMEDIATE");
-
-  try {
-    const result = fn();
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
-}
-
-/** Absent payloads are SQL NULL. */
-function toJson(value: unknown): string | null {
-  return value == null ? null : JSON.stringify(value);
-}
-
-function fromJson(text: string | null): unknown {
-  return text === null ? null : JSON.parse(text);
-}
-
-function sqliteCode(error: unknown): number | undefined {
-  return (error as { errcode?: number }).errcode;
 }
 
 function now(): string {

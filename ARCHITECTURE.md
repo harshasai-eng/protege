@@ -438,30 +438,69 @@ at compile time. Opaque provider data is outside that guarantee.
 ## Storage
 
 Storage keeps everything except artifacts in one SQLite file,
-`<home>/protege.db`, through `node:sqlite` and hand-written SQL. Every value
-is a bound parameter.
+`<home>/protege.db`, through `node:sqlite` and Drizzle ORM. The tables are
+defined in TypeScript in `storage/schema.ts`, so every query is checked
+against them at compile time and returns typed rows. Every value is a bound
+parameter. Drizzle's `node:sqlite` driver exists only in its 1.0 release
+candidate, so `drizzle-orm` and `drizzle-kit` are pinned to exactly
+`1.0.0-rc.6`; moving to 1.0 final may need small changes. `drizzle-kit`
+lists an optional peer on an older `oxc-parser`, so `package.json`
+overrides it with the version the architecture test uses. Stable Drizzle
+supports better-sqlite3, a native module we chose not to ship.
 Domains contain sessions, sessions contain runs, and runs contain items;
 foreign keys enforce that nesting.
 
 Columns that identify or connect rows are fixed: IDs, session and run,
 turn, kind, timestamps and a tool output's `call_item_id`. Variable
 payloads (content, metadata, provider items, a session's prompt and tasks)
-are JSON text, and NULL when absent. Provider data must be JSON-compatible;
-the adapter is responsible for that.
+are JSON text, and NULL when absent; Drizzle's JSON columns serialize them.
+Provider data must be JSON-compatible; the adapter is responsible for that.
+An item's content and metadata depend on its kind, which a column can't
+express, so storage casts a row to the per-kind `StoredItem` union on read.
+Domain names are unique ignoring case through a unique index on
+`name COLLATE NOCASE`, and lookups compare with `COLLATE NOCASE`, since
+Drizzle can't put a collation on a column.
 
 Items share one ID sequence across sessions, assigned by SQLite. Item order
 is `item_id` order: IDs only grow and are never reused because history is
 append-only.
 
-`Storage` returns promises but runs SQL synchronously. A transaction runs
-from `BEGIN IMMEDIATE` to `COMMIT` with no `await` in between and rolls
-back on any error, so a save is all or nothing. `beginRun` saves a new
-session, its run and the user's message in one transaction.
+`Storage` returns promises but runs SQL synchronously, through the driver's
+synchronous `.run()`, `.get()` and `.all()`. A transaction runs from
+`BEGIN IMMEDIATE` (`behavior: "immediate"`) to `COMMIT` with no `await` in
+between and rolls back on any error, so a save is all or nothing; for a
+synchronous driver Drizzle's types reject an async transaction callback, so
+the compiler enforces that. One connection serves the whole engine, so an
+`await` inside a transaction would let other work's statements join it.
+`beginRun` saves a new session, its run and the user's message in one
+transaction. Drizzle wraps a failed query's error, so SQLite's own error is
+its `cause`.
 
-Only `prepareDatabase` creates the database. It records the schema version
-in `PRAGMA user_version` in the same transaction as the schema and refuses
-a newer version. `openStorage` opens an existing database and never creates
-one. Storage enforces integrity, not product limits: session rejects a
+The schema changes through migrations. Edit `schema.ts`, then run
+`npm run db:generate`: `drizzle-kit` compares it with the last migration's
+snapshot and writes the next migration's SQL to `storage/migrations/`, one
+folder per migration, committed with the code. A migration is never edited
+once released; a change is a new one. A new database replays every
+migration from empty, so new and upgraded databases are built the same way.
+Drizzle records applied migrations in `__drizzle_migrations` inside
+`protege.db`. History is linear, so comparing how many migrations the
+database has applied with how many this Protege knows says whether it's
+behind, current or ahead.
+
+Only `prepareDatabase` creates or changes the database, and only the
+installer calls it. It refuses a database that's ahead (made by a newer
+Protege), changing nothing. A database that's behind and has migrations
+applied is first copied with `VACUUM INTO` to `protege.db.<applied>.bak`,
+which replaces a leftover from a failed attempt and is never deleted
+automatically; it can't run inside a transaction, so it comes first. Then
+Drizzle's migrator applies every missing migration in one transaction, so a
+failure leaves the database as it was. Run one installer at a time. A
+running Protege keeps working through an additive migration; a destructive
+one would need Protege stopped first. `checkDatabase` opens the file
+read-only and compares the counts. `openStorage` opens an existing database
+and never creates one. A build for distribution must copy
+`storage/migrations/`, since `tsc` copies only TypeScript. A database made
+before Drizzle has no migrations table; delete it and run the installer. Storage enforces integrity, not product limits: session rejects a
 message over 100,000 characters with `too_long` before anything is saved.
 
 Artifacts are files under `<home>/artifacts/<session>/`, one per tool call,

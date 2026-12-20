@@ -85,7 +85,7 @@ test("saves nothing when any insert fails", async () => {
   // No domain 999, so the session insert fails its foreign key.
   await expect(
     storage.beginRun({ sessionId: "s1", newSession: await newSession("s1", 999), message: userMessage("Hello") }),
-  ).rejects.toThrow("FOREIGN KEY");
+  ).rejects.toMatchObject({ cause: { message: expect.stringContaining("FOREIGN KEY") } });
 
   expect(await storage.listItems("s1")).toEqual([]);
 
@@ -263,9 +263,45 @@ test("a database is a problem when missing, behind or ahead, and fine when curre
 
   storage.close();
   const db = new DatabaseSync(join(home, "protege.db"));
-  db.exec("PRAGMA user_version = 99");
+  // A migration this Protege doesn't know: the database is ahead of it.
+  db.exec("INSERT INTO __drizzle_migrations (hash, created_at) VALUES ('future', 0)");
   db.close();
   storage = await openStorage(home);
 
   expect(await checkDatabase(home)).toBe("The database was made by a newer Protege. Update Protege.");
+});
+
+test("prepareDatabase builds a new database from the migrations, and a second run changes nothing", async () => {
+  const fresh = await mkdtemp(join(tmpdir(), "protege-storage-"));
+
+  try {
+    await prepareDatabase(fresh);
+    expect(await checkDatabase(fresh)).toBeNull();
+
+    const db = new DatabaseSync(join(fresh, "protege.db"), { readOnly: true });
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
+    const applied = db.prepare("SELECT count(*) AS count FROM __drizzle_migrations").get();
+    db.close();
+
+    expect(tables.map((table) => table.name)).toEqual(["__drizzle_migrations", "domains", "items", "runs", "sessions"]);
+    expect(applied).toEqual({ count: 1 });
+
+    // Already current: no backup, nothing applied again.
+    await prepareDatabase(fresh);
+    expect(await readdir(fresh)).toEqual(["protege.db"]);
+  } finally {
+    await rm(fresh, { recursive: true, force: true });
+  }
+});
+
+test("prepareDatabase refuses a database made by a newer Protege, changing nothing", async () => {
+  storage.close();
+  const db = new DatabaseSync(join(home, "protege.db"));
+  db.exec("INSERT INTO __drizzle_migrations (hash, created_at) VALUES ('future', 0)");
+  db.close();
+
+  await expect(prepareDatabase(home)).rejects.toThrow("made by a newer Protege");
+  expect(await readdir(home)).toEqual(["protege.db"]);
+
+  storage = await openStorage(home);
 });
