@@ -337,6 +337,18 @@ test("ask_user asks, and gives the model each question with its answer", async (
   expect(context.ask).toHaveBeenCalledWith({ kind: "questions", questions });
 });
 
+test("ask_user tells the model which questions the user skipped", async () => {
+  const context = fakeContext({ mode: "ask", answer: { kind: "questions", answers: [null, "A table"] } });
+  const questions = [
+    { question: "Which quarter?", options: ["Q3", "Q4"] },
+    { question: "What format?", options: ["A table", "A chart"] },
+  ];
+
+  expect((await runTool(call("ask_user", { questions }), context)).output).toBe(
+    "Which quarter?\nAnswer: (skipped by the user)\n\nWhat format?\nAnswer: A table",
+  );
+});
+
 test("ask_user takes one to four questions, each with two to four options", async () => {
   const question = { question: "Which?", options: ["a", "b"] };
   const context = fakeContext();

@@ -176,9 +176,10 @@ and receives `runTool` as a dependency, like `callModel`.
 Session tools work through `ToolContext` rather than the workspace, so they
 are reads: allowed in every mode and never gated. `update_tasks` replaces the
 whole task list; session saves it and emits `tasks_updated`. `ask_user` asks
-one to four questions with two to four options each. `submit_plan` asks the
-user to approve the plan the model has just written as an assistant item; it
-works in any mode. Approval switches to the mode the user picks, saved and
+one to four questions with two to four options each; the answer has one entry
+per question, `null` for one the user skipped, which the model sees as
+skipped. `submit_plan` asks the user to approve the plan the model has just
+written as an assistant item; it works in any mode. Approval switches to the mode the user picks, saved and
 emitted as `mode_changed`, from the next tool batch; a decline returns the
 feedback. Only interactive sessions ask the user, so workers and sub-agents
 are not offered `ask_user` or `submit_plan` and refuse `setMode`. `runTool`
@@ -720,6 +721,41 @@ asks how it went (1 it worked, 2 it didn't, Enter to keep it open) and for an
 optional note, finishes the session and leaves; `/exit` or Ctrl-D leaves it
 open to resume. Ctrl-C cancels a run and drops a pending question; a second
 Ctrl-C, or one at the prompt, leaves at once, leaving the session open.
+
+### Planned interface (Ink)
+
+The readline transcript will be replaced by an Ink interface, designed screen
+by screen before building (the canvas holds the mockups). It still imports
+only `api`. Ink renders React components to the terminal: finished output goes
+into `<Static>` and stays in scrollback, and only the live area (tasks,
+spinner or request, input, footer) is redrawn. JSX needs a transform, so `bin`
+runs the CLI through `tsx` in development, and it is compiled for
+distribution. Colors are the terminal's named colors, so they suit both light
+and dark themes: cyan for Protege, yellow for attention, green and red for
+results, and dim for detail.
+
+- **Launch.** If not ready, the problems print as plain text and it exits.
+  Otherwise a centered welcome screen shows the PROTEGE wordmark (Outfit
+  SemiBold pre-rendered into braille, filled with cyan once on launch), the
+  tagline, and a session picker. "New session" leads to a domain picker in the
+  same place. Each picker puts "New …" first, scrolls 8 rows with bare
+  "↑ more" / "↓ more", and starts on "New session" or the most recent domain.
+- **Chat.** A header (`protege`, then the domain and folder) opens the
+  transcript. Replies render from Markdown. Each tool call is one line (`✓`,
+  `✗` or `●` with its title) plus the first two lines of output, dimmed. While
+  a run works, the unfinished task checklist sits above the spinner: braille
+  wings beating in cyan, "Working…" shimmering in cyan, the elapsed time, and
+  "esc to stop". Shift+Tab changes the mode.
+- **Requests** replace the spinner with one prompt in a gray rounded box,
+  titled with the wings at rest. Approval shows at most four detail lines.
+  Free-text choices open a one-line input in the box. Esc answers "no" rather
+  than stopping the run: approval declines, a plan isn't approved, and
+  questions are skipped. ←/→ move between questions. Ctrl-C still stops the
+  run.
+- **Leaving.** `/finish` asks how it went (It worked / It didn't work / Keep
+  it open), then for an optional note, finishes and exits. `/exit` leaves
+  silently. Ctrl-C at idle shows "Press Ctrl-C again to exit" for about two
+  seconds.
 
 ## Naming
 

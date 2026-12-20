@@ -129,7 +129,8 @@ export type UserAnswer =
   | { kind: "approval"; approved: true }
   | { kind: "plan"; approved: true; mode: Exclude<Mode, "plan"> }
   | { kind: "approval" | "plan"; approved: false; feedback?: string }
-  | { kind: "questions"; answers: string[] };
+  // One entry per question, in order; null means the user skipped that question.
+  | { kind: "questions"; answers: (string | null)[] };
 
 export type ApiErrorCode =
   | "not_ready"

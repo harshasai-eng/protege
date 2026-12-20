@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { declinedText, planApprovedText } from "../prompts/index.ts";
+import { declinedText, planApprovedText, SKIPPED_ANSWER } from "../prompts/index.ts";
 import { defineTool, type Tool } from "./define.ts";
 
 const readArtifact = defineTool({
@@ -58,7 +58,8 @@ const askUser = defineTool({
   name: "ask_user",
   description:
     "Asks the user one to four questions and waits for the answers. Give each question two to four " +
-    "likely options; the user can also answer in their own words. Ask only what you can't find out yourself.",
+    "likely options; the user can also answer in their own words, or skip a question. Ask only what you " +
+    "can't find out yourself.",
   effect: "read",
   overflow: "error",
   needsUser: true,
@@ -83,7 +84,7 @@ const askUser = defineTool({
     }
 
     const output = args.questions
-      .map(({ question }, index) => `${question}\nAnswer: ${answer.answers[index]}`)
+      .map(({ question }, index) => `${question}\nAnswer: ${answer.answers[index] ?? SKIPPED_ANSWER}`)
       .join("\n\n");
 
     return { output, error: null, image: null };

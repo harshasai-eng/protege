@@ -139,6 +139,9 @@ export function cutNote(name: string): string {
 
 export const PLAN_MODE_BLOCKED = "Not run: Plan mode doesn't allow changing files.";
 
+/** Stands in for the answer to a question the user skipped. */
+export const SKIPPED_ANSWER = "(skipped by the user)";
+
 /** The output of a call the user declined, with their reason if they gave one. */
 export function declinedText(feedback?: string): string {
   return feedback ? `The user declined this call: ${feedback}` : "The user declined this call.";

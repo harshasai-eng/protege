@@ -560,6 +560,38 @@ test("an answer that doesn't fit is refused, and the request keeps waiting", asy
   expect(saved[2]).toMatchObject({ kind: "tool_output", content: { output: "declined" } });
 });
 
+test("a questions answer needs one entry per question, and a skipped question counts as one", async () => {
+  const questions = [
+    { question: "Which quarter?", options: ["Q3", "Q4"] },
+    { question: "What format?", options: ["A table", "A chart"] },
+  ];
+  const questionsTool: RunTool = async (call, context) => {
+    toolCalls.push(call);
+    const answer = await context.ask({ kind: "questions", questions });
+    return { output: JSON.stringify(answer), error: null, image: null };
+  };
+  const session = await startSession(model(callTools("ask_user"), text("Done")), questionsTool);
+  let refusal: unknown;
+
+  await session.run("Make the report", (event) => {
+    if (event.kind !== "request") return;
+
+    session
+      .respond(event.callItemId, { kind: "questions", answers: ["Q4"] })
+      .catch((error: unknown) => {
+        refusal = error;
+        return session.respond(event.callItemId, { kind: "questions", answers: [null, "A table"] });
+      });
+  });
+
+  expect(refusal).toMatchObject({ code: "invalid_request" });
+  const saved = await savedItems(session.info.id);
+  expect(saved[2]).toMatchObject({
+    kind: "tool_output",
+    content: { output: JSON.stringify({ kind: "questions", answers: [null, "A table"] }) },
+  });
+});
+
 test("an answer for a call that isn't waiting is ignored", async () => {
   const session = await startSession(model(text("Hi")));
 
