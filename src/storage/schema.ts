@@ -32,7 +32,7 @@ export const sessions = sqliteTable("sessions", {
   mode: text("mode").$type<Mode>().notNull(),
   tasks: text("tasks", { mode: "json" }).$type<Task[]>().notNull(),
   prompt: text("prompt", { mode: "json" }).$type<SessionPrompt>().notNull(),
-  closedAt: text("closed_at"),
+  finishedAt: text("finished_at"),
   outcome: text("outcome", { mode: "json" }).$type<SessionResult>(),
 });
 

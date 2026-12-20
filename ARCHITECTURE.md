@@ -330,15 +330,15 @@ the assistant's answer. A follow-up starts a new run at turn one.
    A completed run needs no stopped item.
 
 A model can finish generating while the run continues. A run can finish
-while the session stays open. Marking an interactive session records its
-outcome and closes it. Releasing it allows a later resume. Resume repairs
+while the session stays open. Finishing an interactive session records its
+outcome and finishes it for good. Releasing it allows a later resume. Resume repairs
 unfinished runs before returning the opening snapshot.
 
 `resumeSession` holds the session first, then reads it once: while it holds,
 nothing else can change it, so there's no gap between checking and acting.
 `holdSession` knows nothing about sessions, so an ID that isn't resumable is
 held for a moment and released. A session that doesn't exist, isn't
-interactive, is closed, or belongs to another workspace fails with
+interactive, is finished, or belongs to another workspace fails with
 `not_found`; one held by a live process fails with `in_use`. Any failure after
 the hold releases it before the error passes on. An unfinished run, left by
 a crash or Ctrl-C, ends the way a stop would have: every unanswered call gets
@@ -351,6 +351,17 @@ compaction, and `info.items` holds those items as the client sees them live. A n
 implementation; only their starting state differs.
 
 Workers run once in Auto mode without user requests or resume.
+
+`Session.finish(outcome, note?)` records how an interactive session went, for
+learning later, and finishes it: a finished session is never listed or
+resumed again. It is refused with `invalid_request` for a worker or sub-agent,
+before the first run, after release, and while a run is going, since
+finishing work in progress is almost certainly a mistake; the client cancels
+first if it means it. The note is trimmed, a blank one is none, and one over
+2,000 characters is `too_long`, with nothing saved. Finishing refuses new work
+while it saves; if the save fails, the session stays open and held so it can
+be tried again. Then it lets go exactly as release does. Storage's
+`finishSession` sets `finished_at` and the outcome only on an open session.
 
 `Session.release()` refuses new work at once, cancels a run that's going,
 waits for it to end and save its end, then lets go of the hold. After that
@@ -617,7 +628,7 @@ the TypeScript directly, stripping the types, so there is no build step;
 workspace. It checks readiness before reading any input and prints each
 problem. If the folder has open sessions it lists them, most recently active
 first: a number resumes one, showing its last run with your messages and how
-many came before, and Enter starts a new session. A session in use, or closed
+many came before, and Enter starts a new session. A session in use, or finished
 since the list was made, is reported and the list asked again. A new session
 lists the domains: a number picks one, a name picks the domain with that name
 ignoring case or creates it.
@@ -633,8 +644,10 @@ clears and knowledge. Requests are asked in the terminal while the run waits,
 and re-asked until the input fits, so `respond` always gets a valid answer.
 Approval takes y or n, or text, which declines with it as feedback; a
 question takes an option's number or free text; a plan takes 1 (Ask), 2
-(Auto), n, or feedback. `/mode` changes the mode between runs, and `/exit`
-or Ctrl-D leaves. Ctrl-C cancels a run and drops a pending question; a second
+(Auto), n, or feedback. `/mode` changes the mode between runs. `/finish`
+asks how it went (1 it worked, 2 it didn't, Enter to keep it open) and for an
+optional note, finishes the session and leaves; `/exit` or Ctrl-D leaves it
+open to resume. Ctrl-C cancels a run and drops a pending question; a second
 Ctrl-C, or one at the prompt, leaves at once, leaving the session open.
 
 ## Naming

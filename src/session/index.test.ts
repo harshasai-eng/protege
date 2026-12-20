@@ -1026,15 +1026,15 @@ test("only an open interactive session from this folder can be resumed, and a re
   await runToEnd(worker, "Do it");
   await worker.release();
 
-  const closed = await sessionThatRan(text("Hi"));
-  sql(`UPDATE sessions SET closed_at = '2026-01-01' WHERE session_id = '${closed}'`);
+  const finished = await sessionThatRan(text("Hi"));
+  sql(`UPDATE sessions SET finished_at = '2026-01-01' WHERE session_id = '${finished}'`);
 
   const elsewhere = await sessionThatRan(text("Hi"));
 
   for (const [id, workspaceId] of [
     ["no-such-session", home],
     [worker.info.id, home],
-    [closed, home],
+    [finished, home],
     [elsewhere, "/another/folder"],
   ] as const) {
     await expect(resumeLiveSession(deps(model(text("Hi"))), { id, workspaceId })).rejects.toMatchObject({ code: "not_found" });
@@ -1092,4 +1092,83 @@ test("resume replaces a prompt saved by another version of Protege", async () =>
 
   expect((await storage.getSession(id))?.prompt.protegeVersion).toBe("0.0.1-test");
   expect(requests[0]?.prompt.protegeVersion).toBe("0.0.1-test");
+});
+
+test("finish records how it went, finishes the session and lets go; it's then neither listed nor resumable", async () => {
+  const session = await startSession(model(text("Hi")));
+  await runToEnd(session, "Hello");
+
+  await session.finish("success", "  The bank feed was a day late  ");
+
+  expect(await storage.getSession(session.info.id)).toMatchObject({
+    finishedAt: expect.any(String),
+    outcome: { outcome: "success", note: "The bank feed was a day late" },
+  });
+  expect(heldSessions()).toEqual([]);
+  await expect(session.run("Again", () => {})).rejects.toMatchObject({ code: "invalid_request" });
+  await expect(session.finish("success")).rejects.toMatchObject({ code: "invalid_request" });
+  expect(await storage.listOpenSessions(home)).toEqual([]);
+  await expect(resumeLiveSession(deps(model(text("Hi"))), { id: session.info.id, workspaceId: home })).rejects.toMatchObject({
+    code: "not_found",
+  });
+});
+
+test("a blank note is saved as no note", async () => {
+  const session = await startSession(model(text("Hi")));
+  await runToEnd(session, "Hello");
+
+  await session.finish("failure", "   ");
+
+  expect((await storage.getSession(session.info.id))?.outcome).toEqual({ outcome: "failure", note: null });
+});
+
+test("finish is refused for a worker, before the first run, during a run, and after release", async () => {
+  const domain = await storage.findDomain("Work");
+  if (!domain) throw new Error("domain was not saved");
+
+  const worker = createLiveSession(deps(model(text("Done"))), { domain, workspaceId: home, kind: "worker" });
+  await runToEnd(worker, "Do it");
+  await expect(worker.finish("success")).rejects.toMatchObject({ code: "invalid_request" });
+
+  const fresh = await startSession(model(text("Hi")));
+  await expect(fresh.finish("success")).rejects.toMatchObject({ code: "invalid_request" });
+
+  let during!: Promise<void>;
+  let session!: Session;
+  session = await startSession(
+    model(async () => {
+      during = session.finish("success");
+      return text("Hi");
+    }),
+  );
+  await runToEnd(session, "Hello");
+  await expect(during).rejects.toMatchObject({ code: "invalid_request" });
+
+  await session.release();
+  await expect(session.finish("success")).rejects.toMatchObject({ code: "invalid_request" });
+  expect((await storage.getSession(session.info.id))?.finishedAt).toBeNull();
+});
+
+test("a note over 2,000 characters is too long, and the session stays open", async () => {
+  const session = await startSession(model(text("Hi")));
+  await runToEnd(session, "Hello");
+
+  await expect(session.finish("success", "x".repeat(2001))).rejects.toMatchObject({ code: "too_long" });
+
+  expect((await storage.getSession(session.info.id))?.finishedAt).toBeNull();
+  expect(heldSessions()).toEqual([session.info.id]);
+  await session.finish("success", "x".repeat(2000));
+});
+
+test("if finishing can't be saved, the session stays open and held, and can carry on", async () => {
+  const session = await startSession(model(text("Hi")));
+  await runToEnd(session, "Hello");
+  vi.spyOn(storage, "finishSession").mockRejectedValueOnce(new Error("disk full"));
+
+  await expect(session.finish("success")).rejects.toThrow("disk full");
+
+  expect(heldSessions()).toEqual([session.info.id]);
+  await runToEnd(session, "Still here");
+  await session.finish("success");
+  expect((await storage.getSession(session.info.id))?.finishedAt).toEqual(expect.any(String));
 });

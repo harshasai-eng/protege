@@ -324,6 +324,9 @@ test("prepareDatabase upgrades an older database, keeping its data and a backup 
     const before = new DatabaseSync(join(old, "protege.db"));
     migrate(drizzle({ client: before }), { migrationsFolder: firstOnly });
     before.exec("INSERT INTO domains (name, created_at) VALUES ('Work', '2026-01-01')");
+    // A session it had already closed, under the column's old name.
+    before.exec(`INSERT INTO sessions (session_id, domain_id, workspace_id, kind, created_at, last_active_at, title, mode, tasks, prompt, closed_at)
+      VALUES ('s1', 1, '/w', 'interactive', '2026-01-01', '2026-01-01', 'Old', 'ask', '[]', '{}', '2026-01-02')`);
     before.close();
 
     expect(await checkDatabase(old)).toBe("The database needs updating. Run npm run installer.");
@@ -339,6 +342,11 @@ test("prepareDatabase upgrades an older database, keeping its data and a backup 
     };
 
     expect(tablesIn("protege.db")).toEqual({ holds: true, domains: [{ name: "Work" }] });
+
+    // The rename kept the data: the session is still finished, now under finished_at.
+    const after = new DatabaseSync(join(old, "protege.db"), { readOnly: true });
+    expect(after.prepare("SELECT finished_at FROM sessions").get()).toEqual({ finished_at: "2026-01-02" });
+    after.close();
     // The backup is the database from just before the update: the data, and no holds table yet.
     expect(tablesIn("protege.db.1.bak")).toEqual({ holds: false, domains: [{ name: "Work" }] });
   } finally {
@@ -445,10 +453,10 @@ test("lists this folder's open interactive sessions, most recently active first"
     await start("newer", "2026-01-02T00:00:00Z");
     await start("worker", "2026-01-03T00:00:00Z", { kind: "worker" });
     await start("elsewhere", "2026-01-04T00:00:00Z", { workspaceId: "/elsewhere" });
-    await start("closed", "2026-01-05T00:00:00Z");
+    await start("finished", "2026-01-05T00:00:00Z");
 
     const db = new DatabaseSync(join(home, "protege.db"));
-    db.exec("UPDATE sessions SET closed_at = '2026-01-06' WHERE session_id = 'closed'");
+    db.exec("UPDATE sessions SET finished_at = '2026-01-06' WHERE session_id = 'finished'");
     db.close();
 
     expect(await storage.listOpenSessions("/workspace")).toEqual([
@@ -476,7 +484,7 @@ test("getSession reads a saved session back, and knows when a run was left unfin
     mode: "ask",
     tasks: [],
     prompt: session.prompt,
-    closedAt: null,
+    finishedAt: null,
     outcome: null,
     unfinishedRun: 1,
   });
@@ -544,4 +552,15 @@ test("a compaction that kept nothing starts the list itself", async () => {
   await storage.addItems("s1", 1, [compaction([]), reply("Two")]);
 
   expect((await storage.listItemsSinceCompaction("s1")).map((item) => item.kind)).toEqual(["compaction", "assistant"]);
+});
+
+test("finishSession records the outcome and when, once, and only for a session that exists", async () => {
+  await storage.beginRun({ sessionId: "s1", newSession: await newSession("s1"), message: userMessage("Hi") });
+
+  await storage.finishSession("s1", { outcome: "success", note: "Done" });
+
+  expect(await storage.getSession("s1")).toMatchObject({ finishedAt: expect.any(String), outcome: { outcome: "success", note: "Done" } });
+  await expect(storage.finishSession("s1", { outcome: "failure", note: null })).rejects.toThrow("isn't open");
+  await expect(storage.finishSession("missing", { outcome: "success", note: null })).rejects.toThrow("isn't open");
+  expect((await storage.getSession("s1"))?.outcome).toEqual({ outcome: "success", note: "Done" });
 });

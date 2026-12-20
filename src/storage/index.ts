@@ -184,13 +184,14 @@ export interface Storage {
    *  Call before saving, reading or repairing a session */
   holdSession(id: string): Promise<boolean>;
 
-  /** Any saved session, closed ones and sub-agents included (the caller checks); none = no such id */
+  /** Any saved session, finished ones and sub-agents included (the caller checks); none = no such id */
   getSession(id: string): Promise<SessionRow | null>;
 
   /** Saves what changed. Only for a saved session: before its first run, pass them in beginRun's newSession */
   updateSession(id: string, changes: SessionChanges): Promise<void>;
 
-  closeSession(id: string, outcome: SessionResult): Promise<void>;
+  /** Records how an open session went and finishes it; fails if it isn't open */
+  finishSession(id: string, result: SessionResult): Promise<void>;
 
   /** Lets go of the session. Never fails; does nothing if this client doesn't hold it */
   releaseSession(id: string): Promise<void>;
@@ -260,7 +261,7 @@ export type SessionRow = {
   mode: Mode;
   tasks: Task[];
   prompt: SessionPrompt;
-  closedAt: string | null;
+  finishedAt: string | null;
   outcome: SessionResult | null;
   unfinishedRun: number | null;
 };
@@ -507,7 +508,7 @@ class SqliteStorage implements Storage {
       })
       .from(sessions)
       .innerJoin(domains, eq(domains.domainId, sessions.domainId))
-      .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.kind, "interactive"), isNull(sessions.closedAt)))
+      .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.kind, "interactive"), isNull(sessions.finishedAt)))
       .orderBy(desc(sessions.lastActiveAt), desc(sessions.createdAt))
       .all();
 
@@ -550,7 +551,7 @@ class SqliteStorage implements Storage {
       mode: session.mode,
       tasks: session.tasks,
       prompt: session.prompt,
-      closedAt: session.closedAt,
+      finishedAt: session.finishedAt,
       outcome: session.outcome,
       unfinishedRun: unfinished?.runIndex ?? null,
     };
@@ -576,6 +577,19 @@ class SqliteStorage implements Storage {
     const since = this.db.select().from(items).where(and(ofSession, gte(items.itemId, latest.itemId))).orderBy(items.itemId).all();
 
     return [...kept, ...since].map(toStoredItem);
+  }
+
+  async finishSession(id: string, result: SessionResult): Promise<void> {
+    // Only an open session can finish; finishedAt IS NULL makes a second finish change nothing.
+    const finished = this.db
+      .update(sessions)
+      .set({ finishedAt: now(), outcome: result })
+      .where(and(eq(sessions.sessionId, id), isNull(sessions.finishedAt)))
+      .run();
+
+    if (finished.changes === 0) {
+      throw new Error(`Session ${id} isn't open`);
+    }
   }
 
   async holdSession(id: string): Promise<boolean> {
@@ -615,7 +629,6 @@ class SqliteStorage implements Storage {
     this.sqlite.close();
   }
 
-  async closeSession(id: string, outcome: SessionResult): Promise<void> { throw new Error("not built yet"); }
 
   async saveArtifact(sessionId: string, callItemId: number, ext: string, bytes: Uint8Array): Promise<string> {
     const name = artifactName(callItemId, ext);

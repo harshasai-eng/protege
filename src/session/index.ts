@@ -61,6 +61,9 @@ const MAX_TURNS = 50;
 /** The longest message a run accepts. It also bounds the message a compaction keeps. */
 const MAX_MESSAGE_CHARS = 100_000;
 
+/** The longest note finish accepts: a sentence or two on how it went, for learning. */
+const MAX_NOTE_CHARS = 2000;
+
 export type SessionDependencies = {
   paths: ProtegePaths;
   version: string;
@@ -420,6 +423,17 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
     }
   }
 
+  /** After release or finish: drops the hold and tells the engine. An unsaved session was never held; a sub-agent never is. */
+  async function letGo() {
+    if (saved && options.kind !== "subagent") {
+      await deps.storage.releaseSession(id);
+    }
+
+    if (options.kind !== "subagent") {
+      options.onRelease?.();
+    }
+  }
+
   /** Saves the mode, once the session itself is saved; until then beginRun saves it. */
   async function changeMode(next: Mode) {
     if (saved) {
@@ -464,7 +478,6 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
       entry.resolve(answer);
     },
 
-    async mark() { throw new Error("not built yet"); },
     async release() {
       if (released) {
         return;
@@ -474,15 +487,42 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
       released = true;
       controller?.abort();
       await runFinished;
+      await letGo();
+    },
 
-      // An unsaved session was never held; a sub-agent never is.
-      if (saved && options.kind !== "subagent") {
-        await deps.storage.releaseSession(id);
+    async finish(outcome, note) {
+      refuseIfReleased();
+
+      if (options.kind !== "interactive") {
+        throw new ApiError("invalid_request", "Only an interactive session can be finished");
       }
 
-      if (options.kind !== "subagent") {
-        options.onRelease?.();
+      if (!saved) {
+        throw new ApiError("invalid_request", "There's nothing to finish yet: the session hasn't run");
       }
+
+      // Finishing while it works is almost certainly a mistake; the client cancels first if it means it.
+      if (controller) {
+        throw new ApiError("invalid_request", "A run is going; cancel it first");
+      }
+
+      const text = note?.trim() || null;
+
+      if (text !== null && text.length > MAX_NOTE_CHARS) {
+        throw new ApiError("too_long", `The note is ${text.length} characters; the limit is ${MAX_NOTE_CHARS}`);
+      }
+
+      // Refuse new work while it's saved; if the save fails, the session stays open and held, to try again.
+      released = true;
+
+      try {
+        await deps.storage.finishSession(id, { outcome, note: text });
+      } catch (error) {
+        released = false;
+        throw error;
+      }
+
+      await letGo();
     },
   };
 }
@@ -521,7 +561,7 @@ export async function resumeLiveSession(deps: SessionDependencies, options: Resu
     // Read once, while holding, so nothing can change it underneath us.
     const row = await storage.getSession(options.id);
 
-    if (!row || row.kind !== "interactive" || row.closedAt !== null || row.workspaceId !== options.workspaceId) {
+    if (!row || row.kind !== "interactive" || row.finishedAt !== null || row.workspaceId !== options.workspaceId) {
       throw new ApiError("not_found", "There's no open session with that ID in this folder");
     }
 

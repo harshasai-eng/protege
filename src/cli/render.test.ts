@@ -4,6 +4,7 @@ import type { RunEvent } from "../api/index.ts";
 import {
   parseApproval,
   parseMode,
+  parseOutcome,
   parsePlanAnswer,
   parseQuestionAnswer,
   pickDomain,
@@ -100,6 +101,13 @@ describe("answering", () => {
     expect(parsePlanAnswer("n")).toEqual({ kind: "plan", approved: false });
     expect(parsePlanAnswer("skip step 3")).toEqual({ kind: "plan", approved: false, feedback: "skip step 3" });
     expect(parsePlanAnswer("")).toBeNull();
+  });
+
+  test("how a session went: 1 it worked, 2 it didn't, nothing to back out, anything else asks again", () => {
+    expect(parseOutcome("1")).toBe("success");
+    expect(parseOutcome(" 2 ")).toBe("failure");
+    expect(parseOutcome("")).toBe("back");
+    expect(parseOutcome("yes")).toBeNull();
   });
 
   test("a mode", () => {

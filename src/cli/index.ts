@@ -6,6 +6,7 @@ import {
   modeName,
   parseApproval,
   parseMode,
+  parseOutcome,
   parsePlanAnswer,
   parseQuestionAnswer,
   pickDomain,
@@ -47,7 +48,7 @@ async function chat(): Promise<void> {
   const workspaceId = process.cwd();
   const session = await openSession(workspaceId);
   const { domain, mode } = session.info;
-  console.log(dim(`${domain} · ${workspaceId} · ${modeName(mode)} mode. /mode ask|plan|auto to switch, /exit to leave.`));
+  console.log(dim(`${domain} · ${workspaceId} · ${modeName(mode)} mode. /mode ask|plan|auto to switch, /finish to wrap up, /exit to leave.`));
 
   // Whether a run is going, whether it's been asked to stop, and the question it's waiting on.
   let running = false;
@@ -82,6 +83,29 @@ async function chat(): Promise<void> {
     }
   }
 
+  /** Asks how it went and for a note, then finishes the session for good. false = it stays open. */
+  async function finish(): Promise<boolean> {
+    const never = new AbortController().signal;
+    const outcome = await askUntil("This finishes the session for good. How did it go? 1 it worked, 2 it didn't, Enter to keep it open: ", parseOutcome, never);
+
+    if (outcome === "back") {
+      return false;
+    }
+
+    const note = await terminal.question("Anything to note for next time? (Enter to skip): ");
+
+    try {
+      await session.finish(outcome, note);
+      console.log("Finished.");
+      return true;
+    } catch (error) {
+      // Nothing run yet, or a note that's too long: the session stays open.
+      if (!(error instanceof ApiError)) throw error;
+      console.log(warn(error.message));
+      return false;
+    }
+  }
+
   for (;;) {
     const line = (await terminal.question("> ")).trim();
 
@@ -91,6 +115,13 @@ async function chat(): Promise<void> {
 
     if (line === "/exit") {
       break;
+    }
+
+    if (line === "/finish") {
+      if (await finish()) {
+        break;
+      }
+      continue;
     }
 
     if (line.startsWith("/mode")) {
@@ -161,7 +192,7 @@ async function openSession(workspaceId: string): Promise<Session> {
 
         return session;
       } catch (error) {
-        // Open in another terminal, or closed since the list was made: pick again.
+        // Open in another terminal, or finished since the list was made: pick again.
         if (!(error instanceof ApiError && (error.code === "in_use" || error.code === "not_found"))) throw error;
         console.log(warn(error.message));
       }

@@ -1,5 +1,5 @@
 import { styleText } from "node:util";
-import type { ClientItem, Domain, Mode, RunEvent, RunStopReason, SessionSummary, Task, UserAnswer } from "../api/index.ts";
+import type { ClientItem, Domain, Mode, RunEvent, RunStopReason, SessionOutcome, SessionSummary, Task, UserAnswer } from "../api/index.ts";
 
 /** How many lines of a tool's output the transcript shows. */
 const OUTPUT_LINES = 3;
@@ -84,6 +84,16 @@ const STOP_REASONS: Record<RunStopReason, string> = {
 
 export function modeName(mode: Mode): string {
   return mode === "ask" ? "Ask" : mode === "plan" ? "Plan" : "Auto";
+}
+
+/** 1 it worked, 2 it didn't; nothing typed backs out and keeps the session open. none = neither, so ask again */
+export function parseOutcome(input: string): SessionOutcome | "back" | null {
+  const text = input.trim();
+
+  if (text === "") return "back";
+  if (text === "1") return "success";
+  if (text === "2") return "failure";
+  return null;
 }
 
 /** "plan" → plan mode; anything else isn't one. */

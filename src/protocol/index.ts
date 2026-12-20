@@ -15,7 +15,7 @@ export interface Engine {
   createSession(options: CreateSessionOptions): Promise<Session>;
 
   /** Reopens an open interactive session from this workspace, in the mode it was left in.
-   *  Fails with not_found (none, closed, a worker, or another workspace) or in_use */
+   *  Fails with not_found (none, finished, a worker, or another workspace) or in_use */
   resumeSession(options: ResumeSessionOptions): Promise<Session>;
 
   /** release() on every session this client holds */
@@ -54,9 +54,10 @@ export interface Session {
    *  Fails with invalid_request (an answer of the wrong shape) */
   respond(callItemId: number, answer: UserAnswer): Promise<void>;
 
-  /** Records how the session went, for learning, and closes it for good; then lets go.
-   *  Interactive sessions only, after the first run. Fails with too_long (the note) */
-  mark(outcome: SessionOutcome, note?: string): Promise<void>;
+  /** Records how the session went, for learning, and finishes it for good; then lets go.
+   *  Interactive sessions only, after the first run, with no run going (else invalid_request).
+   *  Fails with too_long (a note over 2,000 characters, after trimming) */
+  finish(outcome: SessionOutcome, note?: string): Promise<void>;
 
   /** Lets go, leaving the session open to resume. Cancels a run first, if one is going */
   release(): Promise<void>;
