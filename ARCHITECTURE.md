@@ -316,8 +316,9 @@ the assistant's answer. A follow-up starts a new run at turn one.
 
 1. The API builds the dependencies once. Creating a session leaves it in memory.
 2. On the first run, storage saves the session, run and user message together.
-3. Before the first request of each run, refresh the saved `SessionPrompt`
-   if the Protege version changed. It contains instructions and tool definitions.
+3. Use the session's `SessionPrompt`: its instructions and tool definitions.
+   A resumed session's prompt was refreshed on resume if another version of
+   Protege saved it; within one process the version can't change.
 4. Build the model's view. If shrinking produces a clear or compaction, save it
    and rebuild the view.
 5. On the first request, optionally search for knowledge and tools. Add a
@@ -332,6 +333,22 @@ A model can finish generating while the run continues. A run can finish
 while the session stays open. Marking an interactive session records its
 outcome and closes it. Releasing it allows a later resume. Resume repairs
 unfinished runs before returning the opening snapshot.
+
+`resumeSession` holds the session first, then reads it once: while it holds,
+nothing else can change it, so there's no gap between checking and acting.
+`holdSession` knows nothing about sessions, so an ID that isn't resumable is
+held for a moment and released. A session that doesn't exist, isn't
+interactive, is closed, or belongs to another workspace fails with
+`not_found`; one held by a live process fails with `in_use`. Any failure after
+the hold releases it before the error passes on. An unfinished run, left by
+a crash or Ctrl-C, ends the way a stop would have: every unanswered call gets
+`TOOL_NOT_RUN` with the error `interrupted`, a stopped item follows, and the
+run ends `interrupted`; the stopped item's text says a tool may have partly
+run. A prompt saved by another Protege version is rebuilt for the session's
+kind and saved, costing one cache miss after an upgrade. The session then
+starts from its saved mode, tasks and history, and `info.items` holds every
+item as the client sees it live. A new and a resumed session share one
+implementation; only their starting state differs.
 
 Workers run once in Auto mode without user requests or resume.
 
@@ -581,8 +598,12 @@ The `protege` command is `src/cli/index.ts`, declared as `bin` in
 the TypeScript directly, stripping the types, so there is no build step;
 `erasableSyntaxOnly` keeps the code strippable. The folder it runs in is the
 workspace. It checks readiness before reading any input and prints each
-problem, then lists the domains: a number picks one, a name picks the domain
-with that name ignoring case or creates it.
+problem. If the folder has open sessions it lists them, most recently active
+first: a number resumes one, showing its last run with your messages and how
+many came before, and Enter starts a new session. A session in use, or closed
+since the list was made, is reported and the list asked again. A new session
+lists the domains: a number picks one, a name picks the domain with that name
+ignoring case or creates it.
 
 It is a line-based transcript over `node:readline`, since replies arrive
 whole rather than streamed; a richer interface (Ink) can replace it without

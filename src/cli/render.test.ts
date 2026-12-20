@@ -1,7 +1,18 @@
 import { stripVTControlCharacters } from "node:util";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { RunEvent } from "../api/index.ts";
-import { parseApproval, parseMode, parsePlanAnswer, parseQuestionAnswer, pickDomain, renderDomains, renderEvent } from "./render.ts";
+import {
+  parseApproval,
+  parseMode,
+  parsePlanAnswer,
+  parseQuestionAnswer,
+  pickDomain,
+  pickSession,
+  renderDomains,
+  renderEvent,
+  renderHistory,
+  renderSessions,
+} from "./render.ts";
 
 /** The text as a terminal would show it, without colors. */
 function shown(event: RunEvent): string | null {
@@ -94,5 +105,53 @@ describe("answering", () => {
   test("a mode", () => {
     expect(parseMode(" Plan")).toBe("plan");
     expect(parseMode("fast")).toBeNull();
+  });
+});
+
+describe("resuming", () => {
+  const sessions = [
+    { id: "s2", domain: "Finance", lastActiveAt: "2026-12-19T17:39:00.000Z", title: "Close March" },
+    { id: "s1", domain: "Hiring", lastActiveAt: "2026-12-02T09:05:00.000Z", title: "Screen resumes" },
+  ];
+
+  test("lists this folder's sessions numbered, with when each was last active", () => {
+    vi.stubEnv("TZ", "UTC");
+
+    try {
+      expect(renderSessions(sessions)).toBe(
+        "Open sessions here:\n  1  Close March · Finance · Dec 19, 17:39\n  2  Screen resumes · Hiring · Dec 2, 09:05",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test("a number resumes that session, Enter starts a new one, and anything else asks again", () => {
+    expect(pickSession("2", sessions)).toEqual({ resume: "s1" });
+    expect(pickSession("  ", sessions)).toBe("new");
+    expect(pickSession("3", sessions)).toBeNull();
+    expect(pickSession("Close March", sessions)).toBeNull();
+  });
+
+  test("shows the last run, your messages included, and how many came before", () => {
+    const shownHistory = (items: Parameters<typeof renderHistory>[0]) => {
+      const text = renderHistory(items);
+      return text === null ? null : stripVTControlCharacters(text);
+    };
+
+    expect(
+      shownHistory([
+        { id: 1, kind: "user", text: "Close March" },
+        { id: 2, kind: "assistant", text: "Done." },
+        { id: 3, kind: "user", text: "Now April" },
+        { id: 4, kind: "reminder", text: "You're in Ask mode." },
+        { id: 5, kind: "tool_call", tool: "read_file", title: "Read april.csv" },
+        { id: 6, kind: "tool_output", callItemId: 5, output: "date,amount" },
+        { id: 7, kind: "stopped", endReason: "interrupted" },
+      ]),
+    ).toBe("(1 earlier message)\n> Now April\n• Read april.csv\n  date,amount\nStopped: the run was interrupted");
+
+    expect(shownHistory([{ id: 1, kind: "user", text: "Hi" }, { id: 2, kind: "assistant", text: "Hello" }])).toBe("> Hi\nHello");
+    expect(renderHistory([])).toBeNull();
   });
 });

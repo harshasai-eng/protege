@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { developmentPaths, loadApiKey, loadConfig, type Config, type ProtegePaths } from "../config/index.ts";
 import { ApiError, type Engine, type Session } from "../protocol/index.ts";
 import { createCallModel } from "../provider/index.ts";
-import { createLiveSession, type SessionDependencies } from "../session/index.ts";
+import { createLiveSession, resumeLiveSession, type SessionDependencies } from "../session/index.ts";
 import { checkDatabase, checkHome, openStorage } from "../storage/index.ts";
 import { runTool } from "../tools/index.ts";
 import { checkRuntime, localWorkspaceId } from "../workspace/index.ts";
@@ -79,12 +79,20 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
       return session;
     },
 
-    async listSessions() {
-      throw new Error("not built yet");
+    async listSessions(workspaceId) {
+      const rows = await storage.listOpenSessions(localWorkspaceId(workspaceId));
+      return rows.map(({ id, domain, lastActiveAt, title }) => ({ id, domain: domain.name, lastActiveAt, title }));
     },
 
-    async resumeSession() {
-      throw new Error("not built yet");
+    async resumeSession(options) {
+      const session: Session = await resumeLiveSession(deps, {
+        id: options.id,
+        workspaceId: localWorkspaceId(options.workspaceId),
+        onRelease: () => sessions.delete(session),
+      });
+
+      sessions.add(session);
+      return session;
     },
 
     async disconnect() {

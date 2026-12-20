@@ -1,5 +1,5 @@
 import { styleText } from "node:util";
-import type { ClientItem, Domain, Mode, RunEvent, RunStopReason, Task, UserAnswer } from "../api/index.ts";
+import type { ClientItem, Domain, Mode, RunEvent, RunStopReason, SessionSummary, Task, UserAnswer } from "../api/index.ts";
 
 /** How many lines of a tool's output the transcript shows. */
 const OUTPUT_LINES = 3;
@@ -90,6 +90,46 @@ export function modeName(mode: Mode): string {
 export function parseMode(input: string): Mode | null {
   const mode = input.trim().toLowerCase();
   return mode === "ask" || mode === "plan" || mode === "auto" ? mode : null;
+}
+
+/** This folder's open sessions, numbered, most recently active first. */
+export function renderSessions(sessions: SessionSummary[]): string {
+  const lines = sessions.map(({ title, domain, lastActiveAt }, index) => `  ${index + 1}  ${title} · ${domain} · ${when(lastActiveAt)}`);
+  return ["Open sessions here:", ...lines].join("\n");
+}
+
+/** "Dec 19, 17:39", in the computer's time zone. */
+function when(iso: string): string {
+  return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+/** A number resumes that session; nothing starts a new one. none = neither, so ask again */
+export function pickSession(input: string, sessions: SessionSummary[]): { resume: string } | "new" | null {
+  const text = input.trim();
+
+  if (text === "") {
+    return "new";
+  }
+
+  const picked = /^\d+$/.test(text) ? sessions[Number(text) - 1] : undefined;
+  return picked ? { resume: picked.id } : null;
+}
+
+/** A resumed session's last run, your messages included, and how many messages came before it. */
+export function renderHistory(items: ClientItem[]): string | null {
+  const lastStart = items.findLastIndex((item) => item.kind === "user");
+
+  if (lastStart === -1) {
+    return null;
+  }
+
+  const earlier = items.slice(0, lastStart).filter((item) => item.kind === "user").length;
+  const lines = items.slice(lastStart).flatMap((item) => {
+    const text = item.kind === "user" ? `> ${item.text}` : renderItem(item);
+    return text === null ? [] : [text];
+  });
+
+  return [...(earlier > 0 ? [dim(`(${earlier} earlier ${earlier === 1 ? "message" : "messages"})`)] : []), ...lines].join("\n");
 }
 
 /** Numbered, most recently used first. */

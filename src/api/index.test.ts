@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { developmentPaths, type ProtegePaths } from "../config/index.ts";
-import { prepareDatabase, prepareHome } from "../storage/index.ts";
+import { openStorage, prepareDatabase, prepareHome } from "../storage/index.ts";
 import { checkReadiness, createEngine, type Engine } from "./index.ts";
 
 const installedRuntime = developmentPaths().runtime;
@@ -95,6 +95,34 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
     await expect(engine.createSession({ domain: "Travel", workspaceId: folder, kind: "interactive" })).rejects.toMatchObject({
       code: "not_found",
     });
+  });
+
+  test("lists this folder's open sessions and resumes one; disconnect lets go of it", async () => {
+    await engine.createDomain("Finance");
+
+    // A session saved by another engine that has since let go.
+    const other = await openStorage(paths.home);
+    const domain = await other.findDomain("Finance");
+    const prompt = { protegeVersion: "0.0.0", instructions: "", tools: [] };
+    await other.beginRun({
+      sessionId: "s1",
+      newSession: { id: "s1", domainId: domain?.id ?? 0, workspaceId: folder, kind: "interactive", parent: null, title: "Close March", mode: "auto", prompt },
+      message: { kind: "user", content: { text: "Close March" }, metadata: null, turnIndex: 1, providerItem: null },
+    });
+    await other.endRun({ sessionId: "s1", runIndex: 1, endReason: "completed", items: [] });
+    await other.releaseSession("s1");
+
+    expect(await engine.listSessions(join(folder, "."))).toEqual([
+      { id: "s1", domain: "Finance", lastActiveAt: expect.any(String), title: "Close March" },
+    ]);
+
+    const resumed = await engine.resumeSession({ id: "s1", workspaceId: folder });
+    expect(resumed.info).toMatchObject({ mode: "auto", items: [{ kind: "user", text: "Close March" }] });
+    expect(await other.holdSession("s1")).toBe(false);
+
+    await engine.disconnect();
+    expect(await other.holdSession("s1")).toBe(true);
+    other.close();
   });
 
   test("disconnect releases every session it handed out, then closes the database", async () => {

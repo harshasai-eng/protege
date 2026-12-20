@@ -76,19 +76,35 @@ type WaitingRequest = { request: UserRequest; resolve: (answer: UserAnswer) => v
 
 /** A new session: nothing is saved until its first run */
 export function createLiveSession(deps: SessionDependencies, options: CreateLiveSessionOptions): Session {
-  const id = randomUUID();
-  const prompt: SessionPrompt = {
-    protegeVersion: deps.version,
-    instructions: instructionsFor(options.kind),
-    tools: listBuiltInTools(options.kind),
-  };
+  return liveSession(deps, options, {
+    id: randomUUID(),
+    prompt: buildPrompt(deps.version, options.kind),
+    mode: options.kind === "worker" ? "auto" : "ask",
+    tasks: [],
+    history: [],
+    saved: false,
+  });
+}
+
+/** What a live session starts from: nothing yet for a new one, its saved state for a resumed one. */
+type LiveStart = {
+  id: string;
+  prompt: SessionPrompt;
+  mode: Mode;
+  tasks: Task[];
+  history: StoredItem[];
+  saved: boolean;
+};
+
+function liveSession(deps: SessionDependencies, options: CreateLiveSessionOptions, start: LiveStart): Session {
+  const { id, prompt } = start;
 
   // A sub-agent works for its parent's tool call, sharing its mode and request queue.
   const parent = options.kind === "subagent" ? options.parent : null;
 
   // Session owns the mode and tasks; each change is saved before it applies.
-  let mode: Mode = options.kind === "worker" ? "auto" : "ask";
-  let tasks: Task[] = [];
+  let mode = start.mode;
+  let tasks = start.tasks;
 
   /** A sub-agent has no mode of its own: it reads its parent's, so a change applies to both. */
   function currentMode(): Mode {
@@ -96,8 +112,8 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
   }
 
   // Session owns the in-memory history; each save returns the items to append.
-  const history: StoredItem[] = [];
-  let saved = false;
+  const history = [...start.history];
+  let saved = start.saved;
 
   // The running run's controller; cancel() aborts it.
   let controller: AbortController | null = null;
@@ -407,7 +423,7 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
   }
 
   return {
-    info: { id, domain: options.domain.name, mode: currentMode(), tasks, items: [] },
+    info: { id, domain: options.domain.name, mode: currentMode(), tasks, items: history.map(toClientItem) },
     run,
     async cancel() {
       controller?.abort();
@@ -483,8 +499,75 @@ type SubagentParent = {
   waiting: Map<number, WaitingRequest>;
 };
 
+/** workspaceId: normalized by the caller. onRelease: as for a new session */
+export type ResumeLiveSessionOptions = ResumeSessionOptions & { onRelease?: () => void };
+
 /** Holds the session, repairs an unfinished run, loads every item. Fails with not_found or in_use */
-export async function resumeLiveSession(deps: SessionDependencies, options: ResumeSessionOptions): Promise<Session> { throw new Error("not built yet"); }
+export async function resumeLiveSession(deps: SessionDependencies, options: ResumeLiveSessionOptions): Promise<Session> {
+  const { storage } = deps;
+
+  if (!(await storage.holdSession(options.id))) {
+    throw new ApiError("in_use", "That session is open in another Protege");
+  }
+
+  try {
+    // Read once, while holding, so nothing can change it underneath us.
+    const row = await storage.getSession(options.id);
+
+    if (!row || row.kind !== "interactive" || row.closedAt !== null || row.workspaceId !== options.workspaceId) {
+      throw new ApiError("not_found", "There's no open session with that ID in this folder");
+    }
+
+    // Protege stopped mid-run (a crash or Ctrl-C): end that run the way a stop would have.
+    if (row.unfinishedRun !== null) {
+      await repairRun(storage, row.id, row.unfinishedRun);
+    }
+
+    // A prompt saved by another version of Protege is replaced by this version's.
+    let prompt = row.prompt;
+
+    if (prompt.protegeVersion !== deps.version) {
+      prompt = buildPrompt(deps.version, row.kind);
+      await storage.updateSession(row.id, { prompt });
+    }
+
+    const history = await storage.listItems(row.id);
+
+    return liveSession(
+      deps,
+      {
+        domain: row.domain,
+        workspaceId: row.workspaceId,
+        kind: "interactive",
+        ...(options.onRelease && { onRelease: options.onRelease }),
+      },
+      { id: row.id, prompt, mode: row.mode, tasks: row.tasks, history, saved: true },
+    );
+  } catch (error) {
+    // Whatever went wrong after the hold, including not_found, let go of it before passing the error on.
+    await storage.releaseSession(options.id);
+    throw error;
+  }
+}
+
+/** Answers every call the run left unanswered, adds a stopped item, and ends it interrupted. */
+async function repairRun(storage: Storage, sessionId: string, runIndex: number): Promise<void> {
+  const items = (await storage.listItems(sessionId)).filter((item) => item.runIndex === runIndex);
+  const answered = new Set(items.flatMap((item) => (item.kind === "tool_output" ? [item.callItemId] : [])));
+  const unanswered = items.filter(isToolCall).filter((call) => !answered.has(call.itemId));
+  const turn = Math.max(...items.map((item) => item.turnIndex));
+
+  await storage.endRun({
+    sessionId,
+    runIndex,
+    endReason: "interrupted",
+    items: [...unanswered.map((call) => notRunOutput(call, "interrupted", turn)), stoppedItem("interrupted", turn)],
+  });
+}
+
+function buildPrompt(version: string, kind: SessionKind): SessionPrompt {
+  return { protegeVersion: version, instructions: instructionsFor(kind), tools: listBuiltInTools(kind) };
+}
 
 /** Snapshot access once per tool batch so a mode change applies to the next batch. */
 function workspaceForBatch(paths: ProtegePaths, workspaceId: string, mode: Mode): Workspace {

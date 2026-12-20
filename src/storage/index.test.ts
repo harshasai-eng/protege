@@ -425,3 +425,67 @@ test("a hold by another user's live process still counts as held", async () => {
     other.close();
   }
 });
+
+test("lists this folder's open interactive sessions, most recently active first", async () => {
+  vi.useFakeTimers();
+
+  try {
+    await storage.createDomain("Work");
+    const domainId = (await storage.findDomain("Work"))?.id;
+    const start = async (id: string, at: string, changes: Partial<NewSession> = {}) => {
+      vi.setSystemTime(new Date(at));
+      await storage.beginRun({ sessionId: id, newSession: { ...(await newSession(id, domainId)), ...changes }, message: userMessage("Hi") });
+    };
+
+    await start("older", "2026-01-01T00:00:00Z");
+    await start("newer", "2026-01-02T00:00:00Z");
+    await start("worker", "2026-01-03T00:00:00Z", { kind: "worker" });
+    await start("elsewhere", "2026-01-04T00:00:00Z", { workspaceId: "/elsewhere" });
+    await start("closed", "2026-01-05T00:00:00Z");
+
+    const db = new DatabaseSync(join(home, "protege.db"));
+    db.exec("UPDATE sessions SET closed_at = '2026-01-06' WHERE session_id = 'closed'");
+    db.close();
+
+    expect(await storage.listOpenSessions("/workspace")).toEqual([
+      { id: "newer", domain: { id: domainId, name: "Work" }, lastActiveAt: "2026-01-02T00:00:00.000Z", title: "First chat" },
+      { id: "older", domain: { id: domainId, name: "Work" }, lastActiveAt: "2026-01-01T00:00:00.000Z", title: "First chat" },
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("getSession reads a saved session back, and knows when a run was left unfinished", async () => {
+  const session = await newSession("s1");
+  const { runIndex } = await storage.beginRun({ sessionId: "s1", newSession: session, message: userMessage("Hi") });
+
+  expect(await storage.getSession("s1")).toEqual({
+    id: "s1",
+    domain: { id: session.domainId, name: "Work" },
+    workspaceId: "/workspace",
+    kind: "interactive",
+    parent: null,
+    createdAt: expect.any(String),
+    lastActiveAt: expect.any(String),
+    title: "First chat",
+    mode: "ask",
+    tasks: [],
+    prompt: session.prompt,
+    closedAt: null,
+    outcome: null,
+    unfinishedRun: 1,
+  });
+
+  await storage.endRun({ sessionId: "s1", runIndex, endReason: "completed", items: [] });
+  expect(await storage.getSession("s1")).toMatchObject({ unfinishedRun: null });
+  expect(await storage.getSession("missing")).toBeNull();
+
+  // A sub-agent's parent call comes back too.
+  await storage.beginRun({
+    sessionId: "a1",
+    newSession: { ...(await newSession("a1", session.domainId)), kind: "subagent", parent: { sessionId: "s1", callItemId: 7 } },
+    message: userMessage("Task"),
+  });
+  expect(await storage.getSession("a1")).toMatchObject({ kind: "subagent", parent: { sessionId: "s1", callItemId: 7 } });
+});

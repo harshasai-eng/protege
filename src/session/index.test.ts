@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Config } from "../config/index.ts";
 import type { RunEvent, Session } from "../protocol/index.ts";
-import { instructionsFor } from "../prompts/index.ts";
+import { instructionsFor, stoppedText, TOOL_NOT_RUN } from "../prompts/index.ts";
 import { ProviderError, type CallModel, type ModelRequest, type ModelResponse } from "../provider/index.ts";
 import { openStorage, prepareDatabase, type Storage, type StoredItem } from "../storage/index.ts";
 import { runTool, type RunTool, type ToolCall } from "../tools/index.ts";
-import { createLiveSession } from "./index.ts";
+import { createLiveSession, resumeLiveSession } from "./index.ts";
 
 const config: Config = { knowledge: { retrieval: "off" }, tools: { search: "off" } };
 const info = { model: "test-model", tokens: { input: 10, output: 2, cached: null } };
@@ -956,4 +956,125 @@ test("releasing a session that never ran saves nothing and holds nothing", async
 
   expect(heldSessions()).toEqual([]);
   expect(await storage.listItems(session.info.id)).toEqual([]);
+});
+
+/** A session that ran once and let go, as if its terminal was closed. */
+async function sessionThatRan(...replies: ModelResponse[]): Promise<string> {
+  const session = await startSession(model(...replies));
+  await runToEnd(session, "Hello");
+  await session.release();
+  return session.info.id;
+}
+
+/** Changes the database directly, for states a test can't reach through the API. */
+function sql(statement: string): void {
+  const db = new DatabaseSync(join(home, "protege.db"));
+  db.exec(statement);
+  db.close();
+}
+
+test("resume brings back the history, mode and tasks, and the next run carries on", async () => {
+  const session = await startSession(model(text("Hi")));
+  await runToEnd(session, "Hello");
+  await session.setMode("plan");
+  await storage.updateSession(session.info.id, { tasks: [{ task: "Check totals", status: "pending" }] });
+  await session.release();
+  requests = [];
+
+  const resumed = await resumeLiveSession(deps(model(text("Welcome back"))), { id: session.info.id, workspaceId: home });
+
+  expect(resumed.info).toMatchObject({
+    id: session.info.id,
+    domain: "Work",
+    mode: "plan",
+    tasks: [{ task: "Check totals", status: "pending" }],
+  });
+  expect(resumed.info.items.filter((item) => item.kind !== "reminder")).toEqual([
+    { id: expect.any(Number), kind: "user", text: "Hello" },
+    { id: expect.any(Number), kind: "assistant", text: "Hi" },
+  ]);
+  expect(heldSessions()).toEqual([session.info.id]);
+
+  await runToEnd(resumed, "Again");
+
+  // The model sees the earlier run, and the new run is the session's second.
+  const texts = requests[0]?.items.flatMap((item) => (item.kind === "user" || item.kind === "assistant" ? [item.content.text] : []));
+  expect(texts).toEqual(["Hello", "Hi", "Again"]);
+  expect((await storage.listItems(session.info.id)).at(-1)).toMatchObject({ runIndex: 2 });
+});
+
+test("only an open interactive session from this folder can be resumed, and a refusal holds nothing", async () => {
+  const domain = await storage.findDomain("Work");
+  if (!domain) throw new Error("domain was not saved");
+
+  const worker = createLiveSession(deps(model(text("Done"))), { domain, workspaceId: home, kind: "worker" });
+  await runToEnd(worker, "Do it");
+  await worker.release();
+
+  const closed = await sessionThatRan(text("Hi"));
+  sql(`UPDATE sessions SET closed_at = '2026-01-01' WHERE session_id = '${closed}'`);
+
+  const elsewhere = await sessionThatRan(text("Hi"));
+
+  for (const [id, workspaceId] of [
+    ["no-such-session", home],
+    [worker.info.id, home],
+    [closed, home],
+    [elsewhere, "/another/folder"],
+  ] as const) {
+    await expect(resumeLiveSession(deps(model(text("Hi"))), { id, workspaceId })).rejects.toMatchObject({ code: "not_found" });
+  }
+
+  expect(heldSessions()).toEqual([]);
+});
+
+test("a session held by a live process is in use; once its holder has died it can be resumed", async () => {
+  const session = await startSession(model(text("Hi")));
+  await runToEnd(session, "Hello");
+
+  await expect(resumeLiveSession(deps(model(text("Hi"))), { id: session.info.id, workspaceId: home })).rejects.toMatchObject({
+    code: "in_use",
+  });
+
+  // As if that terminal crashed without letting go.
+  sql("UPDATE holds SET pid = 2000000000");
+
+  const resumed = await resumeLiveSession(deps(model(text("Hi"))), { id: session.info.id, workspaceId: home });
+  expect(resumed.info.id).toBe(session.info.id);
+});
+
+test("resume ends a run that a crash left unfinished, answering its calls and saying it was interrupted", async () => {
+  // A run that saved its message and a reply with two tool calls, then the process died.
+  const domain = await storage.findDomain("Work");
+  if (!domain) throw new Error("domain was not saved");
+  const prompt = { protegeVersion: "0.0.0-test", instructions: "", tools: [] };
+  const newSession = { id: "s1", domainId: domain.id, workspaceId: home, kind: "interactive" as const, parent: null, title: "Hi", mode: "ask" as const, prompt };
+  const { runIndex } = await storage.beginRun({ sessionId: "s1", newSession, message: { kind: "user", content: { text: "Edit both" }, metadata: null, turnIndex: 1, providerItem: null } });
+  const call = (name: string) => ({ kind: "tool_call" as const, content: { name, arguments: "{}" }, metadata: { title: name, responseInfo: null }, turnIndex: 1, providerItem: null });
+  const [first, second] = await storage.addItems("s1", runIndex, [call("edit_file"), call("write_file")]);
+  sql("UPDATE holds SET pid = 2000000000");
+
+  const resumed = await resumeLiveSession(deps(model(text("Hi"))), { id: "s1", workspaceId: home });
+
+  expect(resumed.info.items.slice(-3)).toEqual([
+    { id: expect.any(Number), kind: "tool_output", callItemId: first?.itemId, output: TOOL_NOT_RUN, error: "interrupted" },
+    { id: expect.any(Number), kind: "tool_output", callItemId: second?.itemId, output: TOOL_NOT_RUN, error: "interrupted" },
+    { id: expect.any(Number), kind: "stopped", endReason: "interrupted" },
+  ]);
+  expect((await storage.listItems("s1")).at(-1)).toMatchObject({ content: { text: stoppedText("interrupted") } });
+  expect(await storage.getSession("s1")).toMatchObject({ unfinishedRun: null });
+});
+
+test("resume replaces a prompt saved by another version of Protege", async () => {
+  const id = await sessionThatRan(text("Hi"));
+  requests = [];
+
+  const resumed = await resumeLiveSession(
+    { ...deps(model(text("Hi"))), version: "0.0.1-test" },
+    { id, workspaceId: home },
+  );
+  await runToEnd(resumed, "Again");
+
+  expect((await storage.getSession(id))?.prompt.protegeVersion).toBe("0.0.1-test");
+  expect(requests[0]?.prompt.protegeVersion).toBe("0.0.1-test");
 });

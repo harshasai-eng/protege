@@ -495,6 +495,66 @@ class SqliteStorage implements Storage {
     );
   }
 
+  async listOpenSessions(workspaceId: string): Promise<SessionListRow[]> {
+    const rows = this.db
+      .select({
+        id: sessions.sessionId,
+        domainId: domains.domainId,
+        domainName: domains.name,
+        lastActiveAt: sessions.lastActiveAt,
+        title: sessions.title,
+      })
+      .from(sessions)
+      .innerJoin(domains, eq(domains.domainId, sessions.domainId))
+      .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.kind, "interactive"), isNull(sessions.closedAt)))
+      .orderBy(desc(sessions.lastActiveAt), desc(sessions.createdAt))
+      .all();
+
+    return rows.map(({ domainId, domainName, ...row }) => ({ ...row, domain: { id: domainId, name: domainName } }));
+  }
+
+  async getSession(id: string): Promise<SessionRow | null> {
+    const row = this.db
+      .select({ session: sessions, domain: { id: domains.domainId, name: domains.name } })
+      .from(sessions)
+      .innerJoin(domains, eq(domains.domainId, sessions.domainId))
+      .where(eq(sessions.sessionId, id))
+      .get();
+
+    if (!row) {
+      return null;
+    }
+
+    // At most one run is going at a time; one with no end was left by a crash or Ctrl-C.
+    const unfinished = this.db
+      .select({ runIndex: runs.runIndex })
+      .from(runs)
+      .where(and(eq(runs.sessionId, id), isNull(runs.endedAt)))
+      .get();
+
+    const { session, domain } = row;
+
+    return {
+      id: session.sessionId,
+      domain,
+      workspaceId: session.workspaceId,
+      kind: session.kind,
+      parent:
+        session.parentSessionId !== null && session.parentCallItemId !== null
+          ? { sessionId: session.parentSessionId, callItemId: session.parentCallItemId }
+          : null,
+      createdAt: session.createdAt,
+      lastActiveAt: session.lastActiveAt,
+      title: session.title,
+      mode: session.mode,
+      tasks: session.tasks,
+      prompt: session.prompt,
+      closedAt: session.closedAt,
+      outcome: session.outcome,
+      unfinishedRun: unfinished?.runIndex ?? null,
+    };
+  }
+
   async listItems(sessionId: string): Promise<StoredItem[]> {
     const rows = this.db.select().from(items).where(eq(items.sessionId, sessionId)).orderBy(items.itemId).all();
     return rows.map(toStoredItem);
@@ -537,8 +597,6 @@ class SqliteStorage implements Storage {
     this.sqlite.close();
   }
 
-  async listOpenSessions(workspaceId: string): Promise<SessionListRow[]> { throw new Error("not built yet"); }
-  async getSession(id: string): Promise<SessionRow | null> { throw new Error("not built yet"); }
   async closeSession(id: string, outcome: SessionResult): Promise<void> { throw new Error("not built yet"); }
 
   async saveArtifact(sessionId: string, callItemId: number, ext: string, bytes: Uint8Array): Promise<string> {

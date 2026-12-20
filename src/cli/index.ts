@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createInterface } from "node:readline/promises";
-import { ApiError, createEngine, type Engine, type UserAnswer, type UserRequest } from "../api/index.ts";
+import { ApiError, createEngine, type Engine, type Session, type UserAnswer, type UserRequest } from "../api/index.ts";
 import {
   dim,
   modeName,
@@ -9,8 +9,11 @@ import {
   parsePlanAnswer,
   parseQuestionAnswer,
   pickDomain,
+  pickSession,
   renderDomains,
   renderEvent,
+  renderHistory,
+  renderSessions,
   warn,
 } from "./render.ts";
 
@@ -39,12 +42,12 @@ async function startEngine(): Promise<Engine> {
   }
 }
 
-/** Picks a domain, starts a session in this folder, and runs each message until you leave. */
+/** Resumes or starts a session in this folder, and runs each message until you leave. */
 async function chat(): Promise<void> {
-  const domain = await chooseDomain();
   const workspaceId = process.cwd();
-  const session = await engine.createSession({ domain, workspaceId, kind: "interactive" });
-  console.log(dim(`${domain} · ${workspaceId} · Ask mode. /mode ask|plan|auto to switch, /exit to leave.`));
+  const session = await openSession(workspaceId);
+  const { domain, mode } = session.info;
+  console.log(dim(`${domain} · ${workspaceId} · ${modeName(mode)} mode. /mode ask|plan|auto to switch, /exit to leave.`));
 
   // Whether a run is going, whether it's been asked to stop, and the question it's waiting on.
   let running = false;
@@ -128,6 +131,45 @@ async function chat(): Promise<void> {
   }
 
   terminal.close();
+}
+
+/** Offers this folder's open sessions to resume; with none, or on Enter, starts a new one. */
+async function openSession(workspaceId: string): Promise<Session> {
+  const open = await engine.listSessions(workspaceId);
+
+  if (open.length > 0) {
+    console.log(renderSessions(open));
+
+    for (;;) {
+      const choice = pickSession(await terminal.question("Session (number, or Enter for a new one): "), open);
+
+      if (choice === null) {
+        continue;
+      }
+
+      if (choice === "new") {
+        break;
+      }
+
+      try {
+        const session = await engine.resumeSession({ id: choice.resume, workspaceId });
+        const history = renderHistory(session.info.items);
+
+        if (history !== null) {
+          console.log(history);
+        }
+
+        return session;
+      } catch (error) {
+        // Open in another terminal, or closed since the list was made: pick again.
+        if (!(error instanceof ApiError && (error.code === "in_use" || error.code === "not_found"))) throw error;
+        console.log(warn(error.message));
+      }
+    }
+  }
+
+  const domain = await chooseDomain();
+  return engine.createSession({ domain, workspaceId, kind: "interactive" });
 }
 
 /** Lists the domains and takes a number or a name; a new name creates that domain. */
