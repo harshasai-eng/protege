@@ -27,7 +27,12 @@ terminal.on("close", () => {
   void engine.disconnect().finally(() => process.exit(0));
 });
 
-await chat();
+// A refusal the engine explains, such as a busy database, ends Protege with its message instead of a stack trace.
+await chat().catch((error: unknown) => {
+  if (!(error instanceof ApiError)) throw error;
+  console.error(warn(error.message));
+  process.exit(1);
+});
 
 /** The engine, or the readiness problems and exit code 1. */
 async function startEngine(): Promise<Engine> {

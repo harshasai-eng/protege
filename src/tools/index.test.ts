@@ -39,6 +39,7 @@ function fakeContext(
     setMode: vi.fn(),
     readArtifact: vi.fn(),
     runSubagent: vi.fn(),
+    logError: vi.fn(),
   };
 }
 
@@ -191,10 +192,13 @@ test("a tool that throws is an internal error, or cancelled if the run was", asy
   const read = call("read_file", { path: "a.md", offset: null, limit: null });
 
   expect(await runTool(read, context)).toMatchObject({ error: "internal_error" });
+  expect(context.logError).toHaveBeenCalledWith(new Error("helper crashed"), "tool read_file");
 
   const controller = new AbortController();
   controller.abort();
+  vi.mocked(context.logError).mockClear();
   expect(await runTool(read, { ...context, signal: controller.signal })).toMatchObject({ error: "cancelled" });
+  expect(context.logError).not.toHaveBeenCalled();
 });
 
 test("titles come from the arguments, or the name if they don't fit", () => {

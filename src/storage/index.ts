@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
@@ -8,6 +8,7 @@ import { readMigrationFiles } from "drizzle-orm/migrator";
 import { drizzle, type NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 import { migrate } from "drizzle-orm/node-sqlite/migrator";
 import type { RunEndReason, Json, Mode, SessionOutcome, RunStopReason, Task, ToolError } from "../protocol/index.ts";
+import { translateBusy } from "./busy.ts";
 import { domains, holds, items, runs, sessions } from "./schema.ts";
 
 const DATABASE_FILE = "protege.db";
@@ -108,6 +109,9 @@ export async function prepareDatabase(home: string): Promise<void> {
       throw new Error(NEWER_DATABASE);
     }
 
+    // Readers and the writer don't block each other, so only two writers can collide. Saved in the file.
+    db.exec("PRAGMA journal_mode = WAL");
+
     if (applied === known) {
       return;
     }
@@ -164,8 +168,54 @@ export async function openStorage(home: string): Promise<Storage> {
   return new SqliteStorage(db, home);
 }
 
+const ERROR_LOG = join("logs", "error.log");
+
+/** Past this size the log moves to error.log.1, replacing the one there, so the two never take much more than twice this. */
+const MAX_LOG_BYTES = 1_000_000;
+
 /** Writes one error to logs/error.log. Never fails; writes nothing if the home folder is missing */
-export async function logError(home: string, error: unknown, where?: string): Promise<void> { throw new Error("not built yet"); }
+export async function logError(home: string, error: unknown, where?: string): Promise<void> {
+  try {
+    // mkdir below would recreate a home folder that's gone.
+    if (!existsSync(home)) {
+      return;
+    }
+
+    const path = join(home, ERROR_LOG);
+    await mkdir(join(home, "logs"), { recursive: true, mode: 0o700 });
+
+    const size = await stat(path).then(
+      (info) => info.size,
+      () => 0,
+    );
+
+    if (size > MAX_LOG_BYTES) {
+      await rename(path, `${path}.1`);
+    }
+
+    await appendFile(path, errorEntry(error, where), { mode: 0o600 });
+  } catch {
+    // Logging must never be the reason something else fails.
+  }
+}
+
+/** How many wrapped errors an entry follows; a cause that points back at an earlier one would loop forever. */
+const MAX_CAUSES = 5;
+
+/** The time and where, then the error's stack and each error it wraps, indented under it. */
+function errorEntry(error: unknown, where?: string): string {
+  const lines = [`${new Date().toISOString()}${where ? ` ${where}` : ""}`];
+  let current: unknown = error;
+
+  for (let depth = 0; current !== undefined && depth <= MAX_CAUSES; depth++) {
+    const text = current instanceof Error ? (current.stack ?? `${current.name}: ${current.message}`) : String(current);
+    const labelled = depth === 0 ? text : `Caused by: ${text}`;
+    lines.push(...labelled.split("\n").map((line) => `  ${line}`));
+    current = current instanceof Error ? current.cause : undefined;
+  }
+
+  return `${lines.join("\n")}\n\n`;
+}
 
 export interface Storage {
 
@@ -347,277 +397,302 @@ class SqliteStorage implements Storage {
   }
 
   async createDomain(name: string): Promise<boolean> {
-    // A name taken ignoring case hits the unique index, and nothing is inserted.
-    const inserted = this.db.insert(domains).values({ name, createdAt: now() }).onConflictDoNothing().run();
-    return inserted.changes > 0;
+    return translateBusy(() => {
+      // A name taken ignoring case hits the unique index, and nothing is inserted.
+      const inserted = this.db.insert(domains).values({ name, createdAt: now() }).onConflictDoNothing().run();
+      return inserted.changes > 0;
+    });
   }
 
   async listDomains(): Promise<DomainRow[]> {
-    // A domain is used when one of its sessions is active; one never used counts from its creation.
-    const lastUsed = sql`max(${domains.createdAt}, coalesce(max(${sessions.lastActiveAt}), ''))`;
+    return translateBusy(() => {
+      // A domain is used when one of its sessions is active; one never used counts from its creation.
+      const lastUsed = sql`max(${domains.createdAt}, coalesce(max(${sessions.lastActiveAt}), ''))`;
 
-    return this.db
-      .select({ id: domains.domainId, name: domains.name })
-      .from(domains)
-      .leftJoin(sessions, eq(sessions.domainId, domains.domainId))
-      .groupBy(domains.domainId)
-      .orderBy(desc(lastUsed), desc(domains.domainId))
-      .all();
+      return this.db
+        .select({ id: domains.domainId, name: domains.name })
+        .from(domains)
+        .leftJoin(sessions, eq(sessions.domainId, domains.domainId))
+        .groupBy(domains.domainId)
+        .orderBy(desc(lastUsed), desc(domains.domainId))
+        .all();
+    });
   }
 
   async findDomain(name: string): Promise<DomainRow | null> {
-    const row = this.db
-      .select({ id: domains.domainId, name: domains.name })
-      .from(domains)
-      .where(sql`${domains.name} = ${name} COLLATE NOCASE`)
-      .get();
+    return translateBusy(() => {
+      const row = this.db
+        .select({ id: domains.domainId, name: domains.name })
+        .from(domains)
+        .where(sql`${domains.name} = ${name} COLLATE NOCASE`)
+        .get();
 
-    return row ?? null;
+      return row ?? null;
+    });
   }
 
   async beginRun(start: RunStart): Promise<{ runIndex: number; message: StoredItem }> {
-    const { sessionId, newSession, message } = start;
+    return translateBusy(() => {
+      const { sessionId, newSession, message } = start;
 
-    if (newSession && newSession.id !== sessionId) {
-      throw new Error("newSession.id must match sessionId");
-    }
+      if (newSession && newSession.id !== sessionId) {
+        throw new Error("newSession.id must match sessionId");
+      }
 
-    const createdAt = now();
+      const createdAt = now();
 
-    // Synchronous from BEGIN to COMMIT: nothing else can run in between.
-    return this.db.transaction(
-      (tx) => {
-        if (newSession) {
-          tx.insert(sessions)
-            .values({
-              sessionId: newSession.id,
-              domainId: newSession.domainId,
-              workspaceId: newSession.workspaceId,
-              kind: newSession.kind,
-              parentSessionId: newSession.parent?.sessionId ?? null,
-              parentCallItemId: newSession.parent?.callItemId ?? null,
-              createdAt,
-              lastActiveAt: createdAt,
-              title: newSession.title,
-              mode: newSession.mode,
-              tasks: [],
-              prompt: newSession.prompt,
-            })
-            .run();
-        } else {
-          tx.update(sessions).set({ lastActiveAt: createdAt }).where(eq(sessions.sessionId, sessionId)).run();
-        }
+      // Synchronous from BEGIN to COMMIT: nothing else can run in between.
+      return this.db.transaction(
+        (tx) => {
+          if (newSession) {
+            tx.insert(sessions)
+              .values({
+                sessionId: newSession.id,
+                domainId: newSession.domainId,
+                workspaceId: newSession.workspaceId,
+                kind: newSession.kind,
+                parentSessionId: newSession.parent?.sessionId ?? null,
+                parentCallItemId: newSession.parent?.callItemId ?? null,
+                createdAt,
+                lastActiveAt: createdAt,
+                title: newSession.title,
+                mode: newSession.mode,
+                tasks: [],
+                prompt: newSession.prompt,
+              })
+              .run();
+          } else {
+            tx.update(sessions).set({ lastActiveAt: createdAt }).where(eq(sessions.sessionId, sessionId)).run();
+          }
 
-        // A raw SQL value comes back as a BigInt; mapWith turns it into a number like the typed columns.
-        const next = tx
-          .select({ runIndex: sql<number>`coalesce(max(${runs.runIndex}), 0) + 1`.mapWith(Number) })
-          .from(runs)
-          .where(eq(runs.sessionId, sessionId))
-          .get();
-        const runIndex = next?.runIndex ?? 1;
+          // A raw SQL value comes back as a BigInt; mapWith turns it into a number like the typed columns.
+          const next = tx
+            .select({ runIndex: sql<number>`coalesce(max(${runs.runIndex}), 0) + 1`.mapWith(Number) })
+            .from(runs)
+            .where(eq(runs.sessionId, sessionId))
+            .get();
+          const runIndex = next?.runIndex ?? 1;
 
-        // An engine holds the sessions it hands out from the moment they exist. A sub-agent
-        // lives inside its parent's run, so the parent's hold covers it.
-        if (newSession && newSession.kind !== "subagent") {
-          tx.insert(holds).values(this.holdRow(sessionId)).run();
-        }
+          // An engine holds the sessions it hands out from the moment they exist. A sub-agent
+          // lives inside its parent's run, so the parent's hold covers it.
+          if (newSession && newSession.kind !== "subagent") {
+            tx.insert(holds).values(this.holdRow(sessionId)).run();
+          }
 
-        // Fails on the foreign key if the session was never saved.
-        tx.insert(runs).values({ sessionId, runIndex, startedAt: createdAt }).run();
+          // Fails on the foreign key if the session was never saved.
+          tx.insert(runs).values({ sessionId, runIndex, startedAt: createdAt }).run();
 
-        return { runIndex, message: insertItem(tx, sessionId, runIndex, message, createdAt) };
-      },
-      { behavior: "immediate" },
-    );
+          return { runIndex, message: insertItem(tx, sessionId, runIndex, message, createdAt) };
+        },
+        { behavior: "immediate" },
+      );
+    });
   }
 
   async endRun(end: RunEnd): Promise<StoredItem[]> {
-    const { sessionId, runIndex, endReason, items: endItems } = end;
-    const endedAt = now();
+    return translateBusy(() => {
+      const { sessionId, runIndex, endReason, items: endItems } = end;
+      const endedAt = now();
 
-    return this.db.transaction(
-      (tx) => {
-        // Only a run that is still going can end; endedAt IS NULL makes a second end change nothing.
-        const ended = tx
-          .update(runs)
-          .set({ endedAt, endReason })
-          .where(and(eq(runs.sessionId, sessionId), eq(runs.runIndex, runIndex), isNull(runs.endedAt)))
-          .run();
+      return this.db.transaction(
+        (tx) => {
+          // Only a run that is still going can end; endedAt IS NULL makes a second end change nothing.
+          const ended = tx
+            .update(runs)
+            .set({ endedAt, endReason })
+            .where(and(eq(runs.sessionId, sessionId), eq(runs.runIndex, runIndex), isNull(runs.endedAt)))
+            .run();
 
-        if (ended.changes === 0) {
-          throw new Error(`Run ${runIndex} of session ${sessionId} isn't going`);
-        }
+          if (ended.changes === 0) {
+            throw new Error(`Run ${runIndex} of session ${sessionId} isn't going`);
+          }
 
-        tx.update(sessions).set({ lastActiveAt: endedAt }).where(eq(sessions.sessionId, sessionId)).run();
+          tx.update(sessions).set({ lastActiveAt: endedAt }).where(eq(sessions.sessionId, sessionId)).run();
 
-        return endItems.map((item) => insertItem(tx, sessionId, runIndex, item, endedAt));
-      },
-      { behavior: "immediate" },
-    );
+          return endItems.map((item) => insertItem(tx, sessionId, runIndex, item, endedAt));
+        },
+        { behavior: "immediate" },
+      );
+    });
   }
 
   async updateSession(id: string, changes: SessionChanges): Promise<void> {
-    // Only the fields given are set; the rest keep their saved values.
-    const set = {
-      ...(changes.mode !== undefined && { mode: changes.mode }),
-      ...(changes.tasks !== undefined && { tasks: changes.tasks }),
-      ...(changes.prompt !== undefined && { prompt: changes.prompt }),
-    };
+    return translateBusy(() => {
+      // Only the fields given are set; the rest keep their saved values.
+      const set = {
+        ...(changes.mode !== undefined && { mode: changes.mode }),
+        ...(changes.tasks !== undefined && { tasks: changes.tasks }),
+        ...(changes.prompt !== undefined && { prompt: changes.prompt }),
+      };
 
-    if (Object.keys(set).length === 0) {
-      return;
-    }
+      if (Object.keys(set).length === 0) {
+        return;
+      }
 
-    const updated = this.db.update(sessions).set(set).where(eq(sessions.sessionId, id)).run();
+      const updated = this.db.update(sessions).set(set).where(eq(sessions.sessionId, id)).run();
 
-    if (updated.changes === 0) {
-      throw new Error(`No session ${id}`);
-    }
+      if (updated.changes === 0) {
+        throw new Error(`No session ${id}`);
+      }
+    });
   }
 
   async addItems(sessionId: string, runIndex: number, newItems: NewItem[]): Promise<StoredItem[]> {
-    const createdAt = now();
+    return translateBusy(() => {
+      const createdAt = now();
 
-    return this.db.transaction(
-      (tx) => {
-        const run = tx
-          .select({ endedAt: runs.endedAt })
-          .from(runs)
-          .where(and(eq(runs.sessionId, sessionId), eq(runs.runIndex, runIndex)))
-          .get();
+      return this.db.transaction(
+        (tx) => {
+          const run = tx
+            .select({ endedAt: runs.endedAt })
+            .from(runs)
+            .where(and(eq(runs.sessionId, sessionId), eq(runs.runIndex, runIndex)))
+            .get();
 
-        // An ended run's history is final.
-        if (!run || run.endedAt !== null) {
-          throw new Error(`Run ${runIndex} of session ${sessionId} isn't going`);
-        }
+          // An ended run's history is final.
+          if (!run || run.endedAt !== null) {
+            throw new Error(`Run ${runIndex} of session ${sessionId} isn't going`);
+          }
 
-        return newItems.map((item) => insertItem(tx, sessionId, runIndex, item, createdAt));
-      },
-      { behavior: "immediate" },
-    );
+          return newItems.map((item) => insertItem(tx, sessionId, runIndex, item, createdAt));
+        },
+        { behavior: "immediate" },
+      );
+    });
   }
 
   async listOpenSessions(workspaceId: string): Promise<SessionListRow[]> {
-    const rows = this.db
-      .select({
-        id: sessions.sessionId,
-        domainId: domains.domainId,
-        domainName: domains.name,
-        lastActiveAt: sessions.lastActiveAt,
-        title: sessions.title,
-      })
-      .from(sessions)
-      .innerJoin(domains, eq(domains.domainId, sessions.domainId))
-      .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.kind, "interactive"), isNull(sessions.finishedAt)))
-      .orderBy(desc(sessions.lastActiveAt), desc(sessions.createdAt))
-      .all();
+    return translateBusy(() => {
+      const rows = this.db
+        .select({
+          id: sessions.sessionId,
+          domainId: domains.domainId,
+          domainName: domains.name,
+          lastActiveAt: sessions.lastActiveAt,
+          title: sessions.title,
+        })
+        .from(sessions)
+        .innerJoin(domains, eq(domains.domainId, sessions.domainId))
+        .where(and(eq(sessions.workspaceId, workspaceId), eq(sessions.kind, "interactive"), isNull(sessions.finishedAt)))
+        .orderBy(desc(sessions.lastActiveAt), desc(sessions.createdAt))
+        .all();
 
-    return rows.map(({ domainId, domainName, ...row }) => ({ ...row, domain: { id: domainId, name: domainName } }));
+      return rows.map(({ domainId, domainName, ...row }) => ({ ...row, domain: { id: domainId, name: domainName } }));
+    });
   }
 
   async getSession(id: string): Promise<SessionRow | null> {
-    const row = this.db
-      .select({ session: sessions, domain: { id: domains.domainId, name: domains.name } })
-      .from(sessions)
-      .innerJoin(domains, eq(domains.domainId, sessions.domainId))
-      .where(eq(sessions.sessionId, id))
-      .get();
+    return translateBusy(() => {
+      const row = this.db
+        .select({ session: sessions, domain: { id: domains.domainId, name: domains.name } })
+        .from(sessions)
+        .innerJoin(domains, eq(domains.domainId, sessions.domainId))
+        .where(eq(sessions.sessionId, id))
+        .get();
 
-    if (!row) {
-      return null;
-    }
+      if (!row) {
+        return null;
+      }
 
-    // At most one run is going at a time; one with no end was left by a crash or Ctrl-C.
-    const unfinished = this.db
-      .select({ runIndex: runs.runIndex })
-      .from(runs)
-      .where(and(eq(runs.sessionId, id), isNull(runs.endedAt)))
-      .get();
+      // At most one run is going at a time; one with no end was left by a crash or Ctrl-C.
+      const unfinished = this.db
+        .select({ runIndex: runs.runIndex })
+        .from(runs)
+        .where(and(eq(runs.sessionId, id), isNull(runs.endedAt)))
+        .get();
 
-    const { session, domain } = row;
+      const { session, domain } = row;
 
-    return {
-      id: session.sessionId,
-      domain,
-      workspaceId: session.workspaceId,
-      kind: session.kind,
-      parent:
-        session.parentSessionId !== null && session.parentCallItemId !== null
-          ? { sessionId: session.parentSessionId, callItemId: session.parentCallItemId }
-          : null,
-      createdAt: session.createdAt,
-      lastActiveAt: session.lastActiveAt,
-      title: session.title,
-      mode: session.mode,
-      tasks: session.tasks,
-      prompt: session.prompt,
-      finishedAt: session.finishedAt,
-      outcome: session.outcome,
-      unfinishedRun: unfinished?.runIndex ?? null,
-    };
+      return {
+        id: session.sessionId,
+        domain,
+        workspaceId: session.workspaceId,
+        kind: session.kind,
+        parent:
+          session.parentSessionId !== null && session.parentCallItemId !== null
+            ? { sessionId: session.parentSessionId, callItemId: session.parentCallItemId }
+            : null,
+        createdAt: session.createdAt,
+        lastActiveAt: session.lastActiveAt,
+        title: session.title,
+        mode: session.mode,
+        tasks: session.tasks,
+        prompt: session.prompt,
+        finishedAt: session.finishedAt,
+        outcome: session.outcome,
+        unfinishedRun: unfinished?.runIndex ?? null,
+      };
+    });
   }
 
   async listItemsSinceCompaction(sessionId: string): Promise<StoredItem[]> {
-    // Each read uses the items_session index or the primary key; one query with OR would read the whole session.
-    const ofSession = eq(items.sessionId, sessionId);
-    const latest = this.db
-      .select({ itemId: items.itemId, metadata: items.metadata })
-      .from(items)
-      .where(and(ofSession, eq(items.kind, "compaction")))
-      .orderBy(desc(items.itemId))
-      .get();
+    return translateBusy(() => {
+      // Each read uses the items_session index or the primary key; one query with OR would read the whole session.
+      const ofSession = eq(items.sessionId, sessionId);
+      const latest = this.db
+        .select({ itemId: items.itemId, metadata: items.metadata })
+        .from(items)
+        .where(and(ofSession, eq(items.kind, "compaction")))
+        .orderBy(desc(items.itemId))
+        .get();
 
-    if (!latest) {
-      return this.db.select().from(items).where(ofSession).orderBy(items.itemId).all().map(toStoredItem);
-    }
+      if (!latest) {
+        return this.db.select().from(items).where(ofSession).orderBy(items.itemId).all().map(toStoredItem);
+      }
 
-    // What it kept is older than the compaction, so it comes first.
-    const { keep } = latest.metadata as { keep: number[] };
-    const kept = keep.length > 0 ? this.db.select().from(items).where(and(ofSession, inArray(items.itemId, keep))).orderBy(items.itemId).all() : [];
-    const since = this.db.select().from(items).where(and(ofSession, gte(items.itemId, latest.itemId))).orderBy(items.itemId).all();
+      // What it kept is older than the compaction, so it comes first.
+      const { keep } = latest.metadata as { keep: number[] };
+      const kept = keep.length > 0 ? this.db.select().from(items).where(and(ofSession, inArray(items.itemId, keep))).orderBy(items.itemId).all() : [];
+      const since = this.db.select().from(items).where(and(ofSession, gte(items.itemId, latest.itemId))).orderBy(items.itemId).all();
 
-    return [...kept, ...since].map(toStoredItem);
+      return [...kept, ...since].map(toStoredItem);
+    });
   }
 
   async finishSession(id: string, result: SessionResult): Promise<void> {
-    // Only an open session can finish; finishedAt IS NULL makes a second finish change nothing.
-    const finished = this.db
-      .update(sessions)
-      .set({ finishedAt: now(), outcome: result })
-      .where(and(eq(sessions.sessionId, id), isNull(sessions.finishedAt)))
-      .run();
+    return translateBusy(() => {
+      // Only an open session can finish; finishedAt IS NULL makes a second finish change nothing.
+      const finished = this.db
+        .update(sessions)
+        .set({ finishedAt: now(), outcome: result })
+        .where(and(eq(sessions.sessionId, id), isNull(sessions.finishedAt)))
+        .run();
 
-    if (finished.changes === 0) {
-      throw new Error(`Session ${id} isn't open`);
-    }
+      if (finished.changes === 0) {
+        throw new Error(`Session ${id} isn't open`);
+      }
+    });
   }
 
   async holdSession(id: string): Promise<boolean> {
-    // Read and write under one write lock, so two processes can't both take over a dead holder.
-    return this.db.transaction(
-      (tx) => {
-        const held = tx.select({ pid: holds.pid }).from(holds).where(eq(holds.sessionId, id)).get();
+    return translateBusy(() => {
+      // Read and write under one write lock, so two processes can't both take over a dead holder.
+      return this.db.transaction(
+        (tx) => {
+          const held = tx.select({ pid: holds.pid }).from(holds).where(eq(holds.sessionId, id)).get();
 
-        if (held && processIsAlive(held.pid)) {
-          return false;
-        }
+          if (held && processIsAlive(held.pid)) {
+            return false;
+          }
 
-        // Free, or its holder's process is gone: a crash or Ctrl-C left the row behind.
-        const row = this.holdRow(id);
-        tx.insert(holds).values(row).onConflictDoUpdate({ target: holds.sessionId, set: row }).run();
-        return true;
-      },
-      { behavior: "immediate" },
-    );
+          // Free, or its holder's process is gone: a crash or Ctrl-C left the row behind.
+          const row = this.holdRow(id);
+          tx.insert(holds).values(row).onConflictDoUpdate({ target: holds.sessionId, set: row }).run();
+          return true;
+        },
+        { behavior: "immediate" },
+      );
+    });
   }
 
   async releaseSession(id: string): Promise<void> {
     try {
       // Only this connection's own hold: releasing another's would let two engines in.
       this.db.delete(holds).where(and(eq(holds.sessionId, id), eq(holds.holder, this.holder))).run();
-    } catch {
+    } catch (error) {
       // Release runs while cleaning up, so it never throws. A row left behind is harmless: once
       // this process ends, the next holdSession sees its holder is gone and takes it over.
+      void logError(this.home, error, `release ${id}`);
     }
   }
 
@@ -738,9 +813,4 @@ function processIsAlive(pid: number): boolean {
 
 function now(): string {
   return new Date().toISOString();
-}
-
-/** The database stayed busy after storage's own retries */
-export class StorageBusyError extends Error {
-  override name = "StorageBusyError";
 }

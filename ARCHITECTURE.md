@@ -531,6 +531,19 @@ the compiler enforces that. One connection serves the whole engine, so an
 transaction. Drizzle wraps a failed query's error, so SQLite's own error is
 its `cause`.
 
+The database runs in WAL mode, set by `prepareDatabase` and saved in the
+file, so readers and the writer don't block each other and only two writers
+can collide. SQLite has one writer at a time and no server: a connection that
+finds the write lock taken sleeps and retries on a fixed schedule (1 ms rising
+to 100 ms, no jitter, no queue) for up to 5 s, then gives up with
+`SQLITE_BUSY`. `node:sqlite` is synchronous, so that wait blocks the whole
+process, which is another reason transactions stay tiny. Every storage
+method runs inside `translateBusy`, which turns that failure (code 5 in the
+low byte, on the error or its cause) into `ApiError("busy")`, so any public
+call that hits it fails with `busy` and saves nothing. A run that hits it
+after starting ends `internal_error` and logs it, like any other failure
+mid-run.
+
 The schema changes through migrations. Edit `schema.ts`, then run
 `npm run db:generate`: `drizzle-kit` compares it with the last migration's
 snapshot and writes the next migration's SQL to `storage/migrations/`, one
@@ -590,6 +603,23 @@ shape, because the model supplies them. The sandbox denies the home folder,
 so commands can't reach artifacts; only `read_artifact` can. Session saves an
 artifact before the output that refers to it. `saveArtifact` and
 `readArtifact` are the seam for cloud object storage.
+
+## Errors and the log
+
+Some failures are deliberately swallowed so one problem doesn't break
+something bigger: a listener that throws, a release that fails, a run's end
+that can't be saved, a tool that throws. `logError(home, error, where)` keeps
+a record of each, and of a run that ends `internal_error` or
+`provider_error`, in `<home>/logs/error.log`: the time and where, then the
+stack and each error it wraps. It never throws, writes nothing if the home
+folder is gone rather than recreating it, and isn't awaited, so logging
+never holds anything up. Past 1 MB the log moves to `error.log.1`, replacing
+the older one. Tools log through `ToolContext.logError`, since they don't
+know where the home folder is. Expected outcomes aren't logged: declined or
+invalid calls, cancels, `provider_unavailable` (which is retried), and errors
+the client receives (`busy`, `too_long`, `invalid_request`). The CLI ends with
+the message of an engine refusal it didn't expect, such as `busy`, rather
+than a stack trace.
 
 ## Provider boundary
 

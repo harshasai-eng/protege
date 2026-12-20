@@ -1,10 +1,10 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Config } from "../config/index.ts";
-import type { RunEvent, Session } from "../protocol/index.ts";
+import { ApiError, type RunEvent, type Session } from "../protocol/index.ts";
 import { instructionsFor, stoppedText, TOOL_NOT_RUN } from "../prompts/index.ts";
 import { ProviderError, type CallModel, type ModelRequest, type ModelResponse } from "../provider/index.ts";
 import { openStorage, prepareDatabase, type Storage, type StoredItem } from "../storage/index.ts";
@@ -1171,4 +1171,64 @@ test("if finishing can't be saved, the session stays open and held, and can carr
   await runToEnd(session, "Still here");
   await session.finish("success");
   expect((await storage.getSession(session.info.id))?.finishedAt).toEqual(expect.any(String));
+});
+
+/** What logError has written in this test's home, or nothing. */
+async function errorLog(): Promise<string> {
+  return readFile(join(home, "logs", "error.log"), "utf8").catch(() => "");
+}
+
+/** Logging doesn't hold up the run, so the entry lands a moment after it ends. */
+async function expectLogged(text: string): Promise<void> {
+  await vi.waitFor(async () => expect(await errorLog()).toContain(text));
+}
+
+test("a listener that throws doesn't stop the run, and is logged", async () => {
+  const session = await startSession(model(text("Hi")));
+  const kinds: string[] = [];
+
+  await session.run("Hello", (event) => {
+    kinds.push(event.kind);
+    throw new Error("listener broke");
+  });
+
+  expect(kinds.at(-1)).toBe("run_result");
+  await expectLogged("listener\n  Error: listener broke");
+});
+
+test("a run that ends in a bug or a refused request logs the error; one the provider couldn't serve doesn't", async () => {
+  // First, so its entry would have landed by the time the later ones have.
+  const unavailable = await startSession(model(() => Promise.reject(new ProviderError("provider_unavailable", "503"))));
+  await runToEnd(unavailable, "Hello");
+
+  const bug = await startSession(model(() => Promise.reject(new TypeError("undefined is not a function"))));
+  expect(shape(await runToEnd(bug, "Hello")).at(-1)).toEqual(["run_result", "internal_error"]);
+  await expectLogged(`run ${bug.info.id}\n  TypeError: undefined is not a function`);
+
+  const refused = await startSession(model(() => Promise.reject(new ProviderError("provider_error", "400 bad request"))));
+  await runToEnd(refused, "Hello");
+  await expectLogged(`run ${refused.info.id}\n  ProviderError: 400 bad request`);
+
+  expect(await errorLog()).not.toContain(`run ${unavailable.info.id}`);
+});
+
+test("a run whose end can't be saved logs why", async () => {
+  const session = await startSession(model(text("Hi")));
+  vi.spyOn(storage, "endRun").mockRejectedValueOnce(new Error("disk full"));
+
+  expect(shape(await runToEnd(session, "Hello")).at(-1)).toEqual(["run_result", "internal_error"]);
+  await expectLogged(`endRun ${session.info.id}\n  Error: disk full`);
+});
+
+test("a busy database refuses the run before it starts, saving and sending nothing", async () => {
+  const session = await startSession(model(text("Hi")));
+  const events: RunEvent[] = [];
+  vi.spyOn(storage, "beginRun").mockRejectedValueOnce(new ApiError("busy", "Protege's database is busy; try again in a moment"));
+
+  await expect(session.run("Hello", (event) => events.push(event))).rejects.toMatchObject({ code: "busy" });
+
+  expect(events).toEqual([]);
+  expect(await storage.listOpenSessions(home)).toEqual([]);
+  await runToEnd(session, "Hello again");
+  expect((await storage.listOpenSessions(home)).map((row) => row.title)).toEqual(["Hello again"]);
 });

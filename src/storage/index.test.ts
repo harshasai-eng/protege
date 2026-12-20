@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   checkDatabase,
   checkHome,
+  logError,
   openStorage,
   prepareDatabase,
   prepareHome,
@@ -519,4 +520,59 @@ test("finishSession records the outcome and when, once, and only for a session t
   await expect(storage.finishSession("s1", { outcome: "failure", note: null })).rejects.toThrow("isn't open");
   await expect(storage.finishSession("missing", { outcome: "success", note: null })).rejects.toThrow("isn't open");
   expect((await storage.getSession("s1"))?.outcome).toEqual({ outcome: "success", note: "Done" });
+});
+
+test("the database runs in WAL mode, so readers and the writer don't block each other", async () => {
+  const db = new DatabaseSync(join(home, "protege.db"), { readOnly: true });
+  expect(db.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
+  db.close();
+});
+
+test("a storage call that finds the database locked past the wait asks the caller to try again", async () => {
+  // Shorten storage's own 5 s wait so the test doesn't sit through it; what happens after the wait is what's tested.
+  (storage as unknown as { sqlite: DatabaseSync }).sqlite.exec("PRAGMA busy_timeout = 50");
+  const holder = new DatabaseSync(join(home, "protege.db"));
+  holder.exec("BEGIN IMMEDIATE");
+
+  try {
+    await expect(storage.createDomain("Work")).rejects.toMatchObject({ code: "busy" });
+  } finally {
+    holder.exec("ROLLBACK");
+    holder.close();
+  }
+
+  expect(await storage.createDomain("Work")).toBe(true);
+});
+
+test("logError appends the time, where, the stack and what the error wraps, privately", async () => {
+  const failure = new Error("Failed query: insert", { cause: new Error("database is locked") });
+
+  await logError(home, failure, "run s1");
+  await logError(home, "a plain string");
+
+  const path = join(home, "logs", "error.log");
+  const log = await readFile(path, "utf8");
+  expect(log).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z run s1\n  Error: Failed query: insert\n      at /);
+  expect(log).toContain("  Caused by: Error: database is locked\n");
+  expect(log).toMatch(/Z\n  a plain string\n\n$/);
+  expect((await stat(path)).mode & 0o777).toBe(0o600);
+});
+
+test("logError writes nothing, and doesn't throw, when the home folder is gone", async () => {
+  const gone = join(home, "gone");
+
+  await expect(logError(gone, new Error("x"))).resolves.toBeUndefined();
+  expect((await readdir(home)).includes("gone")).toBe(false);
+});
+
+test("past 1 MB the log moves to error.log.1, replacing the older one, and a new log starts", async () => {
+  const folder = join(home, "logs");
+  await logError(home, new Error("first"));
+  await writeFile(join(folder, "error.log"), "x".repeat(1_000_001));
+  await writeFile(join(folder, "error.log.1"), "oldest");
+
+  await logError(home, new Error("after"));
+
+  expect((await readFile(join(folder, "error.log.1"), "utf8")).length).toBe(1_000_001);
+  expect(await readFile(join(folder, "error.log"), "utf8")).toContain("Error: after");
 });

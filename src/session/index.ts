@@ -36,14 +36,15 @@ import {
   type ModelRequestItem,
   type ModelResponseItem,
 } from "../provider/index.ts";
-import type {
-  DomainRow,
-  ModelResponseInfo,
-  NewItem,
-  SessionKind,
-  SessionPrompt,
-  Storage,
-  StoredItem,
+import {
+  logError,
+  type DomainRow,
+  type ModelResponseInfo,
+  type NewItem,
+  type SessionKind,
+  type SessionPrompt,
+  type Storage,
+  type StoredItem,
 } from "../storage/index.ts";
 import {
   buildToolTitle,
@@ -185,8 +186,9 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
       function emit(event: RunEvent) {
         try {
           onEvent(event);
-        } catch {
-          // A listener's failure is the listener's problem.
+        } catch (error) {
+          // A listener's failure is the listener's problem, but it's worth a record.
+          void logError(deps.paths.home, error, "listener");
         }
       }
 
@@ -280,6 +282,7 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
           },
           readArtifact: (name) => deps.storage.readArtifact(id, name),
           runSubagent: (task) => runSubagent(callItemId, task),
+          logError: (error, where) => void logError(deps.paths.home, error, where),
         };
       }
 
@@ -400,6 +403,11 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
           : error instanceof ProviderError
             ? error.endReason
             : "internal_error";
+
+        // A bug, or a request the provider refused (usually ours too): keep the error, since the run only says why it stopped.
+        if (endReason === "internal_error" || endReason === "provider_error") {
+          void logError(deps.paths.home, error, `run ${id}`);
+        }
       }
 
       // The one place a run ends. A stop answers every unanswered call, then says why it stopped.
@@ -411,9 +419,10 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
 
       try {
         publish(await deps.storage.endRun({ sessionId: id, runIndex, endReason, items: last }));
-      } catch {
+      } catch (error) {
         // Nothing more was saved; resume repairs the unfinished run.
         endReason = "internal_error";
+        void logError(deps.paths.home, error, `endRun ${id}`);
       }
 
       emit({ kind: "run_result", endReason });

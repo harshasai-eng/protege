@@ -78,11 +78,14 @@ export async function runTool(call: ToolCall, context: ToolContext): Promise<Too
     }
 
     return await prepared.run(context);
-  } catch {
+  } catch (error) {
     // A tool that throws is a bug, unless the run was cancelled while it waited.
-    return context.signal.aborted
-      ? { output: "Cancelled.", error: "cancelled", image: null }
-      : { output: "Protege couldn't run this tool.", error: "internal_error", image: null };
+    if (context.signal.aborted) {
+      return { output: "Cancelled.", error: "cancelled", image: null };
+    }
+
+    context.logError(error, `tool ${call.name}`);
+    return { output: "Protege couldn't run this tool.", error: "internal_error", image: null };
   }
 }
 
@@ -127,6 +130,8 @@ export interface ToolContext {
   readArtifact(name: string): Promise<Uint8Array | null>;
   /** call_agent: runs a sub-agent on the task to its end and gives back its final reply */
   runSubagent(task: string): Promise<ToolResult>;
+  /** Records an error the tool swallowed, for whoever looks into it later. Never throws */
+  logError(error: unknown, where: string): void;
 }
 
 export type ToolResult = {
