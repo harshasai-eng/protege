@@ -1,0 +1,79 @@
+import { Marked } from "marked";
+import { markedTerminal } from "marked-terminal";
+import { homedir } from "node:os";
+import type { Mode, RunStopReason, SessionSummary } from "../api/index.ts";
+
+/** Where a list's visible window starts once `selected` moves: it scrolls only as far as needed to keep
+ *  the selected row in view, so moving within the window doesn't shift it. */
+export function scrollTo(start: number, selected: number, size: number): number {
+  if (selected < start) return selected;
+  if (selected >= start + size) return selected - size + 1;
+  return start;
+}
+
+/** A session row's title and detail: title · domain · date, padded so the columns line up.
+ *  Narrow terminals drop the domain. */
+export function sessionRows(sessions: SessionSummary[], width: number): { key: string; label: string; detail: string }[] {
+  const narrow = width < 80;
+  const titleWidth = narrow ? 24 : 32;
+
+  return sessions.map(({ id, title, domain, lastActiveAt }) => ({
+    key: id,
+    label: fit(title, titleWidth),
+    detail: narrow ? `  ${when(lastActiveAt)}` : `  ${fit(domain, 16)}  ${when(lastActiveAt)}`,
+  }));
+}
+
+/** Cut to `width` with "…", or padded to it. */
+export function fit(text: string, width: number): string {
+  return text.length > width ? `${text.slice(0, width - 1)}…` : text.padEnd(width);
+}
+
+/** "Dec 19, 17:39", in the computer's time zone. */
+export function when(iso: string): string {
+  return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+/** The path with the home folder shown as ~. */
+export function homeRelative(path: string, home = homedir()): string {
+  return path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+}
+
+/** The first lines of a text and whether there are more. */
+export function preview(text: string, lines: number): { lines: string[]; more: boolean } {
+  const trimmed = text.replace(/\n+$/, "");
+  if (trimmed === "") return { lines: [], more: false };
+  const all = trimmed.split("\n");
+  return { lines: all.slice(0, lines), more: all.length > lines };
+}
+
+/** How many output lines a finished tool call shows, and how many detail lines an approval shows. */
+export const OUTPUT_LINES = 2;
+export const DETAIL_LINES = 4;
+
+/** Markdown as terminal text, wrapped to the width. */
+export function toTerminal(markdown: string, width: number): string {
+  const renderer = new Marked(markedTerminal({ width, reflowText: true, showSectionPrefix: false, tab: 2 }));
+  return (renderer.parse(markdown, { async: false }) as string).trimEnd();
+}
+
+/** Shift+Tab's order: Ask → Auto → Plan → Ask. */
+export function nextMode(mode: Mode): Mode {
+  return mode === "ask" ? "auto" : mode === "auto" ? "plan" : "ask";
+}
+
+export function modeName(mode: Mode): string {
+  return mode === "ask" ? "Ask" : mode === "plan" ? "Plan" : "Auto";
+}
+
+export const STOP_REASONS: Record<RunStopReason, string> = {
+  cancelled: "you cancelled the run",
+  interrupted: "the run was interrupted",
+  turn_limit: "the run reached its turn limit",
+  context_limit: "the conversation got too long for the model",
+  output_limit: "the reply hit the model's output limit",
+  content_filtered: "a content filter blocked the reply",
+  provider_unavailable: "the model provider couldn't be reached",
+  provider_error: "the model provider returned an error",
+  internal_error: "an error in Protege",
+};

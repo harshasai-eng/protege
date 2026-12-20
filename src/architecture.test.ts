@@ -39,6 +39,12 @@ const dependencyOwners: Record<string, string> = {
   "drizzle-orm": "storage",
   "openai": "provider",
   "@anthropic-ai/sandbox-runtime": "workspace",
+  "ink": "cli",
+  "@inkjs/ui": "cli",
+  "react": "cli",
+  "marked": "cli",
+  "marked-terminal": "cli",
+  "tsx": "cli",
 };
 
 const src = import.meta.dirname;
@@ -79,8 +85,8 @@ function readImports(file: string): string[] {
 }
 
 const sourceFiles = readdirSync(src, { recursive: true, encoding: "utf8" })
-  .filter(file => file.endsWith(".ts"))
-  .filter(file => !file.endsWith(".test.ts"))
+  .filter(file => file.endsWith(".ts") || file.endsWith(".tsx"))
+  .filter(file => !file.endsWith(".test.ts") && !file.endsWith(".test.tsx"))
   .map(file => ({
     file,
     module: file.split(sep)[0]!,

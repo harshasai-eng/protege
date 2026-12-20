@@ -1,0 +1,96 @@
+import { expect, test } from "vitest";
+import type { ClientItem, RunEvent, SessionInfo } from "../api/index.ts";
+import { chatReducer, historyEntries, openChat, type ChatState } from "./chat-state.ts";
+
+const info: SessionInfo = { id: "s1", domain: "Finance", mode: "ask", tasks: [], items: [] };
+
+function running(): ChatState {
+  return chatReducer(openChat(info, "~/books"), { type: "started", at: 0 });
+}
+
+function apply(state: ChatState, ...events: RunEvent[]): ChatState {
+  return events.reduce((current, event) => chatReducer(current, { type: "event", event }), state);
+}
+
+const item = (item: ClientItem): RunEvent => ({ kind: "item", item });
+
+test("a tool call waits in the live area, then is printed with its output once it finishes", () => {
+  const waiting = apply(running(), item({ id: 2, kind: "tool_call", tool: "read_file", title: "Read notes.md" }));
+
+  expect(waiting.calls).toEqual([{ id: 2, title: "Read notes.md" }]);
+  expect(waiting.entries.map(({ kind }) => kind)).toEqual(["header"]);
+
+  const done = apply(waiting, item({ id: 3, kind: "tool_output", callItemId: 2, output: "hello" }));
+
+  expect(done.calls).toEqual([]);
+  expect(done.entries.at(-1)).toEqual({ key: "item:3", kind: "call", title: "Read notes.md", output: "hello", failed: false });
+});
+
+test("parallel calls finish in any order, each with its own title", () => {
+  const state = apply(
+    running(),
+    item({ id: 2, kind: "tool_call", tool: "read_file", title: "Read a.md" }),
+    item({ id: 3, kind: "tool_call", tool: "read_file", title: "Read b.md" }),
+    item({ id: 5, kind: "tool_output", callItemId: 3, output: "b", error: "failed" }),
+  );
+
+  expect(state.calls).toEqual([{ id: 2, title: "Read a.md" }]);
+  expect(state.entries.at(-1)).toMatchObject({ kind: "call", title: "Read b.md", failed: true });
+});
+
+test("the spinner's word, the tasks and the mode follow the run's events", () => {
+  const tasks = [{ task: "Check the accruals", status: "in_progress" as const }];
+  const state = apply(
+    running(),
+    { kind: "activity", activity: "compacting" },
+    { kind: "tasks_updated", tasks },
+    { kind: "mode_changed", mode: "auto" },
+  );
+
+  expect(state.run?.activity).toBe("compacting");
+  expect(state.tasks).toEqual(tasks);
+  expect(state.mode).toBe("auto");
+});
+
+test("only what's for you is printed: messages, replies, summaries and why a run stopped", () => {
+  const state = apply(
+    running(),
+    item({ id: 1, kind: "user", text: "Hi" }),
+    item({ id: 2, kind: "reasoning" }),
+    item({ id: 3, kind: "reminder", text: "for the model" }),
+    item({ id: 4, kind: "assistant", text: "Hello" }),
+    item({ id: 5, kind: "compaction", text: "summary" }),
+    item({ id: 6, kind: "stopped", endReason: "cancelled" }),
+  );
+
+  expect(state.entries.slice(1).map(({ kind }) => kind)).toEqual(["you", "reply", "summarized", "notice"]);
+  expect(state.entries.at(-1)).toMatchObject({ text: "Stopped: you cancelled the run" });
+});
+
+test("stopping drops a waiting request, and the run's end clears what was live", () => {
+  const waiting = apply(running(), { kind: "request", callItemId: 2, request: { kind: "plan" } });
+  const stopping = chatReducer(waiting, { type: "stopping" });
+
+  expect(stopping.request).toBeNull();
+  expect(stopping.run?.stopping).toBe(true);
+  expect(chatReducer(stopping, { type: "ended" }).run).toBeNull();
+});
+
+test("a resumed session shows its last run, with how many messages came before", () => {
+  const items: ClientItem[] = [
+    { id: 1, kind: "user", text: "First" },
+    { id: 2, kind: "assistant", text: "One" },
+    { id: 3, kind: "user", text: "Second" },
+    { id: 4, kind: "tool_call", tool: "read_file", title: "Read a.md" },
+    { id: 5, kind: "tool_output", callItemId: 4, output: "a" },
+    { id: 6, kind: "assistant", text: "Two" },
+  ];
+
+  expect(historyEntries(items)).toEqual([
+    { key: "earlier", kind: "earlier", count: 1 },
+    { key: "item:3", kind: "you", text: "Second" },
+    { key: "item:5", kind: "call", title: "Read a.md", output: "a", failed: false },
+    { key: "item:6", kind: "reply", text: "Two" },
+  ]);
+  expect(historyEntries([])).toEqual([]);
+});

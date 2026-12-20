@@ -694,68 +694,57 @@ last retry, the last error ends the run.
 ## Command line
 
 The `protege` command is `src/cli/index.ts`, declared as `bin` in
-`package.json`; `npm link` puts it on the `PATH` for development. Node runs
-the TypeScript directly, stripping the types, so there is no build step;
-`erasableSyntaxOnly` keeps the code strippable. The folder it runs in is the
-workspace. It checks readiness before reading any input and prints each
-problem. If the folder has open sessions it lists them, most recently active
-first: a number resumes one, showing its last run with your messages and how
-many came before, and Enter starts a new session. A session in use, or finished
-since the list was made, is reported and the list asked again. A new session
-lists the domains: a number picks one, a name picks the domain with that name
-ignoring case or creates it.
+`package.json`; `npm link` puts it on the `PATH` for development. The folder
+it runs in is the workspace. The interface is Ink: React components rendered
+to the terminal. It imports only `api`, and `ink`, `react`, `@inkjs/ui`,
+`marked` and `tsx` stay inside `cli`. Node strips the TypeScript types but
+can't run JSX, so `index.ts` registers `tsx` (pointed at Protege's own
+tsconfig, wherever it runs) and imports `main.tsx`; it is compiled for
+distribution later.
 
-It is a line-based transcript over `node:readline`, since replies arrive
-whole rather than streamed; a richer interface (Ink) can replace it without
-changing the engine. `render.ts` holds the pure parts, tested: what each event
-shows, and how typed input becomes an answer. The transcript shows replies,
-tool call titles, the first three lines of each output (in red for an
-error), tasks, mode changes, retrying and compacting, a compaction note and
-why a run stopped. It hides the user's own message, reasoning, reminders,
-clears and knowledge. Requests are asked in the terminal while the run waits,
-and re-asked until the input fits, so `respond` always gets a valid answer.
-Approval takes y or n, or text, which declines with it as feedback; a
-question takes an option's number or free text; a plan takes 1 (Ask), 2
-(Auto), n, or feedback. `/mode` changes the mode between runs. `/finish`
-asks how it went (1 it worked, 2 it didn't, Enter to keep it open) and for an
-optional note, finishes the session and leaves; `/exit` or Ctrl-D leaves it
-open to resume. Ctrl-C cancels a run and drops a pending question; a second
-Ctrl-C, or one at the prompt, leaves at once, leaving the session open.
+`main.tsx` checks readiness first and prints any problems as plain text, then
+renders `App`, waits for it to exit, and disconnects the engine in one place,
+which lets go of the session. Components never disconnect; they call Ink's
+`exit()`. `App` shows the welcome screen until a session opens, then the
+chat. The welcome screen is in Ink's live area, so the switch erases it.
 
-### Planned interface (Ink)
-
-The readline transcript will be replaced by an Ink interface, designed screen
-by screen before building (the canvas holds the mockups). It still imports
-only `api`. Ink renders React components to the terminal: finished output goes
-into `<Static>` and stays in scrollback, and only the live area (tasks,
-spinner or request, input, footer) is redrawn. JSX needs a transform, so `bin`
-runs the CLI through `tsx` in development, and it is compiled for
-distribution. Colors are the terminal's named colors, so they suit both light
-and dark themes: cyan for Protege, yellow for attention, green and red for
-results, and dim for detail.
-
-- **Launch.** If not ready, the problems print as plain text and it exits.
-  Otherwise a centered welcome screen shows the PROTEGE wordmark (Outfit
-  SemiBold pre-rendered into braille, filled with cyan once on launch), the
-  tagline, and a session picker. "New session" leads to a domain picker in the
-  same place. Each picker puts "New …" first, scrolls 8 rows with bare
-  "↑ more" / "↓ more", and starts on "New session" or the most recent domain.
-- **Chat.** A header (`protege`, then the domain and folder) opens the
-  transcript. Replies render from Markdown. Each tool call is one line (`✓`,
-  `✗` or `●` with its title) plus the first two lines of output, dimmed. While
-  a run works, the unfinished task checklist sits above the spinner: braille
-  wings beating in cyan, "Working…" shimmering in cyan, the elapsed time, and
-  "esc to stop". Shift+Tab changes the mode.
-- **Requests** replace the spinner with one prompt in a gray rounded box,
-  titled with the wings at rest. Approval shows at most four detail lines.
-  Free-text choices open a one-line input in the box. Esc answers "no" rather
-  than stopping the run: approval declines, a plan isn't approved, and
-  questions are skipped. ←/→ move between questions. Ctrl-C still stops the
-  run.
+- **Welcome.** Centered: the PROTEGE wordmark (Outfit SemiBold pre-rendered
+  into braille; cyan fills it once on launch, and below 60 columns it is plain
+  letters), the tagline, then a picker. Sessions list "New session" first and
+  start on it; with none open it goes straight to domains. Domains list "New
+  domain" first and start on the most recent, so reusing a domain is the easy
+  path. A new domain is named in place. In use, not found and invalid names
+  are explained in yellow. Pickers scroll 8 rows with bare "↑ more" /
+  "↓ more". Ctrl-C leaves at once, since nothing is held yet.
+- **Chat.** Finished entries go into `<Static>` and stay in scrollback: the
+  header (`protege`, the domain and folder), your messages from the engine's
+  `user` items, replies rendered from Markdown, and each finished tool call
+  (`✓` or `✗`, its title and two lines of output). A resumed session replays
+  its last run the same way, after "(N earlier messages)". The live area
+  holds tool calls still running (`●`), unfinished tasks, then the spinner
+  (braille wings, the activity's word shimmering in cyan, elapsed time) or a
+  request, then the input and a footer with the mode. `chat-state.ts` turns
+  each run event into state, a pure reducer that is tested on its own. Enter
+  during a run waits and keeps the draft. Esc or Ctrl-C stops a run; Ctrl-C
+  again while it stops leaves (resume repairs the run). Shift+Tab cycles Ask,
+  Auto and Plan. Only `/finish` and `/exit` are commands; another `/word`
+  is explained, not sent. A refused message comes back to the input.
+- **Requests** replace the spinner and the input with one prompt in a gray
+  rounded box titled with the wings at rest. Approval shows at most four
+  detail lines. "Don't allow, and say what to do instead", "Something else…"
+  and "No, say what to change" open a one-line input. Questions go one at a
+  time: ←/→ move between them, and Enter on the last sends them all. Esc
+  answers "no" rather than stopping the run: approval declines, a plan isn't
+  approved, and every question is skipped (`null`). Ctrl-C stops the run.
 - **Leaving.** `/finish` asks how it went (It worked / It didn't work / Keep
-  it open), then for an optional note, finishes and exits. `/exit` leaves
-  silently. Ctrl-C at idle shows "Press Ctrl-C again to exit" for about two
-  seconds.
+  it open), then for an optional note, finishes and exits; during a run it is
+  refused. `/exit`, or Ctrl-D on an empty input, leaves the session open to
+  resume. Ctrl-C at idle shows "Press Ctrl-C again to exit" for two seconds.
+
+Colors are the terminal's named colors, so they suit light and dark themes:
+cyan for Protege, yellow for attention, green and red for results, and dim
+for detail. Tests render components with `ink-testing-library`, typing keys
+into a fake stdin against a fake engine or session.
 
 ## Naming
 

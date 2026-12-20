@@ -1,0 +1,266 @@
+import { render } from "ink-testing-library";
+import { useEffect, type ReactNode } from "react";
+import { afterEach, expect, test, vi } from "vitest";
+import { ApiError, type RunEvent, type Session, type SessionInfo } from "../api/index.ts";
+import { Chat, EXIT_WARNING_MS } from "./chat.tsx";
+import { keys, settle } from "./keys.ts";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/** A session whose run waits for the test to send events and end it. */
+function fakeSession(info: Partial<SessionInfo> = {}) {
+  let onEvent: (event: RunEvent) => void = () => {};
+  let end: () => void = () => {};
+
+  const session = {
+    info: { id: "s1", domain: "Finance", mode: "ask", tasks: [], items: [], ...info },
+    run: vi.fn((_message: string, listener: (event: RunEvent) => void) => {
+      onEvent = listener;
+      return new Promise<void>((resolve) => {
+        end = resolve;
+      });
+    }),
+    cancel: vi.fn(async () => {}),
+    setMode: vi.fn(async () => {}),
+    respond: vi.fn(async () => {}),
+    finish: vi.fn(async () => {}),
+    release: vi.fn(async () => {}),
+  } satisfies Session;
+
+  return {
+    session,
+    emit: async (...events: RunEvent[]) => {
+      for (const event of events) onEvent(event);
+      await settle();
+    },
+    end: async () => {
+      onEvent({ kind: "run_result", endReason: "completed" });
+      end();
+      await settle();
+    },
+  };
+}
+
+/** Reports when Ink unmounts the app, which is what exiting does. */
+function Watch({ onUnmount, children }: { onUnmount: () => void; children: ReactNode }) {
+  useEffect(() => onUnmount, []);
+  return children;
+}
+
+async function chat(fake: ReturnType<typeof fakeSession>) {
+  const exited = vi.fn();
+  const screen = render(
+    <Watch onUnmount={exited}>
+      <Chat session={fake.session} folder="~/books" />
+    </Watch>,
+  );
+  await settle();
+
+  async function press(...sequence: string[]) {
+    for (const key of sequence) {
+      screen.stdin.write(key);
+      await settle();
+    }
+  }
+
+  return { ...screen, exited, press, screenText: () => screen.frames.join("\n") };
+}
+
+test("a resumed session shows the header, its last run with the earlier count, and unfinished tasks", async () => {
+  const fake = fakeSession({
+    items: [
+      { id: 1, kind: "user", text: "First" },
+      { id: 2, kind: "user", text: "Draft the entries" },
+      { id: 3, kind: "assistant", text: "Drafted two of three." },
+    ],
+    tasks: [
+      { task: "Draft the invoice entries", status: "completed" },
+      { task: "Resolve the transfer", status: "pending" },
+    ],
+  });
+  const { screenText, lastFrame } = await chat(fake);
+
+  expect(screenText()).toContain("protege");
+  expect(screenText()).toContain("Finance · ~/books");
+  expect(screenText()).toContain("(1 earlier message)");
+  expect(screenText()).toContain("> Draft the entries");
+  expect(screenText()).toContain("Drafted two of three.");
+  expect(lastFrame()).toContain("○ Resolve the transfer");
+  expect(lastFrame()).toContain("Ask mode · shift+tab to change");
+});
+
+test("a message runs; a tool call waits as ●, then prints ✓ with two lines of output", async () => {
+  const fake = fakeSession();
+  const { lastFrame, press, screenText } = await chat(fake);
+
+  await press("Close March", keys.enter);
+  expect(fake.session.run).toHaveBeenCalledWith("Close March", expect.any(Function));
+
+  await fake.emit(
+    { kind: "item", item: { id: 1, kind: "user", text: "Close March" } },
+    { kind: "item", item: { id: 2, kind: "tool_call", tool: "run_command", title: "Run reconcile.py" } },
+  );
+  expect(lastFrame()).toContain("● Run reconcile.py");
+  expect(lastFrame()).toContain("Working…");
+
+  await fake.emit({ kind: "item", item: { id: 3, kind: "tool_output", callItemId: 2, output: "Matched 212\n3 unmatched\nDone" } });
+  expect(lastFrame()).not.toContain("●");
+  expect(screenText()).toContain("✓ Run reconcile.py");
+  expect(screenText()).toContain("3 unmatched … more");
+  expect(screenText()).not.toContain("Done");
+
+  await fake.end();
+  expect(lastFrame()).not.toContain("Working…");
+});
+
+test("the spinner's word follows the run, and Esc stops it", async () => {
+  const fake = fakeSession();
+  const { lastFrame, press } = await chat(fake);
+
+  await press("Go", keys.enter);
+  await fake.emit({ kind: "activity", activity: "retrying" });
+  expect(lastFrame()).toContain("Retrying…");
+
+  await press(keys.escape);
+  expect(fake.session.cancel).toHaveBeenCalledTimes(1);
+  expect(lastFrame()).toContain("Stopping…");
+});
+
+test("tasks show while any is unfinished, and go once all are done", async () => {
+  const fake = fakeSession();
+  const { lastFrame, press } = await chat(fake);
+
+  await press("Go", keys.enter);
+  await fake.emit({ kind: "tasks_updated", tasks: [{ task: "Check the accruals", status: "in_progress" }] });
+  expect(lastFrame()).toContain("◐ Check the accruals");
+
+  await fake.emit({ kind: "tasks_updated", tasks: [{ task: "Check the accruals", status: "completed" }] });
+  expect(lastFrame()).not.toContain("Check the accruals");
+});
+
+test("during a run Enter waits, and the draft stays", async () => {
+  const fake = fakeSession();
+  const { lastFrame, press } = await chat(fake);
+
+  await press("Go", keys.enter, "Then draft entries", keys.enter);
+
+  expect(fake.session.run).toHaveBeenCalledTimes(1);
+  expect(lastFrame()).toContain("Then draft entries");
+});
+
+test("Shift+Tab changes the mode, and the footer shows it", async () => {
+  const fake = fakeSession();
+  const { lastFrame, press } = await chat(fake);
+
+  await press(keys.shiftTab);
+
+  expect(fake.session.setMode).toHaveBeenCalledWith("auto");
+  expect(lastFrame()).toContain("Auto mode");
+});
+
+test("an unknown command is explained and never sent to the model", async () => {
+  const fake = fakeSession();
+  const { press, screenText } = await chat(fake);
+
+  await press("/mode plan", keys.enter);
+
+  expect(screenText()).toContain("Unknown command: /mode. Use shift+tab to change the mode.");
+  expect(fake.session.run).not.toHaveBeenCalled();
+});
+
+test("a message the engine refuses is explained, and its text comes back", async () => {
+  const fake = fakeSession();
+  fake.session.run.mockRejectedValueOnce(new ApiError("too_long", "That message is too long"));
+  const { lastFrame, press, screenText } = await chat(fake);
+
+  await press("A very long message", keys.enter);
+
+  expect(screenText()).toContain("That message is too long");
+  expect(lastFrame()).toContain("A very long message");
+});
+
+test("a request replaces the spinner and the input, and the answer goes back to the run", async () => {
+  const fake = fakeSession();
+  const { lastFrame, press } = await chat(fake);
+
+  await press("Go", keys.enter);
+  await fake.emit({ kind: "request", callItemId: 7, request: { kind: "approval", title: "Write notes.md" } });
+  expect(lastFrame()).toContain("Protege wants to write notes.md");
+  expect(lastFrame()).not.toContain("Working…");
+  expect(lastFrame()).not.toContain("Tell Protege");
+
+  await press(keys.enter);
+  expect(fake.session.respond).toHaveBeenCalledWith(7, { kind: "approval", approved: true });
+  expect(lastFrame()).toContain("Working…");
+});
+
+test("/finish asks how it went, finishes the session, and leaves", async () => {
+  const fake = fakeSession();
+  const { exited, lastFrame, press } = await chat(fake);
+
+  await press("/finish", keys.enter);
+  expect(lastFrame()).toContain("Finish this session?");
+
+  await press(keys.enter, "Bank feed was late", keys.enter);
+
+  expect(fake.session.finish).toHaveBeenCalledWith("success", "Bank feed was late");
+  expect(exited).toHaveBeenCalled();
+});
+
+test("/finish during a run is refused until it ends", async () => {
+  const fake = fakeSession();
+  const { lastFrame, press, screenText } = await chat(fake);
+
+  await press("Go", keys.enter, "/finish", keys.enter);
+
+  expect(screenText()).toContain("Finish after the run ends");
+  expect(lastFrame()).not.toContain("Finish this session?");
+});
+
+test("Ctrl-C at idle warns first; a second press within two seconds leaves", async () => {
+  const fake = fakeSession();
+  const { exited, lastFrame, press } = await chat(fake);
+
+  await press(keys.ctrlC);
+  expect(lastFrame()).toContain("Press Ctrl-C again to exit");
+  expect(exited).not.toHaveBeenCalled();
+
+  await press(keys.ctrlC);
+  expect(exited).toHaveBeenCalled();
+});
+
+test("the Ctrl-C warning clears after two seconds", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const fake = fakeSession();
+  const { lastFrame, press } = await chat(fake);
+
+  await press(keys.ctrlC);
+  vi.advanceTimersByTime(EXIT_WARNING_MS);
+  await settle();
+
+  expect(lastFrame()).not.toContain("Press Ctrl-C again");
+  expect(lastFrame()).toContain("Ask mode");
+});
+
+test("Ctrl-C during a run stops it; pressed again while it stops, it leaves", async () => {
+  const fake = fakeSession();
+  const { exited, press } = await chat(fake);
+
+  await press("Go", keys.enter, keys.ctrlC);
+  expect(fake.session.cancel).toHaveBeenCalledTimes(1);
+  expect(exited).not.toHaveBeenCalled();
+
+  await press(keys.ctrlC);
+  expect(exited).toHaveBeenCalled();
+});
+
+test("/exit leaves", async () => {
+  const fake = fakeSession();
+  const { exited, press } = await chat(fake);
+
+  await press("/exit", keys.enter);
+
+  expect(exited).toHaveBeenCalled();
+});
