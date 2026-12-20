@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "d21a830e-d984-41b2-9cc1-6e7916ac723e",
+  "id": "0cab6348-dbac-4b4f-a5b7-b2d7cf9f4ab4",
   "prevIds": [
-    "6adc7922-62b3-45ab-b732-a08f831db083"
+    "00000000-0000-0000-0000-000000000000"
   ],
   "ddl": [
     {
@@ -512,7 +512,5 @@
       "entityType": "pks"
     }
   ],
-  "renames": [
-    "sessions.closed_at->sessions.finished_at"
-  ]
+  "renames": []
 }

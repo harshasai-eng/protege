@@ -4,6 +4,13 @@ CREATE TABLE `domains` (
 	`created_at` text NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE `holds` (
+	`session_id` text PRIMARY KEY,
+	`holder` text NOT NULL,
+	`pid` integer NOT NULL,
+	`held_at` text NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE `items` (
 	`item_id` integer PRIMARY KEY,
 	`session_id` text NOT NULL,
@@ -41,9 +48,10 @@ CREATE TABLE `sessions` (
 	`mode` text NOT NULL,
 	`tasks` text NOT NULL,
 	`prompt` text NOT NULL,
-	`closed_at` text,
+	`finished_at` text,
 	`outcome` text,
 	CONSTRAINT `fk_sessions_domain_id_domains_domain_id_fk` FOREIGN KEY (`domain_id`) REFERENCES `domains`(`domain_id`)
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX `domains_name_nocase` ON `domains` ("name" COLLATE NOCASE);
+CREATE UNIQUE INDEX `domains_name_nocase` ON `domains` ("name" COLLATE NOCASE);--> statement-breakpoint
+CREATE INDEX `items_session` ON `items` (`session_id`,`item_id`);

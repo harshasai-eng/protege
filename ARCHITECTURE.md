@@ -534,8 +534,11 @@ its `cause`.
 The schema changes through migrations. Edit `schema.ts`, then run
 `npm run db:generate`: `drizzle-kit` compares it with the last migration's
 snapshot and writes the next migration's SQL to `storage/migrations/`, one
-folder per migration, committed with the code. A migration is never edited
-once released; a change is a new one. A new database replays every
+folder per migration, committed with the code. Until the first release,
+migrations may be collapsed into one baseline, since no user's database
+depends on them; the development history was collapsed this way into one
+`initial` migration. After the first release a migration is never edited or
+removed; a change is a new one. A new database replays every
 migration from empty, so new and upgraded databases are built the same way.
 Drizzle records applied migrations in `__drizzle_migrations` inside
 `protege.db`. History is linear, so comparing how many migrations the
@@ -555,7 +558,10 @@ one would need Protege stopped first. `checkDatabase` opens the file
 read-only and compares the counts. `openStorage` opens an existing database
 and never creates one. A build for distribution must copy
 `storage/migrations/`, since `tsc` copies only TypeScript. A database made
-before Drizzle has no migrations table; delete it and run the installer. Storage enforces integrity, not product limits: session rejects a
+before Drizzle has no migrations table, and one made before the baseline
+looks ahead of it; delete it and run the installer. With one migration there
+is nothing to upgrade from, so the upgrade and backup path has no test until
+the first migration after release adds one. Storage enforces integrity, not product limits: session rejects a
 message over 100,000 characters with `too_long` before anything is saved.
 
 A hold says one engine has a session open, so two processes never append

@@ -1,1 +1,0 @@
-CREATE INDEX `items_session` ON `items` (`session_id`,`item_id`);

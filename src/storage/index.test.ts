@@ -1,10 +1,8 @@
-import { chmod, cp, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { drizzle } from "drizzle-orm/node-sqlite";
 import { sinceCompaction } from "../context/index.ts";
-import { migrate } from "drizzle-orm/node-sqlite/migrator";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   checkDatabase,
@@ -310,48 +308,6 @@ test("prepareDatabase refuses a database made by a newer Protege, changing nothi
   expect(await readdir(home)).toEqual(["protege.db"]);
 
   storage = await openStorage(home);
-});
-
-test("prepareDatabase upgrades an older database, keeping its data and a backup of it as it was", async () => {
-  const old = await mkdtemp(join(tmpdir(), "protege-storage-"));
-  const firstOnly = join(old, "migrations");
-
-  try {
-    // A database from before holds existed: only the first migration, with a domain in it.
-    const [first] = (await readdir(join(import.meta.dirname, "migrations"))).sort();
-    await cp(join(import.meta.dirname, "migrations", first ?? ""), join(firstOnly, first ?? ""), { recursive: true });
-
-    const before = new DatabaseSync(join(old, "protege.db"));
-    migrate(drizzle({ client: before }), { migrationsFolder: firstOnly });
-    before.exec("INSERT INTO domains (name, created_at) VALUES ('Work', '2026-01-01')");
-    // A session it had already closed, under the column's old name.
-    before.exec(`INSERT INTO sessions (session_id, domain_id, workspace_id, kind, created_at, last_active_at, title, mode, tasks, prompt, closed_at)
-      VALUES ('s1', 1, '/w', 'interactive', '2026-01-01', '2026-01-01', 'Old', 'ask', '[]', '{}', '2026-01-02')`);
-    before.close();
-
-    expect(await checkDatabase(old)).toBe("The database needs updating. Run npm run installer.");
-    await prepareDatabase(old);
-    expect(await checkDatabase(old)).toBeNull();
-
-    const tablesIn = (file: string) => {
-      const db = new DatabaseSync(join(old, file), { readOnly: true });
-      const names = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name);
-      const domains = db.prepare("SELECT name FROM domains").all();
-      db.close();
-      return { holds: names.includes("holds"), domains };
-    };
-
-    expect(tablesIn("protege.db")).toEqual({ holds: true, domains: [{ name: "Work" }] });
-
-    // The rename kept the data: the session is still finished, now under finished_at.
-    const after = new DatabaseSync(join(old, "protege.db"), { readOnly: true });
-    expect(after.prepare("SELECT finished_at FROM sessions").get()).toEqual({ finished_at: "2026-01-02" });
-    after.close();
-    // The backup is the database from just before the update: the data, and no holds table yet.
-    expect(tablesIn("protege.db.1.bak")).toEqual({ holds: false, domains: [{ name: "Work" }] });
-  } finally {
-    await rm(old, { recursive: true, force: true });
-  }
 });
 
 /** Every hold, as rows of the holds table. */

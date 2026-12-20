@@ -1,1 +1,0 @@
-ALTER TABLE `sessions` RENAME COLUMN `closed_at` TO `finished_at`;
