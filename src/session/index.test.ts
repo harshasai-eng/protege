@@ -1197,10 +1197,16 @@ async function expectLogged(text: string): Promise<void> {
 test("a listener that throws doesn't stop the run, and is logged", async () => {
   const session = await startSession(model(text("Hi")));
   const kinds: string[] = [];
+  let thrown = false;
 
   await session.run("Hello", (event) => {
     kinds.push(event.kind);
-    throw new Error("listener broke");
+
+    // Once: each throw is logged without waiting, so more would still be writing when the test cleans up.
+    if (!thrown) {
+      thrown = true;
+      throw new Error("listener broke");
+    }
   });
 
   expect(kinds.at(-1)).toBe("run_result");
