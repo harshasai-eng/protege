@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { developmentPaths, homeFolder, loadApiKey, loadConfig, prepareApiKeyFile } from "./index.ts";
+import { developmentPaths, homeFolder, loadApiKey, loadConfig, prepareApiKeyFile, prepareConfigFile } from "./index.ts";
 
 test("development keeps the app and runtime in the repo, and the home where homeFolder says", () => {
   vi.stubEnv("PROTEGE_HOME", "/other-home");
@@ -112,6 +112,19 @@ describe("loadConfig", () => {
         tools: { search: "off" },
       },
     });
+  });
+
+  test("the installer's protege.yaml reads as the defaults, and is never overwritten", async () => {
+    await prepareConfigFile(home);
+    const path = join(home, "protege.yaml");
+
+    expect(await readFile(path, "utf8")).toContain("retrieval: off");
+    expect(await loadConfig(home)).toEqual({ ok: true, value: defaults });
+
+    await writeFile(path, "knowledge:\n  retrieval: protege\n");
+    await prepareConfigFile(home);
+
+    expect(await readFile(path, "utf8")).toBe("knowledge:\n  retrieval: protege\n");
   });
 
   test("reports invalid YAML", async () => {

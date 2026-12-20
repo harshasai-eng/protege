@@ -96,8 +96,25 @@ const API_KEY_TEMPLATE = "# Your OpenAI API key, from platform.openai.com → AP
 
 /** Creates the home's .env with an empty key, private to the user. Never touches one that exists */
 export async function prepareApiKeyFile(home: string): Promise<void> {
+  await writeIfMissing(join(home, ".env"), API_KEY_TEMPLATE, 0o600);
+}
+
+const CONFIG_TEMPLATE = `# Protege settings. Restart protege after changing them.
+knowledge:
+  retrieval: off   # off or protege: recall lessons from past sessions
+tools:
+  search: off      # off or protege: find tools for the task
+`;
+
+/** Creates the home's protege.yaml with every setting at its default, to see and change.
+ *  Never touches one that exists */
+export async function prepareConfigFile(home: string): Promise<void> {
+  await writeIfMissing(join(home, "protege.yaml"), CONFIG_TEMPLATE, 0o600);
+}
+
+async function writeIfMissing(path: string, contents: string, mode: number): Promise<void> {
   try {
-    await writeFile(join(home, ".env"), API_KEY_TEMPLATE, { flag: "wx", mode: 0o600 });
+    await writeFile(path, contents, { flag: "wx", mode });
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
       throw error;

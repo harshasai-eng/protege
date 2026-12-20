@@ -333,6 +333,12 @@ if it's missing, private to the user (`0600`), with a comment and an empty
 `PROTEGE_API_KEY=` for them to fill in; an empty value reads as no key, so
 readiness keeps reporting it. It never overwrites an existing `.env`.
 
+The installer writes protege.yaml with every setting at its default, so they
+can be seen and changed; it never overwrites one that exists. Settings are
+resolved in one place (`loadConfig`) into one `Config`. When a server exists,
+organization settings become a layer above the user's file, resolved there
+too, so nothing that reads a setting changes.
+
 ## Following a conversation
 
 A **session** spans the conversation, including later visits. Each user message
