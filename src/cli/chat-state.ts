@@ -9,6 +9,8 @@ export type Entry =
   | { key: string; kind: "reply"; text: string }
   | { key: string; kind: "call"; title: string; output: string; failed: boolean }
   | { key: string; kind: "summarized" }
+  | { key: string; kind: "knowledge"; text: string }
+  | { key: string; kind: "added_tools"; tools: string[] }
   | { key: string; kind: "notice"; text: string };
 
 export type ChatState = {
@@ -70,7 +72,7 @@ export function historyEntries(items: ClientItem[]): Entry[] {
   return entries;
 }
 
-/** What the transcript shows for a finished item; none for what's only for the model. */
+/** What the transcript shows for a finished item; none for what's only for the model, or an empty list of added tools. */
 function itemEntry(item: ClientItem, callTitle?: string): Entry | null {
   const key = `item:${item.id}`;
 
@@ -83,15 +85,17 @@ function itemEntry(item: ClientItem, callTitle?: string): Entry | null {
       return { key, kind: "call", title: callTitle ?? "Tool", output: item.output, failed: item.error !== undefined };
     case "compaction":
       return { key, kind: "summarized" };
+    case "knowledge":
+      return { key, kind: "knowledge", text: item.text };
+    case "added_tools":
+      return item.tools.length > 0 ? { key, kind: "added_tools", tools: item.tools } : null;
     case "stopped":
       return { key, kind: "notice", text: `Stopped: ${STOP_REASONS[item.endReason]}` };
     case "tool_call":
     case "reasoning":
     case "web_search":
     case "reminder":
-    case "knowledge":
     case "clear":
-    case "added_tools":
     case "other":
       return null;
   }

@@ -52,19 +52,30 @@ test("the spinner's word, the tasks and the mode follow the run's events", () =>
   expect(state.mode).toBe("auto");
 });
 
-test("only what's for you is printed: messages, replies, summaries and why a run stopped", () => {
+test("only what's for you is printed: messages, replies, recalled knowledge, summaries and why a run stopped", () => {
   const state = apply(
     running(),
     item({ id: 1, kind: "user", text: "Hi" }),
     item({ id: 2, kind: "reasoning" }),
     item({ id: 3, kind: "reminder", text: "for the model" }),
+    item({ id: 7, kind: "knowledge", text: "The bank feed is a day late" }),
     item({ id: 4, kind: "assistant", text: "Hello" }),
     item({ id: 5, kind: "compaction", text: "summary" }),
     item({ id: 6, kind: "stopped", endReason: "cancelled" }),
   );
 
-  expect(state.entries.slice(1).map(({ kind }) => kind)).toEqual(["you", "reply", "summarized", "notice"]);
+  expect(state.entries.slice(1).map(({ kind }) => kind)).toEqual(["you", "knowledge", "reply", "summarized", "notice"]);
   expect(state.entries.at(-1)).toMatchObject({ text: "Stopped: you cancelled the run" });
+});
+
+test("added tools show by name, and an empty list shows nothing", () => {
+  const state = apply(
+    running(),
+    item({ id: 2, kind: "added_tools", tools: [] }),
+    item({ id: 3, kind: "added_tools", tools: ["read_invoice", "post_journal"] }),
+  );
+
+  expect(state.entries.slice(1)).toEqual([{ key: "item:3", kind: "added_tools", tools: ["read_invoice", "post_journal"] }]);
 });
 
 test("stopping drops a waiting request, and the run's end clears what was live", () => {

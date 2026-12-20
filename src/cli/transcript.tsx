@@ -35,6 +35,10 @@ function content(entry: Entry, columns: number) {
       return <CallView title={entry.title} output={entry.output} failed={entry.failed} />;
     case "summarized":
       return <Text dimColor>(earlier conversation summarized)</Text>;
+    case "knowledge":
+      return <KnowledgeView text={entry.text} />;
+    case "added_tools":
+      return <Text dimColor>Added tools: {entry.tools.join(", ")}</Text>;
     case "notice":
       return <Text color="yellow">{entry.text}</Text>;
   }
@@ -53,6 +57,22 @@ function CallView({ title, output, failed }: { title: string; output: string; fa
       {lines.map((line, index) => (
         <Text key={index} color={failed ? "red" : undefined} dimColor={!failed} wrap="truncate">
           {"    "}
+          {line}
+          {more && index === lines.length - 1 ? " … more" : ""}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
+/** What Protege recalled from past sessions, as the model reads it: the first lines, dimmed. */
+function KnowledgeView({ text }: { text: string }) {
+  const { lines, more } = preview(text, OUTPUT_LINES);
+
+  return (
+    <Box flexDirection="column">
+      {lines.map((line, index) => (
+        <Text key={index} dimColor wrap="truncate">
           {line}
           {more && index === lines.length - 1 ? " … more" : ""}
         </Text>

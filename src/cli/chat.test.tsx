@@ -115,6 +115,21 @@ test("a message runs; a tool call waits as ●, then prints ✓ with two lines o
   expect(lastFrame()).not.toContain("Working…");
 });
 
+test("recalled knowledge shows its first lines, and added tools show by name", async () => {
+  const fake = fakeSession();
+  const { press, screenText } = await chat(fake);
+
+  await press("Go", keys.enter);
+  await fake.emit(
+    { kind: "item", item: { id: 2, kind: "knowledge", text: "Lesson one\nLesson two\nLesson three" } },
+    { kind: "item", item: { id: 3, kind: "added_tools", tools: ["read_invoice", "post_journal"] } },
+  );
+
+  expect(screenText()).toContain("Lesson two … more");
+  expect(screenText()).not.toContain("Lesson three");
+  expect(screenText()).toContain("Added tools: read_invoice, post_journal");
+});
+
 test("the spinner's word follows the run, and Esc stops it", async () => {
   const fake = fakeSession();
   const { lastFrame, press } = await chat(fake);

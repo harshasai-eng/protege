@@ -719,7 +719,9 @@ chat. The welcome screen is in Ink's live area, so the switch erases it.
 - **Chat.** Finished entries go into `<Static>` and stay in scrollback: the
   header (`protege`, the domain and folder), your messages from the engine's
   `user` items, replies rendered from Markdown, and each finished tool call
-  (`✓` or `✗`, its title and two lines of output). A resumed session replays
+  (`✓` or `✗`, its title and two lines of output). Recalled knowledge shows
+  its first two lines as the model reads it, and added tools show as "Added
+  tools:" and their names (none, nothing). A resumed session replays
   its last run the same way, after "(N earlier messages)". The live area
   holds tool calls still running (`●`), unfinished tasks, then the spinner
   (braille wings, the activity's word shimmering in cyan, elapsed time) or a
