@@ -137,8 +137,6 @@ export function cutNote(name: string): string {
   return `[… The middle of this output was cut to fit. The full output is saved as ${name}; read it with read_artifact. …]`;
 }
 
-export const PROTECTED_PATH: string = "";
-
 export const PLAN_MODE_BLOCKED = "Not run: Plan mode doesn't allow changing files.";
 
 /** The output of a call the user declined, with their reason if they gave one. */

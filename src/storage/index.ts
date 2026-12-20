@@ -57,9 +57,6 @@ export async function prepareHome(home: string): Promise<void> {
   }
 }
 
-/** After prepareHome, returns false if another installer holds this home’s lock. */
-export async function holdInstallLock(home: string): Promise<boolean> { throw new Error("not built yet"); }
-
 /** A problem line if the database is missing, needs updating, or was made by a newer Protege;
  *  none = fine */
 export async function checkDatabase(home: string): Promise<string | null> {
@@ -150,9 +147,6 @@ function backUp(db: DatabaseSync, path: string): void {
   rmSync(path, { force: true });
   db.prepare("VACUUM INTO ?").run(path);
 }
-
-/** Releases the installer lock for this home. Never fails. */
-export async function releaseInstallLock(home: string): Promise<void> { throw new Error("not built yet"); }
 
 /** Opens the database; call only after checkDatabase found no problem. Never creates or updates it */
 export async function openStorage(home: string): Promise<Storage> {

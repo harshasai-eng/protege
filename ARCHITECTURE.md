@@ -240,9 +240,8 @@ image with Pillow.
 
 A separate installer handles first installation, upgrades and repairs. It
 manages Protege, Node.js, sandbox dependencies, ripgrep and Python with its
-packages separately from user data. It prepares the user's home, takes the
-installer lock for that home and creates or migrates the database. It then
-checks readiness. Running the installer again is safe.
+packages separately from user data. It prepares the user's home and creates
+or migrates the database. It then checks readiness. Running the installer again is safe.
 
 The installer and `createEngine()` share an internal `checkReadiness()`.
 Both respect `PROTEGE_HOME` and check the home, configuration, database,
