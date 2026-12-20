@@ -40,7 +40,7 @@ describe("the transcript", () => {
     expect(shown({ kind: "tasks_updated", tasks: [...tasks] })).toBe("[x] Read the report\n[~] Fix the totals\n[ ] Write a summary");
     expect(shown({ kind: "mode_changed", mode: "auto" })).toBe("Mode: Auto");
     expect(shown({ kind: "activity", activity: "retrying" })).toBe("retrying…");
-    expect(shown({ kind: "item", item: { id: 9, kind: "compaction" } })).toBe("(earlier conversation summarized)");
+    expect(shown({ kind: "item", item: { id: 9, kind: "compaction", text: "So far…" } })).toBe("(earlier conversation summarized)");
     expect(shown({ kind: "item", item: { id: 9, kind: "stopped", endReason: "cancelled" } })).toBe("Stopped: you cancelled the run");
   });
 

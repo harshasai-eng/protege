@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { drizzle } from "drizzle-orm/node-sqlite";
+import { sinceCompaction } from "../context/index.ts";
 import { migrate } from "drizzle-orm/node-sqlite/migrator";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
@@ -14,6 +15,7 @@ import {
   type NewItem,
   type NewSession,
   type Storage,
+  type StoredItem,
 } from "./index.ts";
 
 let home: string;
@@ -68,7 +70,7 @@ test("saves the first message with its session and run, and reads it back after 
   storage.close();
   storage = await openStorage(home);
 
-  expect(await storage.listItems("s1")).toEqual([message]);
+  expect(await storage.listItemsSinceCompaction("s1")).toEqual([message]);
 });
 
 test("numbers later runs of the same session", async () => {
@@ -80,7 +82,7 @@ test("numbers later runs of the same session", async () => {
   const second = await storage.beginRun({ sessionId: "s1", message: userMessage("Again") });
 
   expect(second.runIndex).toBe(2);
-  expect(await storage.listItems("s1")).toEqual([first.message, second.message]);
+  expect(await storage.listItemsSinceCompaction("s1")).toEqual([first.message, second.message]);
 });
 
 test("saves nothing when any insert fails", async () => {
@@ -89,7 +91,7 @@ test("saves nothing when any insert fails", async () => {
     storage.beginRun({ sessionId: "s1", newSession: await newSession("s1", 999), message: userMessage("Hello") }),
   ).rejects.toMatchObject({ cause: { message: expect.stringContaining("FOREIGN KEY") } });
 
-  expect(await storage.listItems("s1")).toEqual([]);
+  expect(await storage.listItemsSinceCompaction("s1")).toEqual([]);
 
   // A leftover session row would make this fail on a duplicate session id.
   const retry = await storage.beginRun({
@@ -165,7 +167,7 @@ test("ends a run with its last items, once", async () => {
     { ...reply, itemId: expect.any(Number), runIndex: 1, createdAt: expect.any(String) },
     { ...output, itemId: expect.any(Number), runIndex: 1, createdAt: expect.any(String) },
   ]);
-  expect(await storage.listItems("s1")).toEqual([message, ...saved]);
+  expect(await storage.listItemsSinceCompaction("s1")).toEqual([message, ...saved]);
 
   await expect(
     storage.endRun({ sessionId: "s1", runIndex, endReason: "completed", items: [] }),
@@ -184,12 +186,12 @@ test("adds items to a run that's going, and refuses once it has ended", async ()
   ]);
 
   expect(added).toMatchObject([{ kind: "assistant", runIndex, turnIndex: 1 }]);
-  expect(await storage.listItems("s1")).toEqual([message, ...added]);
+  expect(await storage.listItemsSinceCompaction("s1")).toEqual([message, ...added]);
 
   await storage.endRun({ sessionId: "s1", runIndex, endReason: "completed", items: [] });
 
   await expect(storage.addItems("s1", runIndex, [userMessage("Late")])).rejects.toThrow("isn't going");
-  expect(await storage.listItems("s1")).toEqual([message, ...added]);
+  expect(await storage.listItemsSinceCompaction("s1")).toEqual([message, ...added]);
 });
 test("saves an artifact by call, replaces it on a second save, and reads it back", async () => {
   const name = await storage.saveArtifact("s1", 57, "txt", new TextEncoder().encode("first"));
@@ -282,11 +284,13 @@ test("prepareDatabase builds a new database from the migrations, and a second ru
 
     const db = new DatabaseSync(join(fresh, "protege.db"), { readOnly: true });
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
+    const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name").all();
     const applied = db.prepare("SELECT count(*) AS count FROM __drizzle_migrations").get();
     db.close();
 
     expect(tables.map((table) => table.name)).toEqual(["__drizzle_migrations", "domains", "holds", "items", "runs", "sessions"]);
-    expect(applied).toEqual({ count: 2 });
+    expect(indexes.map((index) => index.name)).toEqual(["domains_name_nocase", "items_session"]);
+    expect(applied).toEqual({ count: (await readdir(join(import.meta.dirname, "migrations"))).length });
 
     // Already current: no backup, nothing applied again.
     await prepareDatabase(fresh);
@@ -488,4 +492,56 @@ test("getSession reads a saved session back, and knows when a run was left unfin
     message: userMessage("Task"),
   });
   expect(await storage.getSession("a1")).toMatchObject({ kind: "subagent", parent: { sessionId: "s1", callItemId: 7 } });
+});
+
+/** Every saved item's ID and kind, straight from the table: the full record, which storage no longer lists. */
+function allItemRows(): { item_id: number; kind: string }[] {
+  const db = new DatabaseSync(join(home, "protege.db"), { readOnly: true });
+  const rows = db.prepare("SELECT item_id, kind FROM items ORDER BY item_id").all();
+  db.close();
+  return rows as { item_id: number; kind: string }[];
+}
+
+function compaction(keep: number[]): NewItem {
+  return {
+    kind: "compaction",
+    content: { summary: "So far…" },
+    metadata: { keep, responseInfo: { model: "m", tokens: null }, trigger: "near_limit", estimateBefore: 0 },
+    turnIndex: 1,
+    providerItem: null,
+  };
+}
+
+function reply(text: string): NewItem {
+  return { kind: "assistant", content: { text }, metadata: null, turnIndex: 1, providerItem: null };
+}
+
+test("lists every item until a compaction, then what the latest one kept and everything from it on", async () => {
+  const saved: StoredItem[] = [];
+  const first = await storage.beginRun({ sessionId: "s1", newSession: await newSession("s1"), message: userMessage("One") });
+  saved.push(first.message, ...(await storage.addItems("s1", 1, [reply("Two")])));
+  expect(await storage.listItemsSinceCompaction("s1")).toEqual(saved);
+
+  // Two compactions: only the latest counts, and it kept a message from before it.
+  const [older] = await storage.addItems("s1", 1, [compaction([first.message.itemId])]);
+  saved.push(older!, ...(await storage.addItems("s1", 1, [userMessage("Three"), reply("Four")])));
+  const kept = saved.at(-2)!;
+  saved.push(...(await storage.addItems("s1", 1, [compaction([kept.itemId]), reply("Five")])));
+
+  const window = await storage.listItemsSinceCompaction("s1");
+  expect(window.map((item) => item.kind)).toEqual(["user", "compaction", "assistant"]);
+  expect(window[0]).toEqual(kept);
+
+  // The same rule as context's, over the same history.
+  expect(window).toEqual(sinceCompaction(saved));
+
+  // Nothing older was deleted: it just isn't read.
+  expect(allItemRows()).toHaveLength(saved.length);
+});
+
+test("a compaction that kept nothing starts the list itself", async () => {
+  await storage.beginRun({ sessionId: "s1", newSession: await newSession("s1"), message: userMessage("One") });
+  await storage.addItems("s1", 1, [compaction([]), reply("Two")]);
+
+  expect((await storage.listItemsSinceCompaction("s1")).map((item) => item.kind)).toEqual(["compaction", "assistant"]);
 });

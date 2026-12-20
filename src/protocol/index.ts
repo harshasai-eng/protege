@@ -76,7 +76,7 @@ export type ClientItem =
   | { id: number; kind: "tool_output"; callItemId: number; output: string; artifact?: { name: string; mediaType: string }; error?: ToolError }
   | { id: number; kind: "web_search" }
   | { id: number; kind: "stopped"; endReason: RunStopReason }
-  | { id: number; kind: "compaction" }
+  | { id: number; kind: "compaction"; text: string }
   | { id: number; kind: "reminder"; text: string }
   | { id: number; kind: "knowledge"; text: string }
   | { id: number; kind: "clear" }

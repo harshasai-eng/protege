@@ -346,8 +346,8 @@ a crash or Ctrl-C, ends the way a stop would have: every unanswered call gets
 run ends `interrupted`; the stopped item's text says a tool may have partly
 run. A prompt saved by another Protege version is rebuilt for the session's
 kind and saved, costing one cache miss after an upgrade. The session then
-starts from its saved mode, tasks and history, and `info.items` holds every
-item as the client sees it live. A new and a resumed session share one
+starts from its saved mode, tasks and the history since its latest
+compaction, and `info.items` holds those items as the client sees them live. A new and a resumed session share one
 implementation; only their starting state differs.
 
 Workers run once in Auto mode without user requests or resume.
@@ -404,7 +404,17 @@ The summary was written with everything else in view, including outputs the
 model hadn't read yet, and keeping no calls means none loses its output. The
 view then shows that message, the compaction and everything after it, in saved
 order; older reminders and clears drop out, and a fresh reminder follows. The saved summary is the text
-the model reads. The estimate counts the instructions, tool definitions and the text
+the model reads.
+
+That rule, `sinceCompaction` in context, is also all a live session needs:
+nothing older than the latest compaction is read again. Clears before it only
+touched outputs it already hides, and every call before it was answered before
+it, so repair finds any unanswered calls after it. So resume loads only that
+window, `listItemsSinceCompaction` in storage, the same rule in SQL, and after
+a live compaction session drops older items from memory. A compaction comes
+once the estimate passes the budget, so a session's memory stays bounded
+however long it runs. Older items stay saved; a client that wants them back,
+for scrollback, would need a call that lists items before a given one. The estimate counts the instructions, tool definitions and the text
 the model reads of each item at four characters a token, plus 1,500 per image.
 Shrink items record their trigger and the estimate before.
 
@@ -439,7 +449,9 @@ publishes them. Storage keeps history append-only. Context is stateless.
 - **Model** — Starting from the full history, context applies compactions
   and clears. The adapter sends only the fields its API needs.
 - **Client** — Every saved item in that session has the same public ID and
-  representation live and on resume. Include reminder and knowledge text.
+  representation live and on resume, and on resume it gets the items since the
+  latest compaction. Include the text Protege wrote: reminders, knowledge and
+  a compaction's summary, which is where a resumed history starts.
   Markers can signal reasoning without revealing native data. The client
   chooses what to display.
 
@@ -490,7 +502,12 @@ Drizzle can't put a collation on a column.
 
 Items share one ID sequence across sessions, assigned by SQLite. Item order
 is `item_id` order: IDs only grow and are never reused because history is
-append-only.
+append-only. Every item query starts from one session, so an index on
+`items (session_id, item_id)` keeps each session's items together in order;
+without it every query reads every session's items. `listItemsSinceCompaction`
+is three indexed reads: the latest compaction (reading back from the newest
+item), the items it kept (by ID), and everything from it on (a range). One
+query joining the last two with `OR` would read the whole session.
 
 `Storage` returns promises but runs SQL synchronously, through the driver's
 synchronous `.run()`, `.get()` and `.all()`. A transaction runs from

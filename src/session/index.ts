@@ -19,6 +19,7 @@ import {
   buildReminder,
   capToolOutput,
   shrinkContext,
+  sinceCompaction,
   type CallModelForRun,
 } from "../context/index.ts";
 import {
@@ -318,6 +319,12 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
 
           if (shrink) {
             await save([{ ...shrink, turnIndex: turn, providerItem: null }]);
+
+            // Nothing before a compaction is read again, so memory keeps only what the model can see.
+            if (shrink.kind === "compaction") {
+              history.splice(0, history.length, ...sinceCompaction(history));
+            }
+
             view = buildModelRequestItems(history);
           }
 
@@ -518,9 +525,11 @@ export async function resumeLiveSession(deps: SessionDependencies, options: Resu
       throw new ApiError("not_found", "There's no open session with that ID in this folder");
     }
 
+    const history = await storage.listItemsSinceCompaction(row.id);
+
     // Protege stopped mid-run (a crash or Ctrl-C): end that run the way a stop would have.
     if (row.unfinishedRun !== null) {
-      await repairRun(storage, row.id, row.unfinishedRun);
+      history.push(...(await repairRun(storage, history, row.id, row.unfinishedRun)));
     }
 
     // A prompt saved by another version of Protege is replaced by this version's.
@@ -530,8 +539,6 @@ export async function resumeLiveSession(deps: SessionDependencies, options: Resu
       prompt = buildPrompt(deps.version, row.kind);
       await storage.updateSession(row.id, { prompt });
     }
-
-    const history = await storage.listItems(row.id);
 
     return liveSession(
       deps,
@@ -550,14 +557,15 @@ export async function resumeLiveSession(deps: SessionDependencies, options: Resu
   }
 }
 
-/** Answers every call the run left unanswered, adds a stopped item, and ends it interrupted. */
-async function repairRun(storage: Storage, sessionId: string, runIndex: number): Promise<void> {
-  const items = (await storage.listItems(sessionId)).filter((item) => item.runIndex === runIndex);
+/** Answers every call the run left unanswered, adds a stopped item, and ends it interrupted; returns what it saved.
+ *  The calls are always in the history loaded: a compaction comes only after every earlier call has its output. */
+async function repairRun(storage: Storage, history: StoredItem[], sessionId: string, runIndex: number): Promise<StoredItem[]> {
+  const items = history.filter((item) => item.runIndex === runIndex);
   const answered = new Set(items.flatMap((item) => (item.kind === "tool_output" ? [item.callItemId] : [])));
   const unanswered = items.filter(isToolCall).filter((call) => !answered.has(call.itemId));
   const turn = Math.max(...items.map((item) => item.turnIndex));
 
-  await storage.endRun({
+  return storage.endRun({
     sessionId,
     runIndex,
     endReason: "interrupted",
@@ -701,7 +709,7 @@ function toClientItem(item: StoredItem): ClientItem {
     case "clear":
       return { id, kind: "clear" };
     case "compaction":
-      return { id, kind: "compaction" };
+      return { id, kind: "compaction", text: item.content.summary };
     case "reasoning":
     case "web_search":
     case "other":

@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { foreignKey, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { foreignKey, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { Mode, RunEndReason, Task } from "../protocol/index.ts";
 import type { ItemKind, ProviderItem, SessionKind, SessionPrompt, SessionResult } from "./index.ts";
 
@@ -68,6 +68,8 @@ export const items = sqliteTable(
   },
   (table) => [
     foreignKey({ columns: [table.sessionId, table.runIndex], foreignColumns: [runs.sessionId, runs.runIndex] }),
+    // Every item query starts from one session: this keeps its items together, in history order.
+    index("items_session").on(table.sessionId, table.itemId),
   ],
 );
 

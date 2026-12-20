@@ -18,14 +18,23 @@ import {
 } from "../provider/index.ts";
 import { artifactName, type ItemBody, type ModelResponseInfo, type StoredItem } from "../storage/index.ts";
 
+/** What the model can still see: after the latest compaction, what it kept, then the compaction, then
+ *  everything since, in saved order. Nothing older is read again, so it needn't be loaded or kept.
+ *  Storage's listItemsSinceCompaction applies the same rule in SQL. */
+export function sinceCompaction(items: StoredItem[]): StoredItem[] {
+  const compaction = items.findLast((item) => item.kind === "compaction");
+
+  if (compaction?.kind !== "compaction") {
+    return items;
+  }
+
+  const kept = new Set(compaction.metadata.keep);
+  return items.filter((item) => item.itemId >= compaction.itemId || kept.has(item.itemId));
+}
+
 /** Apply the latest compaction and clears. */
 export function buildModelRequestItems(items: StoredItem[]): ModelRequestItem[] {
-  // After a compaction the model sees what it kept, then the compaction, then everything since, in saved order.
-  const compaction = items.findLast((item) => item.kind === "compaction");
-  const kept = new Set(compaction?.kind === "compaction" ? compaction.metadata.keep : []);
-  const visible = compaction
-    ? items.filter((item) => item.itemId >= compaction.itemId || kept.has(item.itemId))
-    : items;
+  const visible = sinceCompaction(items);
 
   const cleared = new Set(visible.flatMap((item) => (item.kind === "clear" ? item.metadata.cleared : [])));
 

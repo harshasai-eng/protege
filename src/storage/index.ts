@@ -3,7 +3,7 @@ import { existsSync, rmSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { drizzle, type NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 import { migrate } from "drizzle-orm/node-sqlite/migrator";
@@ -206,8 +206,9 @@ export interface Storage {
   /** Saves items to a run that's going, in order, together; returns them with their ids */
   addItems(sessionId: string, runIndex: number, items: NewItem[]): Promise<StoredItem[]>;
 
-
-  listItems(sessionId: string): Promise<StoredItem[]>;
+  /** What a live session needs: after the latest compaction, the items it kept, the compaction and everything
+   *  since; without one, every item. In history order. Older items stay saved but aren't read */
+  listItemsSinceCompaction(sessionId: string): Promise<StoredItem[]>;
 
   /** Saves one call's file and returns its name. ext: without the dot ("txt", "png").
    *  Saving again replaces it */
@@ -555,9 +556,26 @@ class SqliteStorage implements Storage {
     };
   }
 
-  async listItems(sessionId: string): Promise<StoredItem[]> {
-    const rows = this.db.select().from(items).where(eq(items.sessionId, sessionId)).orderBy(items.itemId).all();
-    return rows.map(toStoredItem);
+  async listItemsSinceCompaction(sessionId: string): Promise<StoredItem[]> {
+    // Each read uses the items_session index or the primary key; one query with OR would read the whole session.
+    const ofSession = eq(items.sessionId, sessionId);
+    const latest = this.db
+      .select({ itemId: items.itemId, metadata: items.metadata })
+      .from(items)
+      .where(and(ofSession, eq(items.kind, "compaction")))
+      .orderBy(desc(items.itemId))
+      .get();
+
+    if (!latest) {
+      return this.db.select().from(items).where(ofSession).orderBy(items.itemId).all().map(toStoredItem);
+    }
+
+    // What it kept is older than the compaction, so it comes first.
+    const { keep } = latest.metadata as { keep: number[] };
+    const kept = keep.length > 0 ? this.db.select().from(items).where(and(ofSession, inArray(items.itemId, keep))).orderBy(items.itemId).all() : [];
+    const since = this.db.select().from(items).where(and(ofSession, gte(items.itemId, latest.itemId))).orderBy(items.itemId).all();
+
+    return [...kept, ...since].map(toStoredItem);
   }
 
   async holdSession(id: string): Promise<boolean> {

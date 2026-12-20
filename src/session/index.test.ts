@@ -95,7 +95,7 @@ async function startSession(callModel: CallModel, runTool: RunTool = ranTool): P
 
 /** Every saved item except reminders, which have tests of their own. */
 async function savedItems(sessionId: string): Promise<StoredItem[]> {
-  return (await storage.listItems(sessionId)).filter((item) => item.kind !== "reminder");
+  return (await storage.listItemsSinceCompaction(sessionId)).filter((item) => item.kind !== "reminder");
 }
 
 /** Runs to the end and returns every event. */
@@ -121,7 +121,7 @@ test("a first run saves the message, asks the model and saves its reply", async 
   const session = await startSession(model(text("Hi there")));
 
   const events = await runToEnd(session, "Hello");
-  const saved = await storage.listItems(session.info.id);
+  const saved = await storage.listItemsSinceCompaction(session.info.id);
 
   // The first call shows the model its mode.
   expect(events).toEqual([
@@ -166,7 +166,7 @@ test("a later run continues the same history", async () => {
   await runToEnd(session, "And again");
 
   // The mode hasn't changed, so the second run adds no reminder.
-  const saved = await storage.listItems(session.info.id);
+  const saved = await storage.listItemsSinceCompaction(session.info.id);
   expect(saved.map((item) => [item.kind, item.runIndex])).toEqual([
     ["user", 1],
     ["reminder", 1],
@@ -193,7 +193,7 @@ test("a message over 100,000 characters fails with too_long before anything is s
 
   await expect(runToEnd(session, "x".repeat(100_001))).rejects.toMatchObject({ code: "too_long" });
   expect(requests).toHaveLength(0);
-  expect(await storage.listItems(session.info.id)).toEqual([]);
+  expect(await storage.listItemsSinceCompaction(session.info.id)).toEqual([]);
 
   // At the limit is fine, and the session is still free to run.
   expect(shape(await runToEnd(session, "x".repeat(100_000)))).toEqual([["user"], ["assistant"], ["run_result", "completed"]]);
@@ -244,7 +244,7 @@ test("each item is saved before the client hears of it", async () => {
   await session.run("Look around", (event) => {
     if (event.kind !== "item") return;
     // listItems is synchronous SQL underneath, so the check runs before the run moves on.
-    void storage.listItems(session.info.id).then((items) => {
+    void storage.listItemsSinceCompaction(session.info.id).then((items) => {
       savedWhenSent.push(items.some((item) => item.itemId === event.item.id));
     });
   });
@@ -792,7 +792,7 @@ test("a mode change adds a reminder before the next call, and only then", async 
 
   await runToEnd(session, "Look around");
 
-  const reminders = (await storage.listItems(session.info.id)).filter((item) => item.kind === "reminder");
+  const reminders = (await storage.listItemsSinceCompaction(session.info.id)).filter((item) => item.kind === "reminder");
   expect(reminders).toMatchObject([
     { turnIndex: 1, metadata: { mode: "ask" } },
     { turnIndex: 2, metadata: { mode: "plan" } },
@@ -810,7 +810,7 @@ test("a reminder carries the current tasks, but a task change alone adds none", 
 
   await runToEnd(session, "Summarize");
 
-  const reminders = (await storage.listItems(session.info.id)).filter((item) => item.kind === "reminder");
+  const reminders = (await storage.listItemsSinceCompaction(session.info.id)).filter((item) => item.kind === "reminder");
   expect(reminders).toMatchObject([
     { turnIndex: 1, metadata: { mode: "ask", tasks: [] } },
     { turnIndex: 3, metadata: { mode: "auto", tasks }, content: { text: expect.stringContaining("Draft the summary (in progress)") } },
@@ -835,7 +835,7 @@ test("once the cache has gone cold, the next call first clears old outputs", asy
 
     expect(shape(events)).toEqual([["user"], ["clear"], ["assistant"], ["run_result", "completed"]]);
 
-    const saved = await storage.listItems(session.info.id);
+    const saved = await storage.listItemsSinceCompaction(session.info.id);
     const outputs = saved.filter((item) => item.kind === "tool_output").map((item) => item.itemId);
     expect(saved.find((item) => item.kind === "clear")).toMatchObject({
       runIndex: 3,
@@ -885,6 +885,21 @@ test("once the view is over the budget, the model summarizes it and carries on f
     content: { summary: "Earlier work in this conversation was summarized to save space:\n\nRead 17 files so far." },
     metadata: { trigger: "near_limit" },
   });
+
+  // The client sees the summary too, as the start of what it can show.
+  expect(events[compactionEvent]).toMatchObject({
+    item: { kind: "compaction", text: "Earlier work in this conversation was summarized to save space:\n\nRead 17 files so far." },
+  });
+
+  // A resumed session loads only what the model can still see, so it carries on from the same view.
+  await session.release();
+  requests = [];
+  const resumed = await resumeLiveSession(deps(model(text("Done again"))), { id: session.info.id, workspaceId: home });
+  expect(resumed.info.items[0]).toMatchObject({ kind: "user", text: "Read everything" });
+  expect(resumed.info.items[1]).toMatchObject({ kind: "compaction" });
+
+  await runToEnd(resumed, "And the rest");
+  expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "compaction", "reminder", "assistant", "user"]);
 });
 
 function deps(callModel: CallModel) {
@@ -955,7 +970,7 @@ test("releasing a session that never ran saves nothing and holds nothing", async
   await session.release();
 
   expect(heldSessions()).toEqual([]);
-  expect(await storage.listItems(session.info.id)).toEqual([]);
+  expect(await storage.listItemsSinceCompaction(session.info.id)).toEqual([]);
 });
 
 /** A session that ran once and let go, as if its terminal was closed. */
@@ -1000,7 +1015,7 @@ test("resume brings back the history, mode and tasks, and the next run carries o
   // The model sees the earlier run, and the new run is the session's second.
   const texts = requests[0]?.items.flatMap((item) => (item.kind === "user" || item.kind === "assistant" ? [item.content.text] : []));
   expect(texts).toEqual(["Hello", "Hi", "Again"]);
-  expect((await storage.listItems(session.info.id)).at(-1)).toMatchObject({ runIndex: 2 });
+  expect((await storage.listItemsSinceCompaction(session.info.id)).at(-1)).toMatchObject({ runIndex: 2 });
 });
 
 test("only an open interactive session from this folder can be resumed, and a refusal holds nothing", async () => {
@@ -1061,7 +1076,7 @@ test("resume ends a run that a crash left unfinished, answering its calls and sa
     { id: expect.any(Number), kind: "tool_output", callItemId: second?.itemId, output: TOOL_NOT_RUN, error: "interrupted" },
     { id: expect.any(Number), kind: "stopped", endReason: "interrupted" },
   ]);
-  expect((await storage.listItems("s1")).at(-1)).toMatchObject({ content: { text: stoppedText("interrupted") } });
+  expect((await storage.listItemsSinceCompaction("s1")).at(-1)).toMatchObject({ content: { text: stoppedText("interrupted") } });
   expect(await storage.getSession("s1")).toMatchObject({ unfinishedRun: null });
 });
 
