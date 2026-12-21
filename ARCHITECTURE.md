@@ -15,6 +15,7 @@ through that entry point. The same direction applies to types and values.
 | `session` | Implement the public session handle, coordinate runs and own the live conversation |
 | `context` | Decide what the model sees and when to shrink the conversation |
 | `tools` | Validate, authorize and execute calls |
+| `mcp` | Connect to MCP servers, list their tools and call them (planned) |
 | `prompts` | Supply text Protege adds to the conversation |
 | `knowledge` | Find what Protege has learned that a task needs: lessons and the tools to act on them |
 | `provider` | Translate model requests and responses |
@@ -691,6 +692,14 @@ connection, timeout, or a failed response the server blamed on itself),
 `context_limit` (a 400 for context length) or `provider_error`; a cancel stays
 a cancel. The live smoke test runs only when `PROTEGE_API_KEY` is set.
 
+`added_tools` is Protege's own item, not OpenAI's: each adapter renders it
+with its provider's append-only way of adding tools mid-conversation
+(Anthropic's `tool_addition` blocks would serve). A provider without one gets
+a bridge in the style of Hermes, fixed tools that describe and call the added
+ones, rather than added tools moved into `tools`: once learning picks tools
+per task, any run may add some, and moving them would miss the cache each
+time.
+
 `withRetries` retries only `provider_unavailable`, at most 4 times, so a run
 makes up to 5 attempts per model call. Before each retry it calls `onRetry`,
 which session turns into `activity: "retrying"`; the next item event ends that
@@ -701,6 +710,108 @@ same limit don't retry together. No wait exceeds 60s, whatever the hint says.
 A cancel ends the wait at once. Retrying is safe because requests are
 stateless: a failed attempt leaves nothing stored at the provider. After the
 last retry, the last error ends the run.
+
+## Planned: MCP servers
+
+Protege offers the tools of MCP servers. `mcp` speaks the protocol through
+the official TypeScript client (`@modelcontextprotocol/client`), which only
+it imports, and hands back plain data; policy stays in `tools`. It imports
+only `protocol`. `tools` and `api` may import it; session reaches MCP tools
+only through `tools`.
+
+**Configuration.** Servers are global and written by hand in protege.yaml:
+
+```yaml
+mcp_servers:
+  github:                       # letters, digits, - and _, at most 20
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-github"]
+    env: [GITHUB_PERSONAL_ACCESS_TOKEN]
+```
+
+`command` is required; `args` and `env` are optional, an empty
+`mcp_servers:` means none, and a bad entry fails readiness like any setting.
+`env` lists names only: each value comes from the environment, then the
+home's `.env`, as the API key does. A server gets those variables on top of
+the SDK's default inherited set (`HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`,
+`USER`), so `PROTEGE_API_KEY` never reaches one. Servers are stdio only, and
+changes apply on the next start. There are no per-server tool lists and no
+`required` flag: the mode gates calls, and a failed server never stops
+Protege.
+
+**Lifecycle.** `createEngine` starts every server without waiting, so the
+welcome screen appears at once; `createSession` and `resumeSession` wait for
+them, up to 60 seconds a server, while the CLI shows "Opening session…".
+Connecting uses the 2025 `initialize` handshake, the SDK's default; the 2026
+`server/discover` probe comes with HTTP servers. A server that can't start
+(a variable not set, a bad command, a crash, the deadline) is skipped and
+the rest carry on. Server stderr is piped rather than drawn over the screen,
+and its tail goes in the startup notice. Each Protege process runs its own
+servers, as child processes with the user's privileges and outside the
+sandbox: the one exception to workspace owning processes, made by the user
+configuring the server. A server that dies mid-session isn't restarted; its
+calls answer at once that it stopped and its tools are unavailable until
+Protege restarts. `disconnect` releases the sessions, then closes the
+servers, including any still starting, then storage.
+
+**The catalog.** Once connected, the servers' tools form the engine's
+catalog, fixed until exit. A tool's model name is `mcp__<server>__<tool>`,
+cleaned to `a-z A-Z 0-9 _ -` in Protege's code so saved names stay the same
+for every provider. A name over 64 characters is skipped, and of two that
+clean to the same name the first wins (config order, then each server's
+order); both are reported. A map from model name to `{ server, tool }`
+routes a call with the original name, so names are never parsed. The catalog
+is derived and never saved: any process builds the same one from the same
+config and servers. It records which tools a server marks read-only.
+
+**What the model sees.** MCP tools reach the model only through
+`added_tools`; `prompt.tools` stays the built-ins. With learning off, the
+learning step adds the slice: the catalog's tools in order, stopping at the
+first that would take the definitions past `MAX_ADDED_TOOLS_CHARS`, less
+those already in the view. The slice is computed once per engine, so every
+run takes the same one; choosing servers by domain, when it comes, belongs
+where the slice is built. So an item is added only when something is new: a
+session's first run, the first call after a compaction, and a resume with
+new servers. History is never edited. A tool whose server is gone in this
+process stays declared until a compaction, and calling it gets the
+no-such-tool error, which for an `mcp__` name adds that it may belong to a
+server that isn't running and, if the task needs it, to say so; the wording
+assumes no user, since every kind of session gets MCP tools.
+
+**Running a call.** `createTools(catalog)` builds the runner map: the
+built-ins plus each MCP tool as an ordinary `Tool`, so one `prepare`,
+permission gate and catch serve both, and the module-level functions session
+uses today become its methods. An MCP tool's effect is `read` when the
+server marks it `readOnlyHint`, otherwise `write`: reads run in every mode,
+and the rest ask in Ask, run in Auto and are denied in Plan, since
+workspace's read-only enforcement doesn't reach them. The hint is trusted
+because the user chose the server, though the spec calls annotations
+untrusted. MCP tools are sent with `strict: false` (`ToolDefinition.strict`,
+read as `strict ?? true`), since their schemas rarely meet the strict rules;
+the server checks arguments. The title is `Use <server>: <tool>`, and an
+approval's detail lists the arguments as `key: value` lines. A call times
+out after 120 seconds, extended by progress up to 600 in all, like
+`run_command`, and a cancel passes the run's signal through.
+
+`mcp` translates the result: text blocks joined, the first image kept if it
+is PNG, JPEG, WebP or GIF under about 2 MB, other blocks as one-line
+mentions, `structuredContent` only when there is no content, and "(no
+output)" for none. Every failure becomes a result rather than a throw; only a
+cancel rethrows. The tool's own error, including the server rejecting the
+arguments, is `failed` with its text; a stopped server is `failed`; a
+timeout is `timeout`, saying the call may have partly run. The output is an
+ordinary `tool_output`, and MCP tools overflow to an artifact.
+
+**Notices.** `SessionInfo.notices` lists what the user should know about how
+the session was set up in this process: servers that didn't start, tools
+skipped for their name, tools left out of the slice. It is never saved and
+never shown to the model; the CLI prints each in yellow under the header.
+
+**Later.** Real learning; HTTP servers, with the 2026 probe and failures
+that are per call rather than "stopped"; OAuth; restarting servers;
+`protege mcp add`; the model adding servers with approval; server
+instructions beside the tools they describe; `list_changed`; and
+per-domain and organization layers.
 
 ## Command line
 
