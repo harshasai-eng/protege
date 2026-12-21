@@ -52,10 +52,7 @@ describe("homeFolder", () => {
 describe("loadConfig", () => {
   let home: string;
 
-  const defaults = {
-    knowledge: { retrieval: "off" },
-    tools: { search: "off" },
-  };
+  const defaults = { learning: "off" };
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "protege-"));
@@ -80,55 +77,28 @@ describe("loadConfig", () => {
   });
 
   test("loads configured settings", async () => {
-    const yaml = [
-      "knowledge:",
-      "  retrieval: protege",
-      "tools:",
-      "  search: protege",
-    ].join("\n");
-
-    await writeFile(join(home, "protege.yaml"), yaml);
+    await writeFile(join(home, "protege.yaml"), "learning: on");
 
     const result = await loadConfig(home);
 
-    expect(result).toEqual({
-      ok: true,
-      value: {
-        knowledge: { retrieval: "protege" },
-        tools: { search: "protege" },
-      },
-    });
-  });
-
-  test("applies defaults for missing settings", async () => {
-    await writeFile(join(home, "protege.yaml"), "knowledge:\n  retrieval: protege");
-
-    const result = await loadConfig(home);
-
-    expect(result).toEqual({
-      ok: true,
-      value: {
-        knowledge: { retrieval: "protege" },
-        tools: { search: "off" },
-      },
-    });
+    expect(result).toEqual({ ok: true, value: { learning: "on" } });
   });
 
   test("the installer's protege.yaml reads as the defaults, and is never overwritten", async () => {
     await prepareConfigFile(home);
     const path = join(home, "protege.yaml");
 
-    expect(await readFile(path, "utf8")).toContain("retrieval: off");
+    expect(await readFile(path, "utf8")).toContain("learning: off");
     expect(await loadConfig(home)).toEqual({ ok: true, value: defaults });
 
-    await writeFile(path, "knowledge:\n  retrieval: protege\n");
+    await writeFile(path, "learning: on\n");
     await prepareConfigFile(home);
 
-    expect(await readFile(path, "utf8")).toBe("knowledge:\n  retrieval: protege\n");
+    expect(await readFile(path, "utf8")).toBe("learning: on\n");
   });
 
   test("reports invalid YAML", async () => {
-    await writeFile(join(home, "protege.yaml"), "tools: [");
+    await writeFile(join(home, "protege.yaml"), "learning: [");
 
     const result = await loadConfig(home);
 
@@ -139,24 +109,24 @@ describe("loadConfig", () => {
   });
 
   test("reports invalid setting values", async () => {
-    await writeFile(join(home, "protege.yaml"), "tools:\n  search: banana");
+    await writeFile(join(home, "protege.yaml"), "learning: protege");
 
     const result = await loadConfig(home);
 
     expect(result).toMatchObject({
       ok: false,
-      problem: expect.stringContaining("tools.search"),
+      problem: expect.stringContaining("learning"),
     });
   });
 
   test("rejects unknown settings", async () => {
-    await writeFile(join(home, "protege.yaml"), "tools:\n  serach: protege");
+    await writeFile(join(home, "protege.yaml"), "learnng: on");
 
     const result = await loadConfig(home);
 
     expect(result).toMatchObject({
       ok: false,
-      problem: expect.stringContaining("serach"),
+      problem: expect.stringContaining("learnng"),
     });
   });
 });

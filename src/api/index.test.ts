@@ -64,7 +64,7 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
   test("readiness hands back the config and key it loaded", async () => {
     expect(await checkReadiness(await readyPaths())).toEqual({
       ready: true,
-      config: { knowledge: { retrieval: "off" }, tools: { search: "off" } },
+      config: { learning: "off" },
       apiKey: "sk-test",
     });
   });

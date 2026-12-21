@@ -16,7 +16,7 @@ through that entry point. The same direction applies to types and values.
 | `context` | Decide what the model sees and when to shrink the conversation |
 | `tools` | Validate, authorize and execute calls |
 | `prompts` | Supply text Protege adds to the conversation |
-| `knowledge` | Retrieve relevant lessons during a run |
+| `knowledge` | Find what Protege has learned that a task needs: lessons and the tools to act on them |
 | `provider` | Translate model requests and responses |
 | `storage` | Persist history, manage holds and store artifacts |
 | `workspace` | Manage the runtime and access to the user's files and execution environment |
@@ -279,47 +279,52 @@ reuse successful loads from its readiness check.
 ## Configuration and validation
 
 `PROTEGE_HOME` overrides the default `~/.protege`. A missing or empty
-`protege.yaml` uses these defaults, as do omitted settings.
+`protege.yaml` uses the default, as does an omitted setting.
 
 ```yaml
-knowledge:
-  retrieval: off
-tools:
-  search: off
+learning: off
 ```
 
-Each setting independently accepts `off` or `protege`. Retrieval looks up
-existing knowledge during a run. Learning from past sessions is deferred
-to a separate background service that the user may initiate.
+`learning` is `off` or `on`. On, a run uses what Protege has learned about
+its task: lessons, and the tools to act on them. Learning from past sessions
+is a separate background service, deferred, that the user may initiate; both
+sit under learning, and the spinner's `learning` activity names this step.
+The setting is a switch, not a choice of implementation: a comparison with a
+provider's own tool search would live on a branch.
 
-Knowledge and tool search are scaffolding for now: both searches are
-placeholders. Knowledge returns `NO_LESSONS` unless the view already has it;
-tool search returns an `added_tools` item with no tools. Each setting is a
-choice of implementation, not a switch, so a later value (say, the
-provider's own tool search) is another case where session picks the search,
-not a change to when searching happens. Running a tool that a search added
-comes with MCP support; until then `runTool` only runs a session's own
-tools.
+One mechanism, `learnedFor` in `knowledge`, returns a `knowledge` item and
+the names of tools together, so a lesson and the tools it uses arrive
+together. Knowledge can't see tool definitions: session turns the names into
+an `added_tools` item through `toolDefinitions` in `tools`, leaving out names
+it doesn't know, and MCP's catalog will be found the same way, so whatever
+learning picks is called through Protege's own connections. Each item is
+added only when there's something new, so a run that learns nothing adds
+nothing. It is scaffolding for now: knowledge is `NO_LESSONS` unless the view
+already has it, and no tools are named, so while learning is on, MCP tools
+aren't offered until learning is real. With learning off there is no summary
+call and no knowledge, and MCP tools will come from the slice (see MCP
+servers). A knowledge service would be an ordinary MCP server with one tool
+the harness calls itself, hidden from the model, while its other tools join
+the catalog like any server's.
 
-When to search is session's: once a run starts, after the message is saved
+When to learn is session's: once a run starts, after the message is saved
 and before its first model call, and again on the first call after a
-compaction, which drops what earlier searches added. It comes after
-shrinking, so results are never compacted straight away, and before the
-reminder. Searching first asks the model for a task summary: the same
-request plus `TASK_SUMMARY_INSTRUCTION`, so its prefix is cached, and only
-when a setting is on. The client sees `activity: "learning"`. Each search
-gets that summary and what the view already holds (`searchedFor`: knowledge
-text and tool names), and returns only what's new, so nothing is added
-twice within a compaction window. The view is the record of what was added,
-so a compaction resets it to what the task needs then; compaction never
-keeps search results, which could otherwise grow past what it can shrink.
-Each result is bounded like one tool output: a knowledge item to
-`MAX_KNOWLEDGE_CHARS` and added tools to `MAX_ADDED_TOOLS_CHARS` of
-definitions as the model reads them, both 50,000, so the view after a
-compaction stays near a quarter of the budget. A result over its limit is a
-bug in the search: it's logged and left out. Tool search always returns an
-item, even empty, as a record that it ran. The client sees a knowledge item's text and
-the names of the tools a search added, not their definitions.
+compaction, which drops what learning added. It comes after shrinking, so
+results are never compacted straight away, and before the reminder. Learning
+first asks the model for a task summary: the same request plus
+`TASK_SUMMARY_INSTRUCTION`, so its prefix is cached. The client sees
+`activity: "learning"`. `learnedFor` gets that summary and what the view
+already holds (`searchedFor`: knowledge text and tool names), and returns
+only what's new, so nothing is added twice within a compaction window. The
+view is the record of what was added, so a compaction resets it to what the
+task needs then; compaction never keeps learning results, which could
+otherwise grow past what it can shrink. Each result is bounded like one tool
+output: a knowledge item to `MAX_KNOWLEDGE_CHARS` and added tools to
+`MAX_ADDED_TOOLS_CHARS` of definitions as the model reads them, both 50,000,
+so the view after a compaction stays near a quarter of the budget. A result
+over its limit is a bug in learning: it's logged and left out. The client
+sees a knowledge item's text and the names of the tools learning added, not
+their definitions.
 
 Zod validates the parsed YAML at runtime, rejects unknown settings and
 supplies the inferred `Config` type. The planned tool validators will use
@@ -356,9 +361,9 @@ the assistant's answer. A follow-up starts a new run at turn one.
    Protege saved it; within one process the version can't change.
 4. Build the model's view. If shrinking produces a clear or compaction, save it
    and rebuild the view.
-5. If it's time to search (a run's first call, or the first after a
-   compaction) and a setting is on, search for knowledge and tools. Add a
-   reminder if needed. Save new items together and refresh the view.
+5. If it's time to learn (a run's first call, or the first after a
+   compaction) and learning is on, find the knowledge and tools the task
+   needs. Add a reminder if needed. Save new items together and refresh the view.
 6. Call the model. Save the model response items, then
    execute any tool calls if generation finished normally. Save artifacts
    before the outputs that reference them. Repeat from step 4 after tools.
@@ -672,7 +677,7 @@ produced are replayed exactly as saved in `providerItem`; the adapter refuses
 one from another API. A tool output answers its call by the `call_id` in that
 call's native item, with any image as an `input_image` data URL. User messages
 are user messages, and text Protege wrote (reminders, clear notes, summaries,
-stopped and knowledge items) goes as developer messages. Tools a search added
+stopped and knowledge items) goes as developer messages. Tools learning added
 go in an `additional_tools` input item where the `added_tools` item sits, not
 in `tools`: the provider caches the prefix, and `tools` comes before the
 conversation, so changing it would miss the cache for everything; tools in

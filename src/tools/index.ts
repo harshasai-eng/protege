@@ -1,6 +1,6 @@
 import type { UserAnswer, Mode, Task, ToolError, UserRequest } from "../protocol/index.ts";
 import { declinedText, PLAN_MODE_BLOCKED } from "../prompts/index.ts";
-import type { ItemBody, Image, SessionKind, ToolDefinition } from "../storage/index.ts";
+import type { Image, SessionKind, ToolDefinition } from "../storage/index.ts";
 import type { Workspace } from "../workspace/index.ts";
 import type { PreparedCall, Tool } from "./define.ts";
 import { checkPermission } from "./permissions.ts";
@@ -16,6 +16,15 @@ export function listBuiltInTools(kind: SessionKind): ToolDefinition[] {
   return [...TOOLS.values()].filter((tool) => offered(tool, kind)).map((tool) => tool.definition);
 }
 
+/** The definitions of the named tools Protege can run, in the order named; a name it doesn't know is left out.
+ *  Learning picks tools by name, and their definitions come from here. */
+export function toolDefinitions(names: string[]): ToolDefinition[] {
+  return names.flatMap((name) => {
+    const tool = TOOLS.get(name);
+    return tool ? [tool.definition] : [];
+  });
+}
+
 /** Only interactive sessions ask the user. Sub-agents don't start sub-agents of their own. */
 function offered(tool: Tool, kind: SessionKind): boolean {
   if (tool.needsUser && kind !== "interactive") {
@@ -23,15 +32,6 @@ function offered(tool: Tool, kind: SessionKind): boolean {
   }
 
   return kind !== "subagent" || tool.definition.name !== "call_agent";
-}
-
-type AddedToolsItem = Extract<ItemBody, { kind: "added_tools" }>;
-
-/** Tool search: the tools this task needs that the model can't see yet, possibly none. summary: the task
- *  summary. added: the names of tools still in the model's view. Its definitions stay within context's
- *  MAX_ADDED_TOOLS_CHARS; how many tools that is, the search decides. Today a placeholder that adds none */
-export async function searchTools(input: { summary: string; added: string[] }): Promise<AddedToolsItem> {
-  return { kind: "added_tools", content: { tools: [] }, metadata: { summary: input.summary } };
 }
 
 export type ToolCall = { name: string; arguments: string };
