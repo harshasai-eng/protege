@@ -52,26 +52,26 @@ test("a tool a server lists twice is kept once", () => {
   expect(names([{ server: "notes", tools: [tool("search"), tool("search", { description: "Again" })] }])).toEqual(["mcp__notes__search"]);
 });
 
-test("each entry keeps the description (or none), the input schema as sent, and whether it's read-only", () => {
+test("each entry keeps the original names, the description (or none), the input schema as sent, and whether it's read-only", () => {
   const schema = { type: "object" as const, properties: { query: { type: "string" } } };
 
   expect(
     buildCatalog([
       {
-        server: "notes",
+        server: "my.notes",
         tools: [
           tool("search", { description: "Search", inputSchema: schema, annotations: { readOnlyHint: true } }),
-          tool("create"),
+          tool("create-note"),
           tool("wipe", { annotations: { readOnlyHint: true, destructiveHint: true } }),
           tool("tidy", { annotations: { readOnlyHint: false } }),
         ],
       },
     ]).catalog,
   ).toEqual([
-    { name: "mcp__notes__search", description: "Search", parameters: schema, readOnly: true },
-    { name: "mcp__notes__create", description: "", parameters: { type: "object" }, readOnly: false },
-    { name: "mcp__notes__wipe", description: "", parameters: { type: "object" }, readOnly: false },
-    { name: "mcp__notes__tidy", description: "", parameters: { type: "object" }, readOnly: false },
+    { name: "mcp__my_notes__search", server: "my.notes", tool: "search", description: "Search", parameters: schema, readOnly: true },
+    { name: "mcp__my_notes__create_note", server: "my.notes", tool: "create-note", description: "", parameters: { type: "object" }, readOnly: false },
+    { name: "mcp__my_notes__wipe", server: "my.notes", tool: "wipe", description: "", parameters: { type: "object" }, readOnly: false },
+    { name: "mcp__my_notes__tidy", server: "my.notes", tool: "tidy", description: "", parameters: { type: "object" }, readOnly: false },
   ]);
 });
 

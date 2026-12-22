@@ -29,8 +29,8 @@ import `protocol` directly. It has no external module dependencies.
 
 Session can use the other engine modules and infrastructure. The API
 assembles the engine, so it also uses config, storage, provider, workspace
-and the tool runner. Tools can use
-prompts, storage types and workspace. Context and knowledge can use prompts.
+and the tool runner. Tools can use prompts, storage types, workspace and
+mcp. Context and knowledge can use prompts.
 Provider uses storage's item types. Storage has no dependency on provider.
 Workspace imports the `ProtegePaths` type from config.
 
@@ -165,27 +165,31 @@ output ends with how the command ended. A non-zero exit code is information
 for the model, not a tool error; only a timeout or cancellation is.
 
 Each tool has one Zod schema. It generates the definition the model sees and
-checks the arguments the model sends back. Every field is required, with null
-for "not given", and no others, which is what strict tool calling accepts.
-`runTool` checks a call once and binds the checked arguments to its title,
-approval request and run. A call that can't be checked returns `invalid_call`
-before the permission gate. Plan mode declines writes; Ask mode asks through
-`ToolContext.ask`. Workspace failures return the helper's message to the model.
-Session imports the tool list, titles and overflow choices, which are pure,
-and receives `runTool` as a dependency, like `callModel`.
+checks the arguments the model sends back. Every field is required, with
+null for "not given", and no others, which is what strict tool calling
+accepts. The runner checks a call once and binds the checked arguments to
+its title, approval request and run. A call that can't be checked returns
+`invalid_call` before the permission gate. Plan mode declines writes; Ask
+mode asks through `ToolContext.ask`. Workspace failures return the helper's
+message to the model. Session imports the built-in tool list, which the
+prompt lists, and receives `tools` as a dependency, like `callModel`.
+`createTools(extra)` builds it: one map of every tool the engine can run,
+the built-ins plus `extra`, such as MCP tools, with the same `title`,
+`overflow` and `run` for all of them.
 
 Session tools work through `ToolContext` rather than the workspace, so they
-are reads: allowed in every mode and never gated. `update_tasks` replaces the
-whole task list; session saves it and emits `tasks_updated`. `ask_user` asks
-one to four questions with two to four options each; the answer has one entry
-per question, `null` for one the user skipped, which the model sees as
+are reads: allowed in every mode and never gated. `update_tasks` replaces
+the whole task list; session saves it and emits `tasks_updated`. `ask_user`
+asks one to four questions with two to four options each; the answer has one
+entry per question, `null` for one the user skipped, which the model sees as
 skipped. `submit_plan` asks the user to approve the plan the model has just
-written as an assistant item; it works in any mode. Approval switches to the mode the user picks, saved and
-emitted as `mode_changed`, from the next tool batch; a decline returns the
-feedback. Only interactive sessions ask the user, so workers and sub-agents
-are not offered `ask_user` or `submit_plan` and refuse `setMode`. `runTool`
-refuses a tool the session doesn't offer as `invalid_call`. A client's
-`setMode` before the first run is saved by `beginRun` with the session.
+written as an assistant item; it works in any mode. Approval switches to the
+mode the user picks, saved and emitted as `mode_changed`, from the next tool
+batch; a decline returns the feedback. Only interactive sessions ask the
+user, so workers and sub-agents are not offered `ask_user` or `submit_plan`
+and refuse `setMode`. The runner refuses a tool the session doesn't offer as
+`invalid_call`. A client's `setMode` before the first run is saved by
+`beginRun` with the session.
 
 `call_agent` takes a short `description`, shown as the call's title, and a
 `task`. Session starts a sub-agent: a session of kind `subagent`, saved with
@@ -765,10 +769,12 @@ the official TypeScript client (`@modelcontextprotocol/client`), which only
 it imports, and hands back plain data; policy stays in `tools`. It imports
 only `protocol`, and is the one module besides `workspace` that starts
 processes. `tools` and `api` may import it; session reaches MCP tools only
-through `tools`. Built so far: starting servers, the catalog, calling a
-tool and closing (`startServers`, `ready`, `call`, `close`), which nothing
-uses yet. The rest of this section is planned, except where marked built.
-Its tests run a real stdio server, `src/mcp/test-server.ts`, written with
+through `tools`. Built so far: starting servers, the catalog, calling a tool
+and closing (`startServers`, `ready`, `call`, `close`), and MCP tools as
+ordinary tools (`mcpTools`), which nothing uses yet: `api` passes
+`createTools()` no MCP tools until it starts servers. The rest of this
+section is planned, except where marked built. Its tests run a real stdio
+server, `src/mcp/test-server.ts`, written with
 `@modelcontextprotocol/server` (a dev dependency) and left out of the build.
 
 **Configuration.** Servers are global and written by hand in protege.yaml, as
@@ -863,25 +869,47 @@ where the slice is built. So an item is added only when something is new: a
 session's first run, the first call after a compaction, and a resume with
 new servers. History is never edited. A tool whose server is gone in this
 process stays declared until a compaction, and calling it gets the
-no-such-tool error, which for an `mcp__` name adds that it isn't available
-in this session and, if the task needs it, to say so; the wording assumes no
-user, since every kind of session gets MCP tools. A sub-agent gets the
-slice, or whatever tool search found, through its parent's tools.
+no-such-tool error every unknown or unoffered tool gets: "There is no tool
+named X in this session. If the task needs it, say so." The wording assumes
+no user, since every kind of session gets MCP tools, and `tools` never reads
+an `mcp__` prefix. A sub-agent gets the slice, or whatever tool search
+found, through its parent's tools.
 
-**Running a call.** `createTools(catalog)` builds the runner map: the
-built-ins plus each MCP tool as an ordinary `Tool`, so one `prepare`,
-permission gate and catch serve both, and the module-level functions session
-uses today become its methods. An MCP tool's effect is `read` when the
-catalog marks it read-only, otherwise `write`: reads run in every mode,
-and the rest ask in Ask, run in Auto and are denied in Plan, since
-workspace's read-only enforcement doesn't reach them. The hint is trusted
-because the user chose the server, though the spec calls annotations
-untrusted. MCP tools are sent with `strict: false` (`ToolDefinition.strict`,
-read as `strict ?? true`), since their schemas rarely meet the strict rules;
-the server checks arguments. The title is `Use <server>: <tool>`, and an
-approval's detail lists the arguments as `key: value` lines. The output is
-an ordinary `tool_output`: `call` returns the full text, session caps it,
-and MCP tools are listed to overflow to an artifact.
+Three sets of MCP tools: the catalog, every tool of every server that
+started, which `mcp` builds; the available tools, which this engine offers
+and can run, chosen once by `api`; and those in a conversation's view. With
+tool search off, the available tools are the slice; with it on, the whole
+catalog, which search picks from. `tools` registers only the available
+tools, so with tool search off a tool past the slice doesn't exist in this
+process, for the model or the runner, as Codex lets a tool be called only
+when it's shown or, with tool search on, findable. With tool search on, a
+tool search could find but hasn't added can be called; Claude Code instead
+refuses a deferred tool until it's loaded, which would need the runner to
+read the view.
+
+**Running a call** (built). `mcpTools(available, call)` turns catalog
+entries into ordinary `Tool`s, which `createTools` takes as `extra`, so one
+lookup, argument check, permission gate and catch serve built-in and MCP
+tools alike, as opencode registers MCP tools beside its own. An MCP tool's
+`prepare` checks only that the arguments are a JSON object; the server
+checks the rest and says what's wrong. Its definition drops the `$schema`
+marker, as `defineTool` does, and gets empty `properties` when the server
+left them out, as OpenAI requires and Codex and pi add. Still open, until
+MCP tools first reach the model: whether OpenAI refuses a schema with
+`anyOf`, `oneOf` or `allOf` at its top, and, for other providers, property
+names they refuse, which pi leaves such a tool out for. Either would break
+every request of a session that added the tool, as a bad image would. An MCP
+tool's effect is `read` when the catalog marks it read-only, otherwise
+`write`: reads run in every mode, and the rest ask in Ask, run in Auto and
+are denied in Plan, since workspace's read-only enforcement doesn't reach
+them. The hint is trusted because the user chose the server, though the spec
+calls annotations untrusted. MCP tools are sent with `strict: false`
+(`ToolDefinition.strict`, read as `strict ?? true`), since their schemas
+rarely meet the strict rules; the server checks arguments. The title is `Use
+<server>: <tool>`, and an approval's detail lists the arguments as `key:
+value` lines. The output is an ordinary `tool_output`: `call` returns the
+full text, session caps it, and MCP tools are listed to overflow to an
+artifact.
 
 **A call** (built). `call(name, args, signal)` follows the route and returns
 a result shaped like a tool's: `output`, `image`, and `error` of `failed` or
@@ -895,11 +923,11 @@ against the tool's `outputSchema` is turned off by passing the tool without
 it, as opencode does: a server whose result breaks its own schema would turn
 a call that did its work into an error, and the model might do it again.
 
-Every failure is a result rather than a throw; only a cancel rethrows,
-which `runTool` reports as `cancelled`. The SDK reports an abort as a
-timeout, so a cancel is told apart by the run's own signal, checked first.
-The tool's own error (`isError`) is `failed` with its text; a stopped server
-is `failed`, as above; running out of time is `timeout`, saying the call may
+Every failure is a result rather than a throw; only a cancel rethrows, which
+the runner reports as `cancelled`. The SDK reports an abort as a timeout, so
+a cancel is told apart by the run's own signal, checked first. The tool's
+own error (`isError`) is `failed` with its text; a stopped server is
+`failed`, as above; running out of time is `timeout`, saying the call may
 have partly run; anything else, such as the server rejecting the call, is
 `failed` with the SDK's message, as Codex, opencode and pi pass it on.
 

@@ -7,13 +7,41 @@ import { checkPermission } from "./permissions.ts";
 import { SESSION_TOOLS } from "./session-tools.ts";
 import { WORKSPACE_TOOLS } from "./workspace-tools.ts";
 
-const TOOLS = new Map<string, Tool>(
-  [...WORKSPACE_TOOLS, ...SESSION_TOOLS].map((tool) => [tool.definition.name, tool]),
-);
+export { mcpTools } from "./mcp-tools.ts";
 
-/** The tools a session of this kind offers the model. */
+const BUILT_IN_TOOLS: Tool[] = [...WORKSPACE_TOOLS, ...SESSION_TOOLS];
+
+/** The built-in tools a session of this kind offers the model, which the prompt lists. Other tools reach the
+ *  model through added_tools */
 export function listBuiltInTools(kind: SessionKind): ToolDefinition[] {
-  return [...TOOLS.values()].filter((tool) => offered(tool, kind)).map((tool) => tool.definition);
+  return BUILT_IN_TOOLS.filter((tool) => offered(tool, kind)).map((tool) => tool.definition);
+}
+
+/** Every tool one engine can run, built-in or not, looked up by name. */
+export interface Tools {
+  /** A short label for the client, such as "Edit README.md". A call that can't run is titled by its name */
+  title(call: ToolCall): string;
+  /** Over the output limit: "artifact" output is saved in full, "error" output is replaced by an error */
+  overflow(name: string): "artifact" | "error";
+  /** Checks the call's arguments, asks the permission gate, runs it. Never throws: a failure is ToolResult.error */
+  run(call: ToolCall, context: ToolContext): Promise<ToolResult>;
+}
+
+export type RunTool = Tools["run"];
+
+/** The built-ins plus extra, such as the MCP tools this engine offers. The functions close over one map rather
+ *  than using this, so each still works when taken off the object */
+export function createTools(extra: Tool[] = []): Tools {
+  const tools = new Map<string, Tool>([...BUILT_IN_TOOLS, ...extra].map((tool) => [tool.definition.name, tool]));
+
+  return {
+    title: (call) => {
+      const found = prepare(tools, call);
+      return "problem" in found ? call.name : found.prepared.title;
+    },
+    overflow: (name) => tools.get(name)?.overflow ?? "error",
+    run: (call, context) => runTool(tools, call, context),
+  };
 }
 
 /** The tools this task needs that the view lacks, from the tools Protege can run. summary: the task summary.
@@ -38,22 +66,9 @@ function offered(tool: Tool, kind: SessionKind): boolean {
 
 export type ToolCall = { name: string; arguments: string };
 
-/** A short label for the client, such as "Edit README.md". A call that can't run is titled by its name. */
-export function buildToolTitle(call: ToolCall): string {
-  const found = prepare(call);
-  return "problem" in found ? call.name : found.prepared.title;
-}
-
-/** Over the output limit: "artifact" output is saved in full, "error" output is replaced by an error. */
-export function toolOverflow(name: string): "artifact" | "error" {
-  return TOOLS.get(name)?.overflow ?? "error";
-}
-
-/** Runs one call: checks its arguments, asks the permission gate, runs it.
- *  Never throws: a failure is ToolResult.error */
-export async function runTool(call: ToolCall, context: ToolContext): Promise<ToolResult> {
+async function runTool(tools: Map<string, Tool>, call: ToolCall, context: ToolContext): Promise<ToolResult> {
   try {
-    const found = prepare(call);
+    const found = prepare(tools, call);
 
     // A bad call goes back to the model to fix, so it never reaches the gate.
     if ("problem" in found) {
@@ -96,11 +111,9 @@ export async function runTool(call: ToolCall, context: ToolContext): Promise<Too
   }
 }
 
-export type RunTool = typeof runTool;
-
 /** Finds the tool and checks the model's arguments, which arrive as a JSON string. */
-function prepare(call: ToolCall): { tool: Tool; prepared: PreparedCall } | { problem: string } {
-  const tool = TOOLS.get(call.name);
+function prepare(tools: Map<string, Tool>, call: ToolCall): { tool: Tool; prepared: PreparedCall } | { problem: string } {
+  const tool = tools.get(call.name);
 
   if (!tool) {
     return { problem: noSuchTool(call.name) };
@@ -118,8 +131,9 @@ function prepare(call: ToolCall): { tool: Tool; prepared: PreparedCall } | { pro
   return "problem" in prepared ? prepared : { tool, prepared };
 }
 
+/** For a made-up name, a tool this kind of session doesn't offer, and one whose server isn't running now. */
 function noSuchTool(name: string): string {
-  return `There is no tool named ${name}.`;
+  return `There is no tool named ${name} in this session. If the task needs it, say so.`;
 }
 
 export interface ToolContext {

@@ -109,6 +109,15 @@ describe("the request", () => {
     expect(buildRequestBody(request([user, added([])])).input).toEqual([{ role: "user", content: "Close March" }]);
   });
 
+  test("a tool that turns strict off, as MCP tools do, is sent with strict off", () => {
+    const tool = { name: "mcp__notes__search", description: "Search the notes", parameters: { type: "object" }, strict: false };
+    const body = buildRequestBody(
+      request([item(1, { kind: "added_tools", content: { tools: [tool] }, metadata: { summary: null } })]),
+    );
+
+    expect(body.input).toEqual([{ type: "additional_tools", role: "developer", tools: [{ type: "function", ...tool }] }]);
+  });
+
   test("refuses an item it can't replay, or an output without its call", () => {
     const foreign = item(1, call, { api: "other-api", data: nativeCall });
     const orphan = item(2, { kind: "tool_output", callItemId: 99, content: { output: "x" }, metadata: null });

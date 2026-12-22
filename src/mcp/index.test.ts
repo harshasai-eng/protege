@@ -72,12 +72,21 @@ async function expectGone(pid: number): Promise<void> {
 const notesTools = [
   {
     name: "mcp__notes__search",
+    server: "notes",
+    tool: "search",
     description: "Search the notes",
     parameters: { type: "object", properties: { query: { type: "string" } } },
     readOnly: true,
   },
-  { name: "mcp__notes__create_note", description: "", parameters: { type: "object" }, readOnly: false },
-  { name: "mcp__notes__wipe", description: "Delete every note", parameters: { type: "object" }, readOnly: false },
+  { name: "mcp__notes__create_note", server: "notes", tool: "create-note", description: "", parameters: { type: "object" }, readOnly: false },
+  {
+    name: "mcp__notes__wipe",
+    server: "notes",
+    tool: "wipe",
+    description: "Delete every note",
+    parameters: { type: "object" },
+    readOnly: false,
+  },
 ];
 
 test("a server's tools, across its pages, become the catalog", async () => {

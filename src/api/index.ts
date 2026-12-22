@@ -5,7 +5,7 @@ import { ApiError, type Engine, type Session } from "../protocol/index.ts";
 import { createCallModel } from "../provider/index.ts";
 import { createLiveSession, resumeLiveSession, type SessionDependencies } from "../session/index.ts";
 import { checkDatabase, checkHome, openStorage } from "../storage/index.ts";
-import { runTool } from "../tools/index.ts";
+import { createTools } from "../tools/index.ts";
 import { checkRuntime, localWorkspaceId } from "../workspace/index.ts";
 
 export * from "../protocol/index.ts";
@@ -29,7 +29,8 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
     version: protegeVersion(),
     storage,
     callModel: createCallModel(readiness.apiKey),
-    runTool,
+    // No MCP tools yet: servers start here in a later increment.
+    tools: createTools(),
     config: readiness.config,
   };
 

@@ -275,7 +275,9 @@ export type SessionKind = "interactive" | "worker" | "subagent";
 
 export type SessionPrompt = { protegeVersion: string; instructions: string; tools: ToolDefinition[] };
 
-export type ToolDefinition = { name: string; description: string; parameters: Json };
+/** strict: whether the provider holds the model to the schema exactly; unset means it does. MCP tools turn it off,
+ *  since servers' schemas rarely meet its rules */
+export type ToolDefinition = { name: string; description: string; parameters: Json; strict?: boolean };
 
 export type SessionResult = { outcome: SessionOutcome; note: string | null };
 

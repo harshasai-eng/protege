@@ -2,7 +2,9 @@ import { expect, test, vi } from "vitest";
 import type { Mode, UserAnswer } from "../protocol/index.ts";
 import type { SessionKind } from "../storage/index.ts";
 import type { Workspace } from "../workspace/index.ts";
-import { buildToolTitle, listBuiltInTools, runTool, type ToolCall, type ToolContext } from "./index.ts";
+import { createTools, listBuiltInTools, type ToolCall, type ToolContext } from "./index.ts";
+
+const { run: runTool, title: buildToolTitle } = createTools();
 
 /** A workspace whose every operation fails the test unless a test gives it a result. */
 function fakeWorkspace(overrides: Partial<Workspace> = {}): Workspace {
@@ -66,7 +68,7 @@ test("a call that can't run goes back to the model as invalid_call", async () =>
   const context = fakeContext();
 
   expect(await runTool({ name: "delete_everything", arguments: "{}" }, context)).toMatchObject({
-    output: "There is no tool named delete_everything.",
+    output: "There is no tool named delete_everything in this session. If the task needs it, say so.",
     error: "invalid_call",
   });
   expect(await runTool({ name: "read_file", arguments: "{path" }, context)).toMatchObject({
@@ -115,7 +117,7 @@ test("a workspace failure becomes the helper's message and an error code", async
 test("Plan mode blocks a write without touching the workspace", async () => {
   const result = await runTool(edit, fakeContext({ mode: "plan" }));
 
-  expect(result).toMatchObject({ error: "declined", output: "Not run: Plan mode doesn't allow changing files." });
+  expect(result).toMatchObject({ error: "declined", output: "Not run: Plan mode doesn't allow changes." });
 });
 
 test("Ask mode asks before a write, and runs it once approved", async () => {
@@ -284,7 +286,7 @@ test("a tool the session doesn't offer is refused like an unknown one, before it
   const questions = [{ question: "Which quarter?", options: ["Q3", "Q4"] }];
 
   expect(await runTool(call("ask_user", { questions }), context)).toEqual({
-    output: "There is no tool named ask_user.",
+    output: "There is no tool named ask_user in this session. If the task needs it, say so.",
     error: "invalid_call",
     image: null,
   });

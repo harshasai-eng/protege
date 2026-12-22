@@ -139,7 +139,7 @@ function toInput(items: ModelRequestItem[]): ResponseInputItem[] {
 }
 
 function functionTool(tool: ToolDefinition): FunctionTool {
-  return { type: "function", name: tool.name, description: tool.description, parameters: asObject(tool.parameters), strict: true };
+  return { type: "function", name: tool.name, description: tool.description, parameters: asObject(tool.parameters), strict: tool.strict ?? true };
 }
 
 /** A model item's native form, which only this adapter can have saved. */

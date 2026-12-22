@@ -53,15 +53,7 @@ import {
   type ToolDefinition,
 } from "../storage/index.ts";
 import { searchKnowledge } from "../knowledge/index.ts";
-import {
-  buildToolTitle,
-  listBuiltInTools,
-  searchTools,
-  toolOverflow,
-  type RunTool,
-  type ToolContext,
-  type ToolResult,
-} from "../tools/index.ts";
+import { listBuiltInTools, searchTools, type ToolContext, type ToolResult, type Tools } from "../tools/index.ts";
 import { createWorkspace, type Workspace } from "../workspace/index.ts";
 
 /** Each turn is one model call and the tools it asks for. A run stops with turn_limit after this many. */
@@ -78,7 +70,7 @@ export type SessionDependencies = {
   version: string;
   storage: Storage;
   callModel: CallModel;
-  runTool: RunTool;
+  tools: Tools;
   config: Config;
 };
 
@@ -410,7 +402,7 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
           const response = await callModel(modelRequest(view));
 
           const reply = await save(
-            response.items.map((item, index) => toNewItem(item, turn, index === 0 ? response.info : null)),
+            response.items.map((item, index) => toNewItem(item, turn, index === 0 ? response.info : null, deps.tools.title)),
           );
 
           unanswered = reply.filter(isToolCall);
@@ -431,8 +423,8 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
             signal.throwIfAborted();
 
             const call = unanswered[0];
-            const result = await deps.runTool(call.content, toolContext(workspace, call.itemId));
-            const overflow = toolOverflow(call.content.name);
+            const result = await deps.tools.run(call.content, toolContext(workspace, call.itemId));
+            const overflow = deps.tools.overflow(call.content.name);
             const capped = capToolOutput(result.output, call.itemId, overflow);
 
             // An "error" tool over the limit failed: the model gets a request to narrow it.
@@ -724,7 +716,7 @@ function isToolCall(item: StoredItem): item is ToolCallItem {
 }
 
 /** Only the first item of a response carries usage. */
-function toNewItem(item: ModelResponseItem, turnIndex: number, info: ModelResponseInfo | null): NewItem {
+function toNewItem(item: ModelResponseItem, turnIndex: number, info: ModelResponseInfo | null, title: Tools["title"]): NewItem {
   const metadata = info ? { responseInfo: info } : null;
   const { providerItem } = item;
 
@@ -735,7 +727,7 @@ function toNewItem(item: ModelResponseItem, turnIndex: number, info: ModelRespon
       return {
         kind: "tool_call",
         content: item.content,
-        metadata: { title: buildToolTitle(item.content), responseInfo: info },
+        metadata: { title: title(item.content), responseInfo: info },
         turnIndex,
         providerItem,
       };

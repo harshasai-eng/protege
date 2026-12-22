@@ -5,6 +5,9 @@ import type { Tool } from "@modelcontextprotocol/client";
 export type McpTool = {
   /** mcp__<server>__<tool>, safe for every provider and stable from run to run */
   name: string;
+  /** The server's and the tool's own names, for people to read; a call goes by name */
+  server: string;
+  tool: string;
   description: string;
   /** The tool's input schema, as the server sent it */
   parameters: Record<string, unknown>;
@@ -37,6 +40,8 @@ export function buildCatalog(servers: { server: string; tools: Tool[] }[]): { ca
 
       catalog.push({
         name,
+        server,
+        tool: tool.name,
         description: tool.description ?? "",
         parameters: tool.inputSchema,
         readOnly: tool.annotations?.readOnlyHint === true && tool.annotations.destructiveHint !== true,

@@ -137,7 +137,7 @@ export function cutNote(name: string): string {
   return `[… The middle of this output was cut to fit. The full output is saved as ${name}; read it with read_artifact. …]`;
 }
 
-export const PLAN_MODE_BLOCKED = "Not run: Plan mode doesn't allow changing files.";
+export const PLAN_MODE_BLOCKED = "Not run: Plan mode doesn't allow changes.";
 
 /** Stands in for the answer to a question the user skipped. */
 export const SKIPPED_ANSWER = "(skipped by the user)";

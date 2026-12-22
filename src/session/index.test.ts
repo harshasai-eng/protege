@@ -8,7 +8,7 @@ import { ApiError, type RunEvent, type Session } from "../protocol/index.ts";
 import { instructionsFor, NO_LESSONS, stoppedText, TASK_SUMMARY_INSTRUCTION, TOOL_NOT_RUN } from "../prompts/index.ts";
 import { ProviderError, type CallModel, type ModelRequest, type ModelResponse } from "../provider/index.ts";
 import { openStorage, prepareDatabase, type Storage, type StoredItem } from "../storage/index.ts";
-import { listBuiltInTools, runTool, searchTools, type RunTool, type ToolCall } from "../tools/index.ts";
+import { createTools, listBuiltInTools, mcpTools, searchTools, type RunTool, type ToolCall, type Tools } from "../tools/index.ts";
 import { searchKnowledge } from "../knowledge/index.ts";
 import { createLiveSession, resumeLiveSession } from "./index.ts";
 
@@ -89,6 +89,13 @@ function untilCancelled(signal: AbortSignal): Promise<never> {
   });
 }
 
+/** The real tools, run by the real runner unless a test passes its own. */
+const { run: runTool } = createTools();
+
+function toolsWith(run: RunTool): Tools {
+  return { ...createTools(), run };
+}
+
 /** A tool runner that records each call and reports it ran. */
 const ranTool: RunTool = async (call) => {
   toolCalls.push(call);
@@ -100,7 +107,7 @@ async function startSession(callModel: CallModel, runTool: RunTool = ranTool): P
   if (!domain) throw new Error("domain was not saved");
 
   return createLiveSession(
-    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, runTool, config },
+    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, tools: toolsWith(runTool), config },
     { domain, workspaceId: home, kind: "interactive" },
   );
 }
@@ -469,6 +476,36 @@ test("a command's long output is saved as an artifact, and the model sees its st
   expect(new TextDecoder().decode(artifact ?? new Uint8Array())).toBe(full);
 });
 
+test("an MCP tool goes through the session's tools: titled by its names, its long output saved as an artifact", async () => {
+  const domain = await storage.findDomain("Work");
+  if (!domain) throw new Error("domain was not saved");
+  const search = {
+    name: "mcp__notes__search",
+    server: "notes",
+    tool: "search",
+    description: "Search the notes",
+    parameters: { type: "object" },
+    readOnly: true,
+  };
+  const full = "x".repeat(60_000);
+  const tools = createTools(mcpTools([search], async () => ({ output: full, error: null, image: null })));
+  const session = createLiveSession(
+    { ...deps(model(callTools("mcp__notes__search"), text("Done"))), tools },
+    { domain, workspaceId: home, kind: "interactive" },
+  );
+
+  const events = await runToEnd(session, "Find my notes");
+
+  expect(events).toContainEqual({
+    kind: "item",
+    item: expect.objectContaining({ kind: "tool_call", tool: "mcp__notes__search", title: "Use notes: search" }),
+  });
+  const saved = await savedItems(session.info.id);
+  const name = `${saved[1]?.itemId}.txt`;
+  expect(saved[2]).toMatchObject({ kind: "tool_output", content: { artifact: { name, mediaType: "text/plain" } }, metadata: null });
+  expect(new TextDecoder().decode((await storage.readArtifact(session.info.id, name)) ?? new Uint8Array())).toBe(full);
+});
+
 test("a tool reads this session's artifacts through the context", async () => {
   let read: string | null = null;
   const session = await startSession(
@@ -686,7 +723,7 @@ test("a worker's mode can't change", async () => {
   const domain = await storage.findDomain("Work");
   if (!domain) throw new Error("domain was not saved");
   const worker = createLiveSession(
-    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel: model(text("Hi")), runTool: ranTool, config },
+    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel: model(text("Hi")), tools: toolsWith(ranTool), config },
     { domain, workspaceId: home, kind: "worker" },
   );
 
@@ -824,7 +861,7 @@ test("a sub-agent that stops early is a failed call that says why", async () => 
 test("only an interactive session's mode can change", async () => {
   const domain = await storage.findDomain("Work");
   if (!domain) throw new Error("domain was not saved");
-  const deps = { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel: model(text("Hi")), runTool: ranTool, config };
+  const deps = { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel: model(text("Hi")), tools: toolsWith(ranTool), config };
   const parent = { sessionId: "p", callItemId: 1, mode: () => "ask" as const, waiting: new Map(), tools: [] };
   const subagent = createLiveSession(deps, { domain, workspaceId: home, kind: "subagent", parent });
 
@@ -950,7 +987,7 @@ test("once the view is over the budget, the model summarizes it and carries on f
 });
 
 function deps(callModel: CallModel) {
-  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, runTool: ranTool, config };
+  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, tools: toolsWith(ranTool), config };
 }
 
 /** Every hold, by session. */
@@ -1303,7 +1340,7 @@ async function startSearchingSession(settings: Config, callModel: CallModel, run
   taskSummaries = [];
   const domain = await storage.findDomain("Work");
   if (!domain) throw new Error("domain was not saved");
-  return createLiveSession({ ...deps(summarizingTasks(callModel)), runTool, config: settings }, { domain, workspaceId: home, kind: "interactive" });
+  return createLiveSession({ ...deps(summarizingTasks(callModel)), tools: toolsWith(runTool), config: settings }, { domain, workspaceId: home, kind: "interactive" });
 }
 
 function activities(events: RunEvent[]): string[] {
