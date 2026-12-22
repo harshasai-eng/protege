@@ -765,11 +765,11 @@ the official TypeScript client (`@modelcontextprotocol/client`), which only
 it imports, and hands back plain data; policy stays in `tools`. It imports
 only `protocol`, and is the one module besides `workspace` that starts
 processes. `tools` and `api` may import it; session reaches MCP tools only
-through `tools`. Built so far: starting servers, the catalog and closing
-(`startServers`, `ready`, `close`), which nothing calls yet. The rest of this
-section is planned. Its tests run a real stdio server, `src/mcp/test-server.ts`,
-written with `@modelcontextprotocol/server` (a dev dependency) and left out of
-the build.
+through `tools`. Built so far: starting servers, the catalog, calling a
+tool and closing (`startServers`, `ready`, `call`, `close`), which nothing
+uses yet. The rest of this section is planned, except where marked built.
+Its tests run a real stdio server, `src/mcp/test-server.ts`, written with
+`@modelcontextprotocol/server` (a dev dependency) and left out of the build.
 
 **Configuration.** Servers are global and written by hand in protege.yaml, as
 "Configuration and validation" describes; reading them is built. A server's
@@ -807,13 +807,20 @@ full, and only the last 2,000 characters are kept. A message too big for the
 SDK's `ReadBuffer` (10 MB without a newline) would throw where nothing can
 catch it and end Protege, so the transport stops that server instead and
 says why, as the SDK's own transport does: once part of a message is lost,
-the rest of the stream can't be trusted. pi drops the line and carries on,
+the rest of the stream can't be trusted, so nothing more is read from it
+while it stops (the SDK's keeps reading). pi drops the line and carries on,
 leaving its call to time out. `close()` stops every server at once,
 connected or still starting, waits until each group is gone or has been sent
-SIGKILL, and never throws; a second call gets the first one's promise. A server that
-dies mid-session isn't restarted; its calls answer at once that it stopped
-and its tools are unavailable until Protege restarts. `disconnect` releases
-the sessions, then closes the servers, then storage.
+SIGKILL, and never throws; a second call gets the first one's promise. A
+server that dies mid-session isn't restarted, as Codex, opencode and pi
+don't restart a local one: the call in flight and every later call answer
+that it stopped and its tools are unavailable until Protege restarts,
+followed by the end of its stderr, which is where a server says why, as
+opencode reports an exit. A stream the transport stopped trusting adds that
+reason, the one cause stderr can't explain. The transport knows: it is
+stopped once its process has exited or it has begun stopping it, so a later
+call never reaches the server. `disconnect` releases the sessions, then
+closes the servers, then storage.
 
 Every normal way out of the CLI disconnects, so servers are stopped. After an
 abnormal end (a crash, `kill -9`, the terminal closing) nothing stops them:
@@ -830,20 +837,21 @@ catalog, fixed until exit (`buildCatalog`). A tool's model name is
 into `_` in Protege's code, so saved names stay the same for every provider
 and are also code identifiers, should code mode come. A name over 64
 characters, or one already taken, is cut and given `_` and the first 8 hex
-characters of the SHA-256 of the original server and tool names, as Codex and
-pi do; the originals differ, so no tool is left out and nothing is
+characters of the SHA-256 of the original server and tool names, as Codex
+and pi do; the originals differ, so no tool is left out and nothing is
 reported. A tool a server lists twice is kept once, since two tools with one
-name would make the provider refuse every request. The first to arrive keeps the clean name (config order, then each
-server's order), so reordering the config can swap two such names. Each
-entry keeps the tool's description (or none), its input schema as sent, and
-`readOnly`: true only when the server marks it `readOnlyHint` and not also
-`destructiveHint`, which Codex also reads as a write. The other hints are
-ignored, and so is `execution.taskSupport`: a tool that requires being
-called as a task fails with the server's own error. A map from model name
-to `{ server, tool }` (`routes`) gives a call the original names, so names
-are never parsed. The catalog is derived and never saved: any process
-builds the same one from the same config and servers, unless a server
-differs between machines, such as an unpinned `npx` package.
+name would make the provider refuse every request. The first to arrive keeps
+the clean name (config order, then each server's order), so reordering the
+config can swap two such names. Each entry keeps the tool's description (or
+none), its input schema as sent, and `readOnly`: true only when the server
+marks it `readOnlyHint` and not also `destructiveHint`, which Codex also
+reads as a write. The other hints are ignored, and so is
+`execution.taskSupport`: a tool that requires being called as a task fails
+with the server's own error. A map from model name to the server and the
+tool as listed (`routes`) gives a call the original names, so names are
+never parsed. The catalog is derived and never saved: any process builds the
+same one from the same config and servers, unless a server differs between
+machines, such as an unpinned `npx` package.
 
 **What the model sees.** MCP tools reach the model only through
 `added_tools`; `prompt.tools` stays the built-ins. With tool search off, the
@@ -871,18 +879,48 @@ because the user chose the server, though the spec calls annotations
 untrusted. MCP tools are sent with `strict: false` (`ToolDefinition.strict`,
 read as `strict ?? true`), since their schemas rarely meet the strict rules;
 the server checks arguments. The title is `Use <server>: <tool>`, and an
-approval's detail lists the arguments as `key: value` lines. A call times
-out after 120 seconds, extended by progress up to 600 in all, like
-`run_command`, and a cancel passes the run's signal through.
+approval's detail lists the arguments as `key: value` lines. The output is
+an ordinary `tool_output`: `call` returns the full text, session caps it,
+and MCP tools are listed to overflow to an artifact.
 
-`mcp` translates the result: text blocks joined, the first image kept if it
-is PNG, JPEG, WebP or GIF under about 2 MB, other blocks as one-line
-mentions, `structuredContent` only when there is no content, and "(no
-output)" for none. Every failure becomes a result rather than a throw; only a
-cancel rethrows. The tool's own error, including the server rejecting the
-arguments, is `failed` with its text; a stopped server is `failed`; a
-timeout is `timeout`, saying the call may have partly run. The output is an
-ordinary `tool_output`, and MCP tools overflow to an artifact.
+**A call** (built). `call(name, args, signal)` follows the route and returns
+a result shaped like a tool's: `output`, `image`, and `error` of `failed` or
+`timeout`. A call gets 300 seconds, flat, as in Codex: enough for a big
+search or a build, and Esc ends it sooner. The SDK times it and, when time
+runs out or the run is cancelled, sends the server
+`notifications/cancelled`. Progress doesn't extend it, so Protege asks for
+none. The numbers vary widely elsewhere: pi waits 30 seconds, reset by
+progress, with no total; opencode 12 hours. The SDK's check of the output
+against the tool's `outputSchema` is turned off by passing the tool without
+it, as opencode does: a server whose result breaks its own schema would turn
+a call that did its work into an error, and the model might do it again.
+
+Every failure is a result rather than a throw; only a cancel rethrows,
+which `runTool` reports as `cancelled`. The SDK reports an abort as a
+timeout, so a cancel is told apart by the run's own signal, checked first.
+The tool's own error (`isError`) is `failed` with its text; a stopped server
+is `failed`, as above; running out of time is `timeout`, saying the call may
+have partly run; anything else, such as the server rejecting the call, is
+`failed` with the SDK's message, as Codex, opencode and pi pass it on.
+
+`translateResult` builds what the model sees. Text blocks, and embedded
+resources' text, are joined with blank lines. The first image, from an
+image block or an embedded resource, is kept when its first bytes say it
+is PNG, JPEG or WebP and it is at most 2 MB, with the type its bytes give:
+a provider refuses an image that isn't what its type claims, and the item
+would be replayed in every later request, so the declared type isn't
+trusted. GIF is left out, since OpenAI refuses animated ones. Every image is
+mentioned in the output, as `[image: image/png]` or why it wasn't shown,
+so the output says what came back even with no text. Audio, resource links
+and other embedded resources are one-line mentions; `structuredContent` is
+JSON only when there is no content, since servers are asked to repeat it
+as text; and a result with nothing says "(no output)". Unlike `view_image`,
+which decodes and resizes as Codex's does, an image's size in pixels isn't
+checked: a provider refuses one over 8000 px on a side, and servers rarely
+send one. pi and opencode pass images through unchecked; Codex instead
+replaces an image the provider refused in the requests it sends, leaving
+history as it was, which would also cover size and is the fuller answer if
+such refusals appear.
 
 **Notices.** `SessionInfo.notices` lists what the user should know about how
 the session was set up in this process: servers that didn't start and tools

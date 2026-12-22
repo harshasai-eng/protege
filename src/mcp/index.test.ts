@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { startServers, type McpServers, type McpServerStart } from "./index.ts";
+import { startServers, type McpServers, type McpServerStart, type Timing } from "./index.ts";
 
 const fixture = join(import.meta.dirname, "test-server.ts");
 
@@ -24,8 +24,8 @@ function testServer(name: string, behavior: string, env: Record<string, string> 
   return { name, command: process.execPath, args: [fixture, behavior], env };
 }
 
-function start(servers: McpServerStart[], startMs = 15_000): McpServers {
-  const started = startServers(servers, { version: "0.0.0-test", startMs });
+function start(servers: McpServerStart[], timing: Timing = {}): McpServers {
+  const started = startServers(servers, { version: "0.0.0-test", startMs: 15_000, ...timing });
   opened.push(started);
   return started;
 }
@@ -43,6 +43,19 @@ function pidFile(name: string): { env: Record<string, string>; pid: () => Promis
     },
   };
 }
+
+/** Where a slow call writes once the server is told to stop it, and a way to wait for that. */
+function cancelFile(): { env: Record<string, string>; told: () => Promise<void> } {
+  const path = join(directory, "cancelled");
+
+  return {
+    env: { CANCEL_FILE: path },
+    told: () => expect.poll(() => readFile(path, "utf8").catch(() => ""), { timeout: 5_000 }).toBe("cancelled"),
+  };
+}
+
+/** The signal of a run that isn't cancelled. */
+const running = new AbortController().signal;
 
 /** Passes once the process is gone. A killed process can take a moment for the OS to clear away. */
 async function expectGone(pid: number): Promise<void> {
@@ -91,7 +104,7 @@ test("a server that fails is left out with why and its last stderr, in config or
 
 test("a server that never answers is stopped at the deadline", async () => {
   const { env, pid } = pidFile("silent");
-  const servers = start([testServer("silent", "silent", env)], 1_000);
+  const servers = start([testServer("silent", "silent", env)], { startMs: 1_000 });
 
   expect(await servers.ready()).toEqual({ catalog: [], problems: ["MCP server silent didn't start: no answer within 1 s"] });
   await expectGone(await pid());
@@ -109,7 +122,7 @@ test("a server that sends a message too big to hold is stopped and reported, and
 });
 
 test("a server that writes far more to stderr than a pipe holds still starts, since stderr is read as it comes", async () => {
-  const servers = start([testServer("notes", "chatty")], 5_000);
+  const servers = start([testServer("notes", "chatty")], { startMs: 5_000 });
 
   expect((await servers.ready()).catalog).toEqual(notesTools);
 });
@@ -147,4 +160,110 @@ test("closing twice is safe and gives the same promise", async () => {
 
   expect(servers.close()).toBe(first);
   await first;
+});
+
+test("a call goes to its server under the tool's own name, before ready is awaited, and its text comes back", async () => {
+  const servers = start([testServer("notes", "calls", { LABEL: "notes " }), testServer("my-docs", "calls", { LABEL: "docs " })]);
+
+  expect(await servers.call("mcp__my_docs__echo_args", { query: "todo" }, running)).toEqual({
+    output: 'docs {"query":"todo"}',
+    image: null,
+    error: null,
+  });
+  expect((await servers.call("mcp__notes__echo_args", {}, running)).output).toBe("notes {}");
+});
+
+test("an image comes back as the result's image", async () => {
+  const servers = start([testServer("notes", "calls")]);
+
+  expect(await servers.call("mcp__notes__image", {}, running)).toEqual({
+    output: "[image: image/png]",
+    image: { mediaType: "image/png", data: expect.stringMatching(/^iVBORw0KGgo/) },
+    error: null,
+  });
+});
+
+test("the tool's own error and the server's error are failed with their text, and an unknown name is failed, not thrown", async () => {
+  const servers = start([testServer("notes", "calls")]);
+
+  expect(await servers.call("mcp__notes__broken", {}, running)).toEqual({ output: "Note not found", image: null, error: "failed" });
+  expect(await servers.call("mcp__notes__throws", {}, running)).toEqual({
+    output: "MCP server notes: Notes are locked",
+    image: null,
+    error: "failed",
+  });
+  expect(await servers.call("mcp__notes__nothing", {}, running)).toEqual({
+    output: "No MCP tool named mcp__notes__nothing.",
+    image: null,
+    error: "failed",
+  });
+});
+
+test("output that breaks the tool's own schema still comes back, since the work was done", async () => {
+  const servers = start([testServer("notes", "calls")]);
+
+  expect(await servers.call("mcp__notes__mismatch", {}, running)).toEqual({ output: "Created note 7", image: null, error: null });
+});
+
+test("a call that runs past the limit times out, and the server is told to stop", async () => {
+  const { env, told } = cancelFile();
+  const servers = start([testServer("notes", "calls", env)], { callMs: 500 });
+
+  expect(await servers.call("mcp__notes__slow", { ms: 10_000 }, running)).toEqual({
+    output: "MCP server notes didn't answer within 0.5 s; the call may have partly run.",
+    image: null,
+    error: "timeout",
+  });
+  await told();
+});
+
+test("a call that finishes within the limit comes back", async () => {
+  const servers = start([testServer("notes", "calls")], { callMs: 5_000 });
+
+  expect((await servers.call("mcp__notes__slow", { ms: 200 }, running)).output).toBe("Done");
+});
+
+test("a cancel is passed on as a throw, not a timeout, and the server is told to stop", async () => {
+  const { env, told } = cancelFile();
+  const servers = start([testServer("notes", "calls", env)]);
+  await servers.ready();
+  const run = new AbortController();
+
+  const call = servers.call("mcp__notes__slow", { ms: 10_000 }, run.signal);
+  setTimeout(() => run.abort(), 200);
+
+  await expect(call).rejects.toThrow();
+  await told();
+});
+
+test("a server that crashes mid-call is stopped with its stderr, and later calls say so at once", async () => {
+  const servers = start([testServer("notes", "calls")]);
+  const stopped = {
+    output: "MCP server notes stopped, so its tools are unavailable until Protege restarts.\nLost the database",
+    image: null,
+    error: "failed",
+  };
+
+  expect(await servers.call("mcp__notes__crash", {}, running)).toEqual(stopped);
+  expect(await servers.call("mcp__notes__echo_args", {}, running)).toEqual(stopped);
+});
+
+test("a server that sends a message too big to hold mid-call is stopped, says why, and nothing it sends after counts", async () => {
+  const servers = start([testServer("notes", "calls")]);
+
+  expect((await servers.call("mcp__notes__flood", {}, running)).output).toBe(
+    "MCP server notes stopped (it sent a message over 10 MB), so its tools are unavailable until Protege restarts.",
+  );
+});
+
+test("a call after close says the server stopped", async () => {
+  const servers = start([testServer("notes", "calls")]);
+  await servers.ready();
+  await servers.close();
+
+  expect(await servers.call("mcp__notes__echo_args", {}, running)).toEqual({
+    output: "MCP server notes stopped, so its tools are unavailable until Protege restarts.",
+    image: null,
+    error: "failed",
+  });
 });

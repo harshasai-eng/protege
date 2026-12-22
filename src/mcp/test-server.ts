@@ -1,13 +1,14 @@
-// A stdio MCP server for mcp's tests, run by Node directly. The first argument picks how it behaves, and
-// PID_FILE, when set, is where it writes its process ID so a test can check it's gone.
+// A stdio MCP server for mcp's tests, run by Node directly. The first argument picks how it behaves. PID_FILE,
+// when set, is where it writes its process ID so a test can check it's gone; CANCEL_FILE is where a slow call
+// writes once it's told to stop; LABEL starts what echo-args answers, to tell servers apart.
 import { writeFileSync, writeSync } from "node:fs";
-import { Server } from "@modelcontextprotocol/server";
+import { Server, type Tool } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 
 if (process.env.PID_FILE) writeFileSync(process.env.PID_FILE, String(process.pid));
 
 /** Two pages, so a test sees the client follow the cursor. */
-const PAGES = [
+const PAGES: Tool[][] = [
   [
     {
       name: "search",
@@ -19,6 +20,25 @@ const PAGES = [
   ],
   [{ name: "wipe", description: "Delete every note", inputSchema: { type: "object" as const }, annotations: { readOnlyHint: true, destructiveHint: true } }],
 ];
+
+/** Tools whose calls behave as named, for the calls behavior. */
+const CALL_TOOLS: Tool[] = [
+  { name: "echo-args", inputSchema: { type: "object" as const } },
+  { name: "broken", inputSchema: { type: "object" as const } },
+  { name: "image", inputSchema: { type: "object" as const } },
+  { name: "slow", inputSchema: { type: "object" as const, properties: { ms: { type: "number" } } } },
+  { name: "crash", inputSchema: { type: "object" as const } },
+  { name: "flood", inputSchema: { type: "object" as const } },
+  { name: "throws", inputSchema: { type: "object" as const } },
+  {
+    name: "mismatch",
+    inputSchema: { type: "object" as const },
+    outputSchema: { type: "object" as const, properties: { id: { type: "number" } }, required: ["id"] },
+  },
+];
+
+/** A 1×1 PNG. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 /** Writes all of text to stderr, waiting while the pipe is full. */
 function writeAll(text: string): void {
@@ -34,12 +54,65 @@ function writeAll(text: string): void {
   }
 }
 
-async function serve(): Promise<void> {
+async function serve(pages: Tool[][] = PAGES): Promise<void> {
   const server = new Server({ name: "test-server", version: "1.0.0" }, { capabilities: { tools: {} } });
 
   server.setRequestHandler("tools/list", (request) => {
     const page = Number(request.params?.cursor ?? 0);
-    return { tools: PAGES[page] ?? [], ...(page + 1 < PAGES.length ? { nextCursor: String(page + 1) } : {}) };
+    return { tools: pages[page] ?? [], ...(page + 1 < pages.length ? { nextCursor: String(page + 1) } : {}) };
+  });
+
+  server.setRequestHandler("tools/call", async (request, ctx) => {
+    const args = request.params.arguments ?? {};
+
+    switch (request.params.name) {
+      case "echo-args":
+        return { content: [{ type: "text", text: `${process.env.LABEL ?? ""}${JSON.stringify(args)}` }] };
+
+      case "broken":
+        return { content: [{ type: "text", text: "Note not found" }], isError: true };
+
+      case "image":
+        return { content: [{ type: "image", data: PNG, mimeType: "image/png" }] };
+
+      // Answers after ms, unless it's told to stop first.
+      case "slow": {
+        const { ms } = args as { ms: number };
+
+        await new Promise<void>((resolve) => {
+          const done = setTimeout(resolve, ms);
+          ctx.mcpReq.signal.addEventListener("abort", () => {
+            clearTimeout(done);
+            if (process.env.CANCEL_FILE) writeFileSync(process.env.CANCEL_FILE, "cancelled");
+            resolve();
+          });
+        });
+
+        return { content: [{ type: "text", text: "Done" }] };
+      }
+
+      case "crash":
+        writeSync(2, "Lost the database\n");
+        process.exit(3);
+
+      // Writes more than a client holds of one message, then ends that line and answers as usual. It ignores
+      // SIGTERM, so the answer arrives while the client is stopping it.
+      case "flood":
+        process.on("SIGTERM", () => {});
+        process.stdout.write(`${"x".repeat(11 * 1024 * 1024)}\n`);
+        return { content: [{ type: "text", text: "Too late" }] };
+
+      // The server sends an error instead of a result.
+      case "throws":
+        throw new Error("Notes are locked");
+
+      // Breaks its own output schema: no structuredContent, though the work was done.
+      case "mismatch":
+        return { content: [{ type: "text", text: "Created note 7" }] };
+
+      default:
+        throw new Error(`No tool ${request.params.name}`);
+    }
   });
 
   await server.connect(new StdioServerTransport());
@@ -48,6 +121,10 @@ async function serve(): Promise<void> {
 switch (process.argv[2]) {
   case "tools":
     await serve();
+    break;
+
+  case "calls":
+    await serve([CALL_TOOLS]);
     break;
 
   // Says why on stderr, then exits before the handshake. Written synchronously so exiting can't lose it.

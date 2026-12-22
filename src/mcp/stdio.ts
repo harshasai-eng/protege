@@ -27,6 +27,7 @@ export class StdioTransport implements Transport {
   #stderr = "";
   #stopping: Promise<void> | undefined;
   #broken: Error | undefined;
+  #exited = false;
 
   constructor(command: StdioCommand) {
     this.#command = command;
@@ -40,6 +41,11 @@ export class StdioTransport implements Transport {
   /** Why the transport stopped the server itself, if it did: its output could no longer be trusted. */
   get broken(): Error | undefined {
     return this.#broken;
+  }
+
+  /** True once the server has exited or is being stopped: nothing more can be sent to it. */
+  get stopped(): boolean {
+    return this.#exited || this.#stopping !== undefined;
   }
 
   start(): Promise<void> {
@@ -57,7 +63,10 @@ export class StdioTransport implements Transport {
       this.#child = child;
 
       child.once("spawn", () => resolve());
-      child.once("close", () => this.onclose?.());
+      child.once("close", () => {
+        this.#exited = true;
+        this.onclose?.();
+      });
 
       child.on("error", (error) => {
         reject(error);
@@ -65,6 +74,9 @@ export class StdioTransport implements Transport {
       });
 
       child.stdout.on("data", (chunk: Buffer) => {
+        // Nothing more is read from a server whose output can't be trusted, while it's being stopped.
+        if (this.#broken) return;
+
         // A throw here would be uncaught and end Protege, so a message too big to hold stops the server instead:
         // the rest of the stream can't be trusted after part of a message is lost.
         try {

@@ -12,8 +12,8 @@ export type McpTool = {
   readOnly: boolean;
 };
 
-/** Where a model name leads: the server, and the tool's own name, which a call sends. */
-export type ToolRoute = { server: string; tool: string };
+/** Where a model name leads: the server, and the tool as it listed it, whose own name a call sends. */
+export type ToolRoute = { server: string; tool: Tool };
 
 /** Provider tool names are at most 64 characters. */
 const MAX_NAME_LENGTH = 64;
@@ -33,7 +33,7 @@ export function buildCatalog(servers: { server: string; tools: Tool[] }[]): { ca
       seen.add(key);
 
       const name = modelName(server, tool.name, routes);
-      routes.set(name, { server, tool: tool.name });
+      routes.set(name, { server, tool });
 
       catalog.push({
         name,

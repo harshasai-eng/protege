@@ -75,11 +75,11 @@ test("each entry keeps the description (or none), the input schema as sent, and 
   ]);
 });
 
-test("the routes lead each model name back to its server and the tool's own name", () => {
+test("the routes lead each model name back to its server and the tool as listed", () => {
   const { routes } = buildCatalog([{ server: "my.server", tools: [tool("query.data"), tool("query_data")] }]);
 
   expect([...routes]).toEqual([
-    ["mcp__my_server__query_data", { server: "my.server", tool: "query.data" }],
-    [`mcp__my_server__query_data_${hash("my.server", "query_data")}`, { server: "my.server", tool: "query_data" }],
+    ["mcp__my_server__query_data", { server: "my.server", tool: tool("query.data") }],
+    [`mcp__my_server__query_data_${hash("my.server", "query_data")}`, { server: "my.server", tool: tool("query_data") }],
   ]);
 });
