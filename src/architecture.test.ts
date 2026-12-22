@@ -11,6 +11,7 @@ const allowedImports: Record<string, string[]> = {
   storage: ["protocol"],
   provider: ["protocol", "storage"],
 
+  mcp: ["protocol"],
   prompts: ["protocol"],
   knowledge: ["protocol", "storage", "prompts"],
   context: ["protocol", "storage", "provider", "prompts"],
@@ -33,18 +34,21 @@ const allowedImports: Record<string, string[]> = {
   cli: ["api"],
 };
 
-const dependencyOwners: Record<string, string> = {
-  "node:child_process": "workspace",
-  "node:sqlite": "storage",
-  "drizzle-orm": "storage",
-  "openai": "provider",
-  "@anthropic-ai/sandbox-runtime": "workspace",
-  "ink": "cli",
-  "@inkjs/ui": "cli",
-  "react": "cli",
-  "marked": "cli",
-  "marked-terminal": "cli",
-  "tsx": "cli",
+// MCP servers are the one kind of process workspace doesn't own: the user starts them, outside the sandbox.
+const dependencyOwners: Record<string, string[]> = {
+  "node:child_process": ["workspace", "mcp"],
+  "node:sqlite": ["storage"],
+  "drizzle-orm": ["storage"],
+  "openai": ["provider"],
+  "@modelcontextprotocol/client": ["mcp"],
+  "@modelcontextprotocol/server": ["mcp"],
+  "@anthropic-ai/sandbox-runtime": ["workspace"],
+  "ink": ["cli"],
+  "@inkjs/ui": ["cli"],
+  "react": ["cli"],
+  "marked": ["cli"],
+  "marked-terminal": ["cli"],
+  "tsx": ["cli"],
 };
 
 const src = import.meta.dirname;
@@ -100,14 +104,14 @@ function resolveImport(file: string, specifier: string): string {
   return relative(src, destination);
 }
 
-function dependencyOwner(specifier: string): string | undefined {
-  for (const [dependency, owner] of Object.entries(dependencyOwners)) {
+function ownersOf(specifier: string): string[] | undefined {
+  for (const [dependency, owners] of Object.entries(dependencyOwners)) {
     if (
       specifier === dependency ||
       specifier === dependency.replace("node:", "") ||
       specifier.startsWith(`${dependency}/`)
     ) {
-      return owner;
+      return owners;
     }
   }
 
@@ -195,14 +199,14 @@ test("restricted dependencies stay with their owners", () => {
     for (const specifier of imports) {
       if (specifier.startsWith(".")) continue;
 
-      const owner = dependencyOwner(specifier);
+      const owners = ownersOf(specifier);
 
-      if (!owner) continue;
+      if (!owners) continue;
 
       expect(
-        module,
-        `${file} cannot import ${specifier}. Only ${owner} may use it.`
-      ).toBe(owner);
+        owners,
+        `${file} cannot import ${specifier}. Only ${owners.join(" and ")} may use it.`
+      ).toContain(module);
     }
   }
 });

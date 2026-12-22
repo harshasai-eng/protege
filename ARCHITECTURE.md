@@ -15,7 +15,7 @@ through that entry point. The same direction applies to types and values.
 | `session` | Implement the public session handle, coordinate runs and own the live conversation |
 | `context` | Decide what the model sees and when to shrink the conversation |
 | `tools` | Validate, authorize and execute calls, and search for the ones a task needs |
-| `mcp` | Connect to MCP servers, list their tools and call them (planned) |
+| `mcp` | Start MCP servers, list their tools and call them |
 | `prompts` | Supply text Protege adds to the conversation |
 | `knowledge` | Find what Protege has learned that a task needs |
 | `provider` | Translate model requests and responses |
@@ -430,7 +430,7 @@ held for a moment and released. A session that doesn't exist, isn't
 interactive, is finished, or belongs to another workspace fails with
 `not_found`; one held by a live process fails with `in_use`. Any failure after
 the hold releases it before the error passes on. An unfinished run, left by
-a crash or Ctrl-C, ends the way a stop would have: every unanswered call gets
+a crash, ends the way a stop would have: every unanswered call gets
 `TOOL_NOT_RUN` with the error `interrupted`, a stopped item follows, and the
 run ends `interrupted`; the stopped item's text says a tool may have partly
 run. A prompt saved by another Protege version is rebuilt for the session's
@@ -459,8 +459,8 @@ does nothing. The engine keeps the sessions it has handed out in a set, and
 a session tells it through `onRelease` once it has let go. `disconnect()`
 releases every one, then closes storage; a server would call it when a
 client's connection drops, since that client can no longer release its
-sessions itself. The CLI disconnects on `/exit` and Ctrl-D. Ctrl-C leaves
-at once, and its hold is taken over as a dead holder's.
+sessions itself. The CLI disconnects on every way out: `/exit`, Ctrl-D and
+Ctrl-C.
 
 The instructions in a session's `SessionPrompt` don't change within a Protege
 version, so they stay in the cached prefix; nothing that varies between runs,
@@ -674,8 +674,8 @@ holders) and its process ID. Interactive and worker sessions are held from
 the transaction that first saves them; a sub-agent is covered by its
 parent's hold. `holdSession` reads and writes under one `BEGIN IMMEDIATE`
 lock, so two processes can't both take a session: a live holder means
-false, including this one, and a holder whose process is gone (a crash or
-Ctrl-C left the row) is taken over. Liveness is `process.kill(pid, 0)`:
+false, including this one, and a holder whose process is gone (a crash left
+the row) is taken over. Liveness is `process.kill(pid, 0)`:
 `ESRCH` is gone, and `EPERM` (another user's process) is alive. That only
 works on one machine, and a reused process ID can make a stale hold look
 alive until that process ends; a cloud version would use leases, or a
@@ -758,13 +758,18 @@ A cancel ends the wait at once. Retrying is safe because requests are
 stateless: a failed attempt leaves nothing stored at the provider. After the
 last retry, the last error ends the run.
 
-## Planned: MCP servers
+## MCP servers
 
 Protege offers the tools of MCP servers. `mcp` speaks the protocol through
 the official TypeScript client (`@modelcontextprotocol/client`), which only
 it imports, and hands back plain data; policy stays in `tools`. It imports
-only `protocol`. `tools` and `api` may import it; session reaches MCP tools
-only through `tools`.
+only `protocol`, and is the one module besides `workspace` that starts
+processes. `tools` and `api` may import it; session reaches MCP tools only
+through `tools`. Built so far: starting servers, the catalog and closing
+(`startServers`, `ready`, `close`), which nothing calls yet. The rest of this
+section is planned. Its tests run a real stdio server, `src/mcp/test-server.ts`,
+written with `@modelcontextprotocol/server` (a dev dependency) and left out of
+the build.
 
 **Configuration.** Servers are global and written by hand in protege.yaml, as
 "Configuration and validation" describes; reading them is built. A server's
@@ -776,31 +781,69 @@ Servers are stdio only, and changes apply on the next start. There are no
 per-server tool lists and no `required` flag: the mode gates calls, and a
 failed server never stops Protege.
 
-**Lifecycle.** `createEngine` starts every server without waiting, so the
-welcome screen appears at once; `createSession` and `resumeSession` wait for
-them, up to 60 seconds a server, while the CLI shows "Opening session…".
-Connecting uses the 2025 `initialize` handshake, the SDK's default; the 2026
-`server/discover` probe comes with HTTP servers. A server that can't start
-(a variable not set, a bad command, a crash, the deadline) is skipped and
-the rest carry on. Server stderr is piped rather than drawn over the screen,
-and its tail goes in the startup notice. Each Protege process runs its own
-servers, as child processes with the user's privileges and outside the
-sandbox: the one exception to workspace owning processes, made by the user
-configuring the server. A server that dies mid-session isn't restarted; its
-calls answer at once that it stopped and its tools are unavailable until
-Protege restarts. `disconnect` releases the sessions, then closes the
-servers, including any still starting, then storage.
+**Lifecycle.** `createEngine` will start every server without waiting, so
+the welcome screen appears at once; `createSession` and `resumeSession` will
+wait for them while the CLI shows "Opening session…". `startServers` starts
+them all at once and returns; `ready()` settles once each has connected or
+failed, the same promise every time. A server gets 30 seconds to start,
+connect and list its tools, enough for `npx` to download a package on a cold
+cache. Connecting uses the 2025 `initialize` handshake, the SDK's default;
+the 2026 `server/discover` probe comes with HTTP servers. `listTools`
+follows the server's pages itself. A server that can't start (a bad command,
+a crash, the deadline) is stopped and skipped, and the rest carry on; `ready()` lists one problem for each, in config order, such
+as `MCP server github didn't start: Connection closed`, followed by the end
+of its stderr. Each Protege process runs its own servers, as child processes
+with the user's privileges and outside the sandbox: the one exception to
+workspace owning processes, made by the user configuring the server.
+
+`mcp` speaks stdio through its own small transport rather than the SDK's,
+which can only signal the process it spawned. Like `run_command`'s commands,
+each server runs in a process group of its own, and stopping it sends
+SIGTERM to the group, then SIGKILL after 2 seconds, so a wrapper such as
+`npx` or `uvx` never leaves the real server behind. Its messages are read
+and written with the SDK's `ReadBuffer` and `serializeMessage`. Its stderr
+is read as it arrives, since a server blocks once a pipe nobody reads is
+full, and only the last 2,000 characters are kept. A message too big for the
+SDK's `ReadBuffer` (10 MB without a newline) would throw where nothing can
+catch it and end Protege, so the transport stops that server instead and
+says why, as the SDK's own transport does: once part of a message is lost,
+the rest of the stream can't be trusted. pi drops the line and carries on,
+leaving its call to time out. `close()` stops every server at once,
+connected or still starting, waits until each group is gone or has been sent
+SIGKILL, and never throws; a second call gets the first one's promise. A server that
+dies mid-session isn't restarted; its calls answer at once that it stopped
+and its tools are unavailable until Protege restarts. `disconnect` releases
+the sessions, then closes the servers, then storage.
+
+Every normal way out of the CLI disconnects, so servers are stopped. After an
+abnormal end (a crash, `kill -9`, the terminal closing) nothing stops them:
+the OS gives orphaned children to the system rather than ending them. Most
+exit anyway, when their stdin ends or their next write finds no reader, but
+one that ignores both keeps running. The same holds for a `run_command`
+command, which also outlives its timeout then. There is no exit hook: Node
+runs one only for a crash, not for a signal, and no single mechanism covers
+every case on macOS.
 
 **The catalog.** Once connected, the servers' tools form the engine's
-catalog, fixed until exit. A tool's model name is `mcp__<server>__<tool>`,
-both parts cleaned to `a-z A-Z 0-9 _ -` in Protege's code so saved names stay
-the same for every provider. A name over 64 characters is skipped, reported
-once per server with the advice that a shorter server name fixes it, and of
-two that clean to the same name the first wins (config order, then each
-server's order), with a notice. A map from model name to `{ server, tool }`
-routes a call with the original name, so names are never parsed. The catalog
-is derived and never saved: any process builds the same one from the same
-config and servers. It records which tools a server marks read-only.
+catalog, fixed until exit (`buildCatalog`). A tool's model name is
+`mcp__<server>__<tool>`, with every character outside `a-z A-Z 0-9 _` turned
+into `_` in Protege's code, so saved names stay the same for every provider
+and are also code identifiers, should code mode come. A name over 64
+characters, or one already taken, is cut and given `_` and the first 8 hex
+characters of the SHA-256 of the original server and tool names, as Codex and
+pi do; the originals differ, so no tool is left out and nothing is
+reported. A tool a server lists twice is kept once, since two tools with one
+name would make the provider refuse every request. The first to arrive keeps the clean name (config order, then each
+server's order), so reordering the config can swap two such names. Each
+entry keeps the tool's description (or none), its input schema as sent, and
+`readOnly`: true only when the server marks it `readOnlyHint` and not also
+`destructiveHint`, which Codex also reads as a write. The other hints are
+ignored, and so is `execution.taskSupport`: a tool that requires being
+called as a task fails with the server's own error. A map from model name
+to `{ server, tool }` (`routes`) gives a call the original names, so names
+are never parsed. The catalog is derived and never saved: any process
+builds the same one from the same config and servers, unless a server
+differs between machines, such as an unpinned `npx` package.
 
 **What the model sees.** MCP tools reach the model only through
 `added_tools`; `prompt.tools` stays the built-ins. With tool search off, the
@@ -821,7 +864,7 @@ slice, or whatever tool search found, through its parent's tools.
 built-ins plus each MCP tool as an ordinary `Tool`, so one `prepare`,
 permission gate and catch serve both, and the module-level functions session
 uses today become its methods. An MCP tool's effect is `read` when the
-server marks it `readOnlyHint`, otherwise `write`: reads run in every mode,
+catalog marks it read-only, otherwise `write`: reads run in every mode,
 and the rest ask in Ask, run in Auto and are denied in Plan, since
 workspace's read-only enforcement doesn't reach them. The hint is trusted
 because the user chose the server, though the spec calls annotations
@@ -842,8 +885,8 @@ timeout is `timeout`, saying the call may have partly run. The output is an
 ordinary `tool_output`, and MCP tools overflow to an artifact.
 
 **Notices.** `SessionInfo.notices` lists what the user should know about how
-the session was set up in this process: servers that didn't start, tools
-skipped for their name, tools left out of the slice. It is never saved and
+the session was set up in this process: servers that didn't start and tools
+left out of the slice. It is never saved and
 never shown to the model; the CLI prints each in yellow under the header.
 
 **Later.** Real knowledge and tool search; HTTP servers, with the 2026 probe and failures
@@ -889,7 +932,7 @@ chat. The welcome screen is in Ink's live area, so the switch erases it.
   request, then the input and a footer with the mode. `chat-state.ts` turns
   each run event into state, a pure reducer that is tested on its own. Enter
   during a run waits and keeps the draft. Esc or Ctrl-C stops a run; Ctrl-C
-  again while it stops leaves (resume repairs the run). Shift+Tab cycles Ask,
+  again while it stops leaves, once disconnecting has saved the run's end. Shift+Tab cycles Ask,
   Auto and Plan. Only `/finish` and `/exit` are commands; another `/word`
   is explained, not sent. A refused message comes back to the input.
 - **Requests** replace the spinner and the input with one prompt in a gray

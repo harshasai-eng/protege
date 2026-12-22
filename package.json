@@ -26,6 +26,7 @@
     "db:generate": "drizzle-kit generate"
   },
   "devDependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
     "@types/marked-terminal": "^6.1.1",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.4",
@@ -39,6 +40,7 @@
   "dependencies": {
     "@anthropic-ai/sandbox-runtime": "0.0.83",
     "@inkjs/ui": "^2.0.0",
+    "@modelcontextprotocol/client": "2.6.0",
     "drizzle-orm": "1.0.0-rc.6",
     "ink": "^8.0.0",
     "marked": "^18.4.2",

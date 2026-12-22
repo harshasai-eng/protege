@@ -160,7 +160,7 @@ function executeSandbox(
 async function terminateGroup(pid: number): Promise<void> {
   signalGroup(pid, "SIGTERM");
 
-  const deadline = performance.now() + 5000;
+  const deadline = performance.now() + 2000;
 
   while (signalGroup(pid, 0)) {
     if (performance.now() >= deadline) {
