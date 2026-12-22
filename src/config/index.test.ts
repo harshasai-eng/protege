@@ -1,8 +1,16 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { developmentPaths, homeFolder, loadApiKey, loadConfig, prepareApiKeyFile, prepareConfigFile } from "./index.ts";
+import {
+  developmentPaths,
+  homeFolder,
+  loadApiKey,
+  loadConfig,
+  loadEnvValues,
+  prepareApiKeyFile,
+  prepareConfigFile,
+} from "./index.ts";
 
 test("development keeps the app and runtime in the repo, and the home where homeFolder says", () => {
   vi.stubEnv("PROTEGE_HOME", "/other-home");
@@ -52,7 +60,7 @@ describe("homeFolder", () => {
 describe("loadConfig", () => {
   let home: string;
 
-  const defaults = { knowledge: "off", tool_search: "off" };
+  const defaults = { knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] };
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "protege-"));
@@ -81,7 +89,7 @@ describe("loadConfig", () => {
 
     const result = await loadConfig(home);
 
-    expect(result).toEqual({ ok: true, value: { knowledge: "on", tool_search: "on" } });
+    expect(result).toEqual({ ok: true, value: { ...defaults, knowledge: "on", tool_search: "on" } });
   });
 
   test("the installer's protege.yaml reads as the defaults, and is never overwritten", async () => {
@@ -116,6 +124,90 @@ describe("loadConfig", () => {
     expect(result).toMatchObject({
       ok: false,
       problem: expect.stringContaining("tool_search"),
+    });
+  });
+
+  test("reads MCP servers in the order written, names as written, with args and env empty by default", async () => {
+    const yaml = [
+      "mcp_servers:",
+      "  github:",
+      "    command: npx",
+      '    args: ["-y", "@modelcontextprotocol/server-github"]',
+      "    env: [GITHUB_PERSONAL_ACCESS_TOKEN]",
+      "  2:",
+      "    command: ./two",
+      "  my.server:",
+      "    command: ./serve",
+    ].join("\n");
+    await writeFile(join(home, "protege.yaml"), yaml);
+
+    const result = await loadConfig(home);
+
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        ...defaults,
+        mcpServers: [
+          { name: "github", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], env: ["GITHUB_PERSONAL_ACCESS_TOKEN"] },
+          { name: "2", command: "./two", args: [], env: [] },
+          { name: "my.server", command: "./serve", args: [], env: [] },
+        ],
+      },
+    });
+  });
+
+  test("an empty mcp_servers lists no servers", async () => {
+    await writeFile(join(home, "protege.yaml"), "mcp_servers:\n");
+
+    expect(await loadConfig(home)).toEqual({ ok: true, value: defaults });
+  });
+
+  test("a mistake in one server's entry leaves out only that server, and says why", async () => {
+    const yaml = [
+      "mcp_servers:",
+      "  typo:",
+      "    comand: npx",
+      "  github:",
+      "    command: npx",
+      "  no_command:",
+      "    args: [x]",
+      "  numeric:",
+      "    command: serve",
+      "    args: [--port, 8080]",
+      "  bad_env:",
+      "    command: serve",
+      "    env: [MY-TOKEN]",
+      "  empty:",
+      '  "":',
+      "    command: nameless",
+    ].join("\n");
+    await writeFile(join(home, "protege.yaml"), yaml);
+
+    const result = await loadConfig(home);
+
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        ...defaults,
+        mcpServers: [{ name: "github", command: "npx", args: [], env: [] }],
+        mcpProblems: [
+          expect.stringMatching(/^MCP server typo was left out: .*comand/),
+          expect.stringMatching(/^MCP server no_command was left out: command: /),
+          expect.stringMatching(/^MCP server numeric was left out: args\.1: /),
+          "MCP server bad_env was left out: env.0: Expected a variable name",
+          expect.stringMatching(/^MCP server empty was left out: /),
+          "An MCP server needs a name, so one entry was left out",
+        ],
+      },
+    });
+  });
+
+  test("an mcp_servers that isn't a list of servers by name reads none, and says so", async () => {
+    await writeFile(join(home, "protege.yaml"), "mcp_servers: [github]");
+
+    expect(await loadConfig(home)).toEqual({
+      ok: true,
+      value: { ...defaults, mcpProblems: ["mcp_servers should list servers by name, so no MCP servers were read"] },
     });
   });
 
@@ -213,5 +305,56 @@ describe("loadApiKey", () => {
       ok: false,
       problem: expect.stringContaining("PROTEGE_API_KEY"),
     });
+  });
+});
+
+describe("loadEnvValues", () => {
+  let home: string;
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), "protege-"));
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  test("the environment comes first, then .env, and a blank or missing value is left out", async () => {
+    vi.stubEnv("FROM_ENV", "env-value");
+    vi.stubEnv("BOTH", "env-wins");
+    vi.stubEnv("BLANK", "  ");
+    await writeFile(join(home, ".env"), "BOTH=file-loses\nFROM_FILE=file-value\nBLANK=file-value\nEMPTY=\n");
+
+    const result = await loadEnvValues(home, ["FROM_ENV", "BOTH", "FROM_FILE", "BLANK", "EMPTY", "NOWHERE"]);
+
+    expect(result).toEqual({
+      ok: true,
+      value: new Map([
+        ["FROM_ENV", "env-value"],
+        ["BOTH", "env-wins"],
+        ["FROM_FILE", "file-value"],
+        ["BLANK", "file-value"],
+      ]),
+    });
+  });
+
+  test("a missing .env is no problem", async () => {
+    expect(await loadEnvValues(home, ["NOWHERE"])).toEqual({ ok: true, value: new Map() });
+  });
+
+  test("an unreadable .env is a problem, unless the environment has every name", async () => {
+    await mkdir(join(home, ".env"));
+
+    expect(await loadEnvValues(home, ["NOWHERE"])).toMatchObject({ ok: false, problem: expect.stringContaining("Cannot read") });
+
+    vi.stubEnv("SET", "value");
+    expect(await loadEnvValues(home, ["SET"])).toEqual({ ok: true, value: new Map([["SET", "value"]]) });
+  });
+
+  test("a name like __proto__ is only a name", async () => {
+    await writeFile(join(home, ".env"), "OTHER=x\n");
+
+    expect(await loadEnvValues(home, ["__proto__", "constructor"])).toEqual({ ok: true, value: new Map() });
   });
 });

@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { parseDocument } from "yaml";
+import { isMap, isNode, isScalar, parseDocument, type Document } from "yaml";
 import { z } from "zod";
 import { parseEnv } from "node:util";
 
@@ -37,11 +37,33 @@ const ConfigSchema = z.strictObject({
   knowledge: z.enum(["off", "on"]).default("off"),
   /** on: a run starts by searching for the tools the task needs */
   tool_search: z.enum(["off", "on"]).default("off"),
+  /** Checked one server at a time by readMcpServers, so a mistake leaves out only that server */
+  mcp_servers: z.unknown().optional(),
 });
 
-export type Config = z.infer<typeof ConfigSchema>;
+/** One MCP server's entry. Strict, so a misspelled setting is caught rather than ignored */
+const McpServerSchema = z.strictObject({
+  command: z.string().min(1),
+  args: z.array(z.string()).default([]),
+  env: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "Expected a variable name")).default([]),
+});
 
-/** Reads protege.yaml and applies defaults. A missing or empty file is valid. */
+/** A server to start. env names the variables it gets; their values are looked up when it starts */
+export type McpServerConfig = { name: string } & z.infer<typeof McpServerSchema>;
+
+export type Config = {
+  knowledge: "off" | "on";
+  tool_search: "off" | "on";
+  /** The servers whose entries are valid, in the order the file lists them */
+  mcpServers: McpServerConfig[];
+  /** One line for each server left out for a mistake in its entry, for the user */
+  mcpProblems: string[];
+};
+
+const DEFAULTS: Config = { knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] };
+
+/** Reads protege.yaml and applies defaults. A missing or empty file is valid. A mistake in one MCP server's entry
+ *  leaves out that server, with a problem saying why; any other mistake makes the whole file invalid */
 export async function loadConfig(home: string): Promise<LoadResult<Config>> {
   const path = join(home, "protege.yaml");
   let contents: string;
@@ -50,7 +72,7 @@ export async function loadConfig(home: string): Promise<LoadResult<Config>> {
     contents = await readFile(path, "utf8");
   } catch (error) {
     if (isMissingFile(error)) {
-      return { ok: true, value: ConfigSchema.parse({}) };
+      return { ok: true, value: DEFAULTS };
     }
 
     return {
@@ -81,7 +103,49 @@ export async function loadConfig(home: string): Promise<LoadResult<Config>> {
     };
   }
 
-  return { ok: true, value: result.data };
+  const { knowledge, tool_search } = result.data;
+  return { ok: true, value: { knowledge, tool_search, ...readMcpServers(document) } };
+}
+
+/** Reads mcp_servers from the parsed document rather than a plain object, whose integer-like keys ("2") would
+ *  come first whatever their place in the file. Names are kept as written; the catalog cleans them */
+function readMcpServers(document: Document): Pick<Config, "mcpServers" | "mcpProblems"> {
+  const node = document.get("mcp_servers", true);
+
+  // Not there, or `mcp_servers:` with nothing under it.
+  if (node === undefined || (isScalar(node) && node.value === null)) {
+    return { mcpServers: [], mcpProblems: [] };
+  }
+
+  if (!isMap(node)) {
+    return { mcpServers: [], mcpProblems: ["mcp_servers should list servers by name, so no MCP servers were read"] };
+  }
+
+  const mcpServers: McpServerConfig[] = [];
+  const mcpProblems: string[] = [];
+
+  for (const pair of node.items) {
+    const name = isScalar(pair.key) && pair.key.value !== null ? String(pair.key.value) : "";
+
+    if (name === "") {
+      mcpProblems.push("An MCP server needs a name, so one entry was left out");
+      continue;
+    }
+
+    const entry = McpServerSchema.safeParse(isNode(pair.value) ? pair.value.toJS(document) : pair.value);
+
+    if (!entry.success) {
+      // A misspelled setting also leaves a required one missing; name the misspelling, the actual mistake.
+      const issue = entry.error.issues.find((found) => found.code === "unrecognized_keys") ?? entry.error.issues[0]!;
+      const where = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
+      mcpProblems.push(`MCP server ${name} was left out: ${where}${issue.message}`);
+      continue;
+    }
+
+    mcpServers.push({ name, ...entry.data });
+  }
+
+  return { mcpServers, mcpProblems };
 }
 
 /** The .env the installer leaves for the user's key. The value is empty, so it reads as no key until filled in. */
@@ -115,21 +179,43 @@ async function writeIfMissing(path: string, contents: string, mode: number): Pro
 
 /** Environment takes precedence over .env. Checks presence only. */
 export async function loadApiKey(home: string): Promise<LoadResult<string>> {
-  const key = process.env.PROTEGE_API_KEY?.trim();
+  const values = await loadEnvValues(home, ["PROTEGE_API_KEY"]);
+
+  if (!values.ok) {
+    return values;
+  }
+
+  const key = values.value.get("PROTEGE_API_KEY");
 
   if (key) {
     return { ok: true, value: key };
   }
 
+  return {
+    ok: false,
+    problem: `No API key yet. Put yours in ${join(home, ".env")} after PROTEGE_API_KEY=, or set PROTEGE_API_KEY in your environment.`,
+  };
+}
+
+/** The values of the named variables that are set: the environment first, then the home's .env. A blank value
+ *  counts as unset, and an unset name is left out. The .env is read only when the environment lacks a name */
+export async function loadEnvValues(home: string, names: string[]): Promise<LoadResult<Map<string, string>>> {
+  const values = new Map<string, string>();
+
+  for (const name of names) {
+    const value = present(process.env, name);
+    if (value) values.set(name, value);
+  }
+
+  if (values.size === new Set(names).size) {
+    return { ok: true, value: values };
+  }
+
   const path = join(home, ".env");
+  let file: Record<string, string | undefined> = {};
 
   try {
-    const contents = await readFile(path, "utf8");
-    const fileKey = parseEnv(contents).PROTEGE_API_KEY?.trim();
-
-    if (fileKey) {
-      return { ok: true, value: fileKey };
-    }
+    file = parseEnv(await readFile(path, "utf8"));
   } catch (error) {
     if (!isMissingFile(error)) {
       return {
@@ -139,10 +225,20 @@ export async function loadApiKey(home: string): Promise<LoadResult<string>> {
     }
   }
 
-  return {
-    ok: false,
-    problem: `No API key yet. Put yours in ${path} after PROTEGE_API_KEY=, or set PROTEGE_API_KEY in your environment.`,
-  };
+  for (const name of names) {
+    const value = present(file, name);
+    if (value && !values.has(name)) values.set(name, value);
+  }
+
+  return { ok: true, value: values };
+}
+
+/** A variable's trimmed value, or none when it's unset or blank. Own keys only, so a name like __proto__ or
+ *  constructor reads nothing inherited from the object */
+function present(variables: Record<string, string | undefined>, name: string): string | undefined {
+  const value = Object.hasOwn(variables, name) ? variables[name] : undefined;
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  return trimmed ? trimmed : undefined;
 }
 
 function isMissingFile(error: unknown): boolean {

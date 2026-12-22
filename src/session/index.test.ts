@@ -22,7 +22,7 @@ vi.mock("../tools/index.ts", async (importOriginal) => {
   return { ...real, searchTools: vi.fn(real.searchTools) };
 });
 
-const config: Config = { knowledge: "off", tool_search: "off" };
+const config: Config = { knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] };
 const info = { model: "test-model", tokens: { input: 10, output: 2, cached: null } };
 
 let home: string;
@@ -1287,7 +1287,7 @@ test("a busy database refuses the run before it starts, saving and sending nothi
 });
 
 const knowledgeOn: Config = { ...config, knowledge: "on" };
-const bothOn: Config = { knowledge: "on", tool_search: "on" };
+const bothOn: Config = { ...config, knowledge: "on", tool_search: "on" };
 let taskSummaries: ModelRequest[] = [];
 
 /** Answers the task-summary call itself, so a test's scripted steps are only the real model calls. */

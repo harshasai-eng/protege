@@ -358,6 +358,33 @@ if it's missing, private to the user (`0600`), with a comment and an empty
 `PROTEGE_API_KEY=` for them to fill in; an empty value reads as no key, so
 readiness keeps reporting it. It never overwrites an existing `.env`.
 
+`loadEnvValues` holds that rule for any names: the environment first, then
+`.env`, a blank value counting as unset, and `.env` read only when the
+environment lacks a name. The API key loader uses it, and so will MCP servers.
+
+MCP servers are listed by name under `mcp_servers`:
+
+```yaml
+mcp_servers:
+  github:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-github"]
+    env: [GITHUB_PERSONAL_ACCESS_TOKEN]
+```
+
+`command` is required; `args` and `env` default to empty, and `env` lists
+variable names only, never values. Names are kept as written, with no rule on
+their characters or length; the MCP catalog cleans them. `loadConfig` reads
+the servers from the parsed document rather than a plain object, whose
+integer-like keys (`2`) would come first, so `Config.mcpServers` keeps the
+file's order. Each entry is checked on its own: a mistake in one leaves out
+that server and adds a line to `Config.mcpProblems`, such as `MCP server
+typo was left out: Unrecognized key: "comand"`, since one server's typo
+shouldn't stop the others. A misspelled setting is named before the required
+one it leaves missing. Everything else in the file stays strict: broken YAML
+(including a name used twice), an unknown setting or a bad `knowledge` or
+`tool_search` fails readiness.
+
 The installer writes protege.yaml with every setting at its default, so they
 can be seen and changed; it never overwrites one that exists. Settings are
 resolved in one place (`loadConfig`) into one `Config`. When a server exists,
@@ -739,25 +766,15 @@ it imports, and hands back plain data; policy stays in `tools`. It imports
 only `protocol`. `tools` and `api` may import it; session reaches MCP tools
 only through `tools`.
 
-**Configuration.** Servers are global and written by hand in protege.yaml:
-
-```yaml
-mcp_servers:
-  github:                       # letters, digits, - and _, at most 20
-    command: npx
-    args: ["-y", "@modelcontextprotocol/server-github"]
-    env: [GITHUB_PERSONAL_ACCESS_TOKEN]
-```
-
-`command` is required; `args` and `env` are optional, an empty
-`mcp_servers:` means none, and a bad entry fails readiness like any setting.
-`env` lists names only: each value comes from the environment, then the
-home's `.env`, as the API key does. A server gets those variables on top of
-the SDK's default inherited set (`HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`,
-`USER`), so `PROTEGE_API_KEY` never reaches one. Servers are stdio only, and
-changes apply on the next start. There are no per-server tool lists and no
-`required` flag: the mode gates calls, and a failed server never stops
-Protege.
+**Configuration.** Servers are global and written by hand in protege.yaml, as
+"Configuration and validation" describes; reading them is built. A server's
+`env` values come from `loadEnvValues` when it starts, and a name that isn't
+set leaves out that server, like a mistake in its entry. A server gets those
+variables on top of the SDK's default inherited set (`HOME`, `LOGNAME`,
+`PATH`, `SHELL`, `TERM`, `USER`), so `PROTEGE_API_KEY` never reaches one.
+Servers are stdio only, and changes apply on the next start. There are no
+per-server tool lists and no `required` flag: the mode gates calls, and a
+failed server never stops Protege.
 
 **Lifecycle.** `createEngine` starts every server without waiting, so the
 welcome screen appears at once; `createSession` and `resumeSession` wait for
@@ -776,10 +793,11 @@ servers, including any still starting, then storage.
 
 **The catalog.** Once connected, the servers' tools form the engine's
 catalog, fixed until exit. A tool's model name is `mcp__<server>__<tool>`,
-cleaned to `a-z A-Z 0-9 _ -` in Protege's code so saved names stay the same
-for every provider. A name over 64 characters is skipped, and of two that
-clean to the same name the first wins (config order, then each server's
-order); both are reported. A map from model name to `{ server, tool }`
+both parts cleaned to `a-z A-Z 0-9 _ -` in Protege's code so saved names stay
+the same for every provider. A name over 64 characters is skipped, reported
+once per server with the advice that a shorter server name fixes it, and of
+two that clean to the same name the first wins (config order, then each
+server's order), with a notice. A map from model name to `{ server, tool }`
 routes a call with the original name, so names are never parsed. The catalog
 is derived and never saved: any process builds the same one from the same
 config and servers. It records which tools a server marks read-only.
