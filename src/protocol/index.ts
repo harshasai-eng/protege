@@ -118,7 +118,7 @@ export type RunEvent =
   | { kind: "tasks_updated"; tasks: Task[] }
   | { kind: "run_result"; endReason: RunEndReason };
 
-export type RunActivity = "working" | "learning" | "compacting" | "retrying";
+export type RunActivity = "working" | "learning" | "searching" | "compacting" | "retrying";
 
 export type UserRequest =
   | { kind: "approval"; title: string; detail?: string }

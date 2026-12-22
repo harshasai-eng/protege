@@ -14,10 +14,10 @@ through that entry point. The same direction applies to types and values.
 | `api` | Expose the complete public API, implement engine operations and assemble dependencies |
 | `session` | Implement the public session handle, coordinate runs and own the live conversation |
 | `context` | Decide what the model sees and when to shrink the conversation |
-| `tools` | Validate, authorize and execute calls |
+| `tools` | Validate, authorize and execute calls, and search for the ones a task needs |
 | `mcp` | Connect to MCP servers, list their tools and call them (planned) |
 | `prompts` | Supply text Protege adds to the conversation |
-| `knowledge` | Find what Protege has learned that a task needs: lessons and the tools to act on them |
+| `knowledge` | Find what Protege has learned that a task needs |
 | `provider` | Translate model requests and responses |
 | `storage` | Persist history, manage holds and store artifacts |
 | `workspace` | Manage the runtime and access to the user's files and execution environment |
@@ -283,49 +283,68 @@ reuse successful loads from its readiness check.
 `protege.yaml` uses the default, as does an omitted setting.
 
 ```yaml
-learning: off
+knowledge: off
+tool_search: off
 ```
 
-`learning` is `off` or `on`. On, a run uses what Protege has learned about
-its task: lessons, and the tools to act on them. Learning from past sessions
-is a separate background service, deferred, that the user may initiate; both
-sit under learning, and the spinner's `learning` activity names this step.
-The setting is a switch, not a choice of implementation: a comparison with a
+`knowledge` and `tool_search` are each `off` or `on`. With `knowledge` on, a
+run uses what Protege has learned about its task; with `tool_search` on, it
+searches for the tools the task needs. Learning from past sessions is a
+separate background service, deferred, that the user may initiate. The
+settings are switches, not choices of implementation: a comparison with a
 provider's own tool search would live on a branch.
 
-One mechanism, `learnedFor` in `knowledge`, returns a `knowledge` item and
-the names of tools together, so a lesson and the tools it uses arrive
-together. Knowledge can't see tool definitions: session turns the names into
-an `added_tools` item through `toolDefinitions` in `tools`, leaving out names
-it doesn't know, and MCP's catalog will be found the same way, so whatever
-learning picks is called through Protege's own connections. Each item is
-added only when there's something new, so a run that learns nothing adds
-nothing. It is scaffolding for now: knowledge is `NO_LESSONS` unless the view
-already has it, and no tools are named, so while learning is on, MCP tools
-aren't offered until learning is real. With learning off there is no summary
-call and no knowledge, and MCP tools will come from the slice (see MCP
-servers). A knowledge service would be an ordinary MCP server with one tool
-the harness calls itself, hidden from the model, while its other tools join
-the catalog like any server's.
+They are two searches, each in the module that holds its data.
+`searchKnowledge` in `knowledge` takes the task summary and the knowledge
+texts in view and returns a `knowledge` item, or none. It knows nothing of
+tools, so a knowledge service can be portable: an ordinary MCP server with
+one tool the harness calls itself, hidden from the model, while its other
+tools join the catalog like any server's, and another harness's model can
+call that tool directly. A lesson may name tools, but only as advice in its
+text. `searchTools` in `tools`, which holds the tools Protege can run, takes
+the summary, the lesson just found (or none) and the names of the tools in
+view, and returns definitions, so whatever it picks is called through
+Protege's own connections. The lesson just found is enough: an earlier one
+still in view already led to tools that stay in view until the compaction
+that drops both. With both on, knowledge goes first. Both are scaffolding for
+now: knowledge is `NO_LESSONS` unless the view already has it, and tool
+search finds nothing, so while it's on, MCP tools aren't offered until it's
+real. With tool search off, MCP tools will come from the slice (see MCP
+servers); with both off there is no summary call. When knowledge is real,
+the instructions will say that a lesson may name tools this session doesn't
+have, and to use only the tools it was given.
 
-When to learn is session's: once a run starts, after the message is saved
+When to search is session's: once a run starts, after the message is saved
 and before its first model call, and again on the first call after a
-compaction, which drops what learning added. It comes after shrinking, so
-results are never compacted straight away, and before the reminder. Learning
-first asks the model for a task summary: the same request plus
-`TASK_SUMMARY_INSTRUCTION`, so its prefix is cached. The client sees
-`activity: "learning"`. `learnedFor` gets that summary and what the view
-already holds (`searchedFor`: knowledge text and tool names), and returns
-only what's new, so nothing is added twice within a compaction window. The
-view is the record of what was added, so a compaction resets it to what the
-task needs then; compaction never keeps learning results, which could
-otherwise grow past what it can shrink. Each result is bounded like one tool
-output: a knowledge item to `MAX_KNOWLEDGE_CHARS` and added tools to
-`MAX_ADDED_TOOLS_CHARS` of definitions as the model reads them, both 50,000,
-so the view after a compaction stays near a quarter of the budget. A result
-over its limit is a bug in learning: it's logged and left out. The client
-sees a knowledge item's text and the names of the tools learning added, not
-their definitions.
+compaction, which drops what search added. It comes after shrinking, so
+results are never compacted straight away, and before the reminder. The
+step first asks the model for a task summary, one for both searches: the
+same request plus `TASK_SUMMARY_INSTRUCTION`, so its prefix is cached. The
+client sees `activity: "learning"` for the knowledge search and
+`"searching"` for tool search, then `"working"`, which session sends before
+each of the loop's own model calls. Each search gets what the view already
+holds (`searchedFor`: knowledge text and tool names) and returns only what's
+new, so nothing is added twice within a compaction window, and each item is
+added only when there's something new. The view is the record of what was
+added, so a compaction resets it to what the task needs then; compaction
+never keeps search results, which could otherwise grow past what it can
+shrink. Each result is bounded like one tool output: a knowledge item to
+`MAX_KNOWLEDGE_CHARS` and added tools to `MAX_ADDED_TOOLS_CHARS` of
+definitions as the model reads them, both 50,000, so the view after a
+compaction stays near a quarter of the budget. A result over its limit is a
+bug in a search: it's logged and left out, and tool search never sees such a
+lesson. The client sees a knowledge item's text and the names of the tools
+added, not their definitions.
+
+A worker searches like an interactive session. A sub-agent doesn't search:
+it gets the tools added to its parent's view when it started, in one
+`added_tools` item with no summary, at its start and again after it
+compacts, and no knowledge. Each of the parent's searches kept within the
+limit, but several can pass it together, so the sub-agent keeps the latest
+that fit (`latestToolsWithinLimit`): those of the run that started it, and
+its view after a compaction stays as small as its parent's. The parent waits
+on the call, so those tools can't change while it runs. This matches other harnesses, whose sub-agents
+get the parent's tools and none of its memory.
 
 Zod validates the parsed YAML at runtime, rejects unknown settings and
 supplies the inferred `Config` type. The planned tool validators will use
@@ -362,9 +381,10 @@ the assistant's answer. A follow-up starts a new run at turn one.
    Protege saved it; within one process the version can't change.
 4. Build the model's view. If shrinking produces a clear or compaction, save it
    and rebuild the view.
-5. If it's time to learn (a run's first call, or the first after a
-   compaction) and learning is on, find the knowledge and tools the task
-   needs. Add a reminder if needed. Save new items together and refresh the view.
+5. If it's time to search (a run's first call, or the first after a
+   compaction), find the knowledge and tools the task needs, for the searches
+   that are on, or a sub-agent's parent's tools. Add a reminder if needed.
+   Save new items together and refresh the view.
 6. Call the model. Save the model response items, then
    execute any tool calls if generation finished normally. Save artifacts
    before the outputs that reference them. Repeat from step 4 after tools.
@@ -678,9 +698,9 @@ produced are replayed exactly as saved in `providerItem`; the adapter refuses
 one from another API. A tool output answers its call by the `call_id` in that
 call's native item, with any image as an `input_image` data URL. User messages
 are user messages, and text Protege wrote (reminders, clear notes, summaries,
-stopped and knowledge items) goes as developer messages. Tools learning added
-go in an `additional_tools` input item where the `added_tools` item sits, not
-in `tools`: the provider caches the prefix, and `tools` comes before the
+stopped and knowledge items) goes as developer messages. Added tools go in
+an `additional_tools` input item where the `added_tools` item sits, not in
+`tools`: the provider caches the prefix, and `tools` comes before the
 conversation, so changing it would miss the cache for everything; tools in
 `additional_tools` are usable from that point on and everything before stays
 cached. `tools` is the session's own list, the same on every request. An
@@ -696,13 +716,13 @@ a cancel. The live smoke test runs only when `PROTEGE_API_KEY` is set.
 with its provider's append-only way of adding tools mid-conversation
 (Anthropic's `tool_addition` blocks would serve). A provider without one gets
 a bridge in the style of Hermes, fixed tools that describe and call the added
-ones, rather than added tools moved into `tools`: once learning picks tools
-per task, any run may add some, and moving them would miss the cache each
+ones, rather than added tools moved into `tools`: once tool search picks
+tools per task, any run may add some, and moving them would miss the cache each
 time.
 
 `withRetries` retries only `provider_unavailable`, at most 4 times, so a run
 makes up to 5 attempts per model call. Before each retry it calls `onRetry`,
-which session turns into `activity: "retrying"`; the next item event ends that
+which session turns into `activity: "retrying"`; the next `"working"` ends that
 activity. It waits for the provider's hint when there is one (the adapter
 reads OpenAI's `retry-after-ms` into `ProviderError.retryAfterMs`), otherwise
 backoff of 1s, 2s, 4s and 8s, each varied by up to 20% so workers that hit the
@@ -765,8 +785,8 @@ is derived and never saved: any process builds the same one from the same
 config and servers. It records which tools a server marks read-only.
 
 **What the model sees.** MCP tools reach the model only through
-`added_tools`; `prompt.tools` stays the built-ins. With learning off, the
-learning step adds the slice: the catalog's tools in order, stopping at the
+`added_tools`; `prompt.tools` stays the built-ins. With tool search off, the
+search step adds the slice: the catalog's tools in order, stopping at the
 first that would take the definitions past `MAX_ADDED_TOOLS_CHARS`, less
 those already in the view. The slice is computed once per engine, so every
 run takes the same one; choosing servers by domain, when it comes, belongs
@@ -774,9 +794,10 @@ where the slice is built. So an item is added only when something is new: a
 session's first run, the first call after a compaction, and a resume with
 new servers. History is never edited. A tool whose server is gone in this
 process stays declared until a compaction, and calling it gets the
-no-such-tool error, which for an `mcp__` name adds that it may belong to a
-server that isn't running and, if the task needs it, to say so; the wording
-assumes no user, since every kind of session gets MCP tools.
+no-such-tool error, which for an `mcp__` name adds that it isn't available
+in this session and, if the task needs it, to say so; the wording assumes no
+user, since every kind of session gets MCP tools. A sub-agent gets the
+slice, or whatever tool search found, through its parent's tools.
 
 **Running a call.** `createTools(catalog)` builds the runner map: the
 built-ins plus each MCP tool as an ordinary `Tool`, so one `prepare`,
@@ -807,7 +828,7 @@ the session was set up in this process: servers that didn't start, tools
 skipped for their name, tools left out of the slice. It is never saved and
 never shown to the model; the CLI prints each in yellow under the header.
 
-**Later.** Real learning; HTTP servers, with the 2026 probe and failures
+**Later.** Real knowledge and tool search; HTTP servers, with the 2026 probe and failures
 that are per call rather than "stopped"; OAuth; restarting servers;
 `protege mcp add`; the model adding servers with approval; server
 instructions beside the tools they describe; `list_changed`; and

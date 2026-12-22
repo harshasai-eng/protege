@@ -9,6 +9,7 @@ const FRAME_MS = 275;
 const WORDS: Record<RunActivity, string> = {
   working: "Working…",
   learning: "Learning…",
+  searching: "Searching…",
   compacting: "Compacting…",
   retrying: "Retrying…",
 };

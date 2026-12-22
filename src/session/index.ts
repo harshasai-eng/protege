@@ -18,6 +18,7 @@ import {
   buildModelRequestItems,
   buildReminder,
   capToolOutput,
+  latestToolsWithinLimit,
   overSearchLimit,
   searchedFor,
   shrinkContext,
@@ -49,12 +50,13 @@ import {
   type SessionPrompt,
   type Storage,
   type StoredItem,
+  type ToolDefinition,
 } from "../storage/index.ts";
-import { learnedFor } from "../knowledge/index.ts";
+import { searchKnowledge } from "../knowledge/index.ts";
 import {
   buildToolTitle,
   listBuiltInTools,
-  toolDefinitions,
+  searchTools,
   toolOverflow,
   type RunTool,
   type ToolContext,
@@ -242,7 +244,13 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
           domain: options.domain,
           workspaceId: options.workspaceId,
           kind: "subagent",
-          parent: { sessionId: id, callItemId, mode: currentMode, waiting },
+          parent: {
+            sessionId: id,
+            callItemId,
+            mode: currentMode,
+            waiting,
+            tools: latestToolsWithinLimit(addedTools(buildModelRequestItems(history))),
+          },
         });
 
         const stop = () => void child.cancel();
@@ -319,31 +327,48 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
       let unanswered: ToolCallItem[] = [];
       let endReason: RunEndReason;
 
-      // When to learn: once a run starts, and again after a compaction drops what learning added.
-      let needsLearning = true;
+      // When to search: once a run starts, and again after a compaction drops what search added.
+      let needsSearch = true;
 
-      /** With learning on, finds what Protege has learned that the task needs. Results over their limit are a bug
-       *  in learning: logged and left out, so they never threaten the budget. */
-      async function learn(view: ModelRequestItem[]): Promise<ItemBody[]> {
-        if (deps.config.learning === "off") {
+      /** A result over its limit is a bug in a search: logged and left out, so it never threatens the budget. */
+      function withinLimit(item: ItemBody): boolean {
+        if (!overSearchLimit(item)) return true;
+        void logError(deps.paths.home, new Error(`A ${item.kind} result was over its limit`), `search ${id}`);
+        return false;
+      }
+
+      /** What the task needs that the view lacks. A sub-agent gets its parent's tools and nothing else. Otherwise
+       *  one task summary feeds each search that's on, knowledge first, since a lesson may name tools to look for.
+       *  Each item is added only when there's something new, so a run that finds nothing adds nothing. */
+      async function search(view: ModelRequestItem[]): Promise<ItemBody[]> {
+        if (parent) {
+          return parent.tools.length > 0 ? [{ kind: "added_tools", content: { tools: parent.tools }, metadata: { summary: null } }] : [];
+        }
+
+        const knowledgeOn = deps.config.knowledge === "on";
+        const toolSearchOn = deps.config.tool_search === "on";
+
+        if (!knowledgeOn && !toolSearchOn) {
           return [];
         }
 
-        emit({ kind: "activity", activity: "learning" });
+        const inView = searchedFor(view);
+        emit({ kind: "activity", activity: knowledgeOn ? "learning" : "searching" });
         const summary = await taskSummary(modelRequest(view), callModel);
-        const learned = await learnedFor({ summary, inView: searchedFor(view) });
-        const tools = toolDefinitions(learned.tools);
         const found: ItemBody[] = [];
 
-        // Each is added only when there's something new, so a run that learns nothing adds nothing.
-        if (learned.knowledge) found.push(learned.knowledge);
-        if (tools.length > 0) found.push({ kind: "added_tools", content: { tools }, metadata: { summary } });
+        const lesson = knowledgeOn ? await searchKnowledge({ summary, knowledgeInView: inView.knowledge }) : null;
+        const knowledge = lesson && withinLimit(lesson) ? lesson : null;
+        if (knowledge) found.push(knowledge);
 
-        return found.filter((item) => {
-          if (!overSearchLimit(item)) return true;
-          void logError(deps.paths.home, new Error(`A ${item.kind} result was over its limit`), `learning ${id}`);
-          return false;
-        });
+        if (toolSearchOn) {
+          if (knowledgeOn) emit({ kind: "activity", activity: "searching" });
+          const tools = await searchTools({ summary, knowledge: knowledge?.content.text ?? null, toolsInView: inView.tools });
+          const added: ItemBody = { kind: "added_tools", content: { tools }, metadata: { summary } };
+          if (tools.length > 0 && withinLimit(added)) found.push(added);
+        }
+
+        return found;
       }
 
       async function loop(): Promise<RunEndReason> {
@@ -362,14 +387,14 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
             // Nothing before a compaction is read again, so memory keeps only what the model can see.
             if (shrink.kind === "compaction") {
               history.splice(0, history.length, ...sinceCompaction(history));
-              needsLearning = true;
+              needsSearch = true;
             }
 
             view = buildModelRequestItems(history);
           }
 
-          const found = needsLearning ? await learn(view) : [];
-          needsLearning = false;
+          const found = needsSearch ? await search(view) : [];
+          needsSearch = false;
 
           // Shown before the call whenever the model's view lacks the current mode.
           const reminder = buildReminder({ mode: currentMode(), tasks, view });
@@ -380,6 +405,8 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
             view = buildModelRequestItems(history);
           }
 
+          // The client's word goes back to working for the loop's own call, after a search, compaction or retry.
+          emit({ kind: "activity", activity: "working" });
           const response = await callModel(modelRequest(view));
 
           const reply = await save(
@@ -591,6 +618,10 @@ type SubagentParent = {
   mode: () => Mode;
   /** The parent's queue, so the client answers the sub-agent through the parent's respond(). */
   waiting: Map<number, WaitingRequest>;
+  /** The tools added to the parent's view when it started the sub-agent, the latest that fit one search's
+   *  limit: the sub-agent's only added tools. The parent waits on the call, so its view can't change while the
+   *  sub-agent runs */
+  tools: ToolDefinition[];
 };
 
 /** workspaceId: normalized by the caller. onRelease: as for a new session */
@@ -806,4 +837,9 @@ function toClientItem(item: StoredItem): ClientItem {
     case "other":
       return { id, kind: item.kind };
   }
+}
+
+/** The tools added to a view, in the order they were added. */
+function addedTools(view: ModelRequestItem[]): ToolDefinition[] {
+  return view.flatMap((item) => (item.kind === "added_tools" ? item.content.tools : []));
 }

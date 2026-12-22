@@ -16,13 +16,15 @@ export function listBuiltInTools(kind: SessionKind): ToolDefinition[] {
   return [...TOOLS.values()].filter((tool) => offered(tool, kind)).map((tool) => tool.definition);
 }
 
-/** The definitions of the named tools Protege can run, in the order named; a name it doesn't know is left out.
- *  Learning picks tools by name, and their definitions come from here. */
-export function toolDefinitions(names: string[]): ToolDefinition[] {
-  return names.flatMap((name) => {
-    const tool = TOOLS.get(name);
-    return tool ? [tool.definition] : [];
-  });
+/** The tools this task needs that the view lacks, from the tools Protege can run. summary: the task summary.
+ *  knowledge: what the knowledge search just found, whose text may name tools as advice. toolsInView: the names
+ *  of the tools already added. Stays within context's MAX_ADDED_TOOLS_CHARS. Today a placeholder: no tools */
+export async function searchTools(_input: {
+  summary: string;
+  knowledge: string | null;
+  toolsInView: string[];
+}): Promise<ToolDefinition[]> {
+  return [];
 }
 
 /** Only interactive sessions ask the user. Sub-agents don't start sub-agents of their own. */

@@ -342,7 +342,8 @@ export type ItemBody =
   | { kind: "reminder"; content: { text: string }; metadata: { mode: Mode; tasks: Task[] } }
   | { kind: "knowledge"; content: { text: string }; metadata: { summary: string } }
   | { kind: "clear"; content: { text: string }; metadata: { cleared: number[]; trigger: ContextShrinkTrigger; estimateBefore: number } }
-  | { kind: "added_tools"; content: { tools: ToolDefinition[] }; metadata: { summary: string } }
+  /** summary: the task summary the tool search used; null for tools added without one, such as a sub-agent's */
+  | { kind: "added_tools"; content: { tools: ToolDefinition[] }; metadata: { summary: string | null } }
   | { kind: "other"; content: null; metadata: ResponseMetadata };
 
 export type NewItem = ItemBody & {

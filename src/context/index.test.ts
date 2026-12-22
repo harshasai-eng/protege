@@ -14,6 +14,7 @@ import {
   buildReminder,
   capToolOutput,
   estimateRequestTokens,
+  latestToolsWithinLimit,
   MAX_ADDED_TOOLS_CHARS,
   MAX_KNOWLEDGE_CHARS,
   MAX_TOOL_OUTPUT_CHARS,
@@ -251,6 +252,19 @@ test("a search result is over its limit past 50,000 characters, counting tools a
   expect(overSearchLimit(toolsOf(1))).toBe(false);
   expect(JSON.stringify(Array(1300).fill(tool)).length).toBeGreaterThan(MAX_ADDED_TOOLS_CHARS);
   expect(overSearchLimit(toolsOf(1300))).toBe(true);
+});
+
+test("tools gathered over several searches keep the latest that fit one search's limit, in order", () => {
+  const tool = (name: string) => ({ name, description: "d".repeat(9_000), parameters: {} });
+  const tools = ["a", "b", "c", "d", "e", "f", "g"].map(tool);
+
+  const kept = latestToolsWithinLimit(tools);
+
+  expect(kept.map((found) => found.name)).toEqual(["c", "d", "e", "f", "g"]);
+  expect(overSearchLimit({ kind: "added_tools", content: { tools: kept }, metadata: { summary: null } })).toBe(false);
+  expect(overSearchLimit({ kind: "added_tools", content: { tools: tools.slice(1) }, metadata: { summary: null } })).toBe(true);
+  expect(latestToolsWithinLimit(tools.slice(5))).toEqual(tools.slice(5));
+  expect(latestToolsWithinLimit([])).toEqual([]);
 });
 
 test("the task summary asks the same request with its own instruction, and gives back the text", async () => {

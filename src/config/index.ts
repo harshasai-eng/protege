@@ -33,8 +33,10 @@ export function homeFolder(): string {
 }
 
 const ConfigSchema = z.strictObject({
-  /** on: during a run, use what Protege has learned about the task, and the tools for it */
-  learning: z.enum(["off", "on"]).default("off"),
+  /** on: a run starts by finding what Protege has learned that the task needs */
+  knowledge: z.enum(["off", "on"]).default("off"),
+  /** on: a run starts by searching for the tools the task needs */
+  tool_search: z.enum(["off", "on"]).default("off"),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
@@ -91,7 +93,8 @@ export async function prepareApiKeyFile(home: string): Promise<void> {
 }
 
 const CONFIG_TEMPLATE = `# Protege settings. Restart protege after changing them.
-learning: off   # off or on: use what Protege has learned about the task, and the tools for it
+knowledge: off     # off or on: use what Protege has learned about the task
+tool_search: off   # off or on: search for the tools the task needs
 `;
 
 /** Creates the home's protege.yaml with every setting at its default, to see and change.

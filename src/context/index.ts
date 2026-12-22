@@ -17,7 +17,7 @@ import {
   type ModelRequest,
   type ModelRequestItem,
 } from "../provider/index.ts";
-import { artifactName, type ItemBody, type ModelResponseInfo, type StoredItem } from "../storage/index.ts";
+import { artifactName, type ItemBody, type ModelResponseInfo, type StoredItem, type ToolDefinition } from "../storage/index.ts";
 
 /** What the model can still see: after the latest compaction, what it kept, then the compaction, then
  *  everything since, in saved order. Nothing older is read again, so it needn't be loaded or kept.
@@ -195,6 +195,24 @@ export function overSearchLimit(item: ItemBody): boolean {
     default:
       return false;
   }
+}
+
+/** The most recently added of these tools that fit within MAX_ADDED_TOOLS_CHARS together, in their order.
+ *  For tools gathered over several searches, such as a sub-agent's from its parent: each search kept its own
+ *  result within the limit, but together they can pass it. */
+export function latestToolsWithinLimit(tools: ToolDefinition[]): ToolDefinition[] {
+  // Counted as overSearchLimit counts them: the JSON array's brackets, each tool, and the commas between.
+  let chars = 2;
+  let start = tools.length;
+
+  while (start > 0) {
+    const next = chars + JSON.stringify(tools[start - 1]).length + (start < tools.length ? 1 : 0);
+    if (next > MAX_ADDED_TOOLS_CHARS) break;
+    chars = next;
+    start -= 1;
+  }
+
+  return tools.slice(start);
 }
 
 export type ContextSummary = {
