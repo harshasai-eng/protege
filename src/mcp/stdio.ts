@@ -2,8 +2,10 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ReadBuffer, serializeMessage, type JSONRPCMessage, type Transport } from "@modelcontextprotocol/client";
 
-/** How much of a server's stderr is kept: its last lines, which usually say why it failed. */
-const STDERR_TAIL_CHARS = 2_000;
+/** How much of a server's stderr is kept, and how many of its last lines the user is shown: the end is where a
+ *  server usually says why it failed. */
+const STDERR_TAIL_CHARS = 1_000;
+const STDERR_TAIL_LINES = 3;
 
 /** The most of one message the SDK's ReadBuffer holds before it throws, its default. */
 const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
@@ -25,6 +27,7 @@ export class StdioTransport implements Transport {
   readonly #buffer = new ReadBuffer();
   #child: ChildProcess | undefined;
   #stderr = "";
+  #stderrCut = false;
   #stopping: Promise<void> | undefined;
   #broken: Error | undefined;
   #exited = false;
@@ -33,14 +36,26 @@ export class StdioTransport implements Transport {
     this.#command = command;
   }
 
-  /** The end of what the server wrote to stderr, trimmed. */
+  /** The last few non-blank lines the server wrote to stderr. A line whose start was dropped is left out. */
   get stderrTail(): string {
-    return this.#stderr.trim();
+    const lines = this.#stderr.split("\n");
+    if (this.#stderrCut) lines.shift();
+
+    return lines
+      .map((line) => line.trimEnd())
+      .filter((line) => line !== "")
+      .slice(-STDERR_TAIL_LINES)
+      .join("\n");
   }
 
   /** Why the transport stopped the server itself, if it did: its output could no longer be trusted. */
   get broken(): Error | undefined {
     return this.#broken;
+  }
+
+  /** True once the server's process has ended, whether by itself or because it was stopped. */
+  get exited(): boolean {
+    return this.#exited;
   }
 
   /** True once the server has exited or is being stopped: nothing more can be sent to it. */
@@ -92,7 +107,9 @@ export class StdioTransport implements Transport {
       child.stdout.on("error", (error) => this.#break(error));
 
       child.stderr.on("data", (chunk: Buffer) => {
-        this.#stderr = (this.#stderr + chunk.toString("utf8")).slice(-STDERR_TAIL_CHARS);
+        const all = this.#stderr + chunk.toString("utf8");
+        this.#stderrCut ||= all.length > STDERR_TAIL_CHARS;
+        this.#stderr = all.slice(-STDERR_TAIL_CHARS);
       });
 
       // A server that has exited can't be written to; its close says so.

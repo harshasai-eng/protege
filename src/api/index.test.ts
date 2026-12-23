@@ -171,8 +171,8 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
 
         // In order: the config's, the variables', the servers', then what didn't fit, by server.
         expect(session.info.notices).toEqual([
-          expect.stringMatching(/^MCP server wrong was left out: /),
-          `MCP server github wasn't started: PROTEGE_TEST_TOKEN isn't set. Put it in ${join(paths.home, ".env")} after PROTEGE_TEST_TOKEN=, or set it in your environment.`,
+          expect.stringMatching(/^MCP server wrong didn't start: /),
+          `MCP server github didn't start: PROTEGE_TEST_TOKEN isn't set. Put it in ${join(paths.home, ".env")} after PROTEGE_TEST_TOKEN=, or set it in your environment.`,
           expect.stringMatching(/^MCP server broken didn't start: /),
           "1 MCP tool didn't fit and isn't available: large (1).",
         ]);

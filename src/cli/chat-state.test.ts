@@ -69,13 +69,13 @@ test("only what's for you is printed: messages, replies, recalled knowledge, sum
 });
 
 test("the engine's notices show under the header, and later notices keep keys of their own", () => {
-  const opened = openChat({ ...info, notices: ["MCP server github wasn't started", "MCP server notes wasn't started"] });
+  const opened = openChat({ ...info, notices: ["MCP server github didn't start", "MCP server notes didn't start"] });
   const later = chatReducer(opened, { type: "notice", text: "Unknown command: /mode" });
 
   expect(later.entries).toEqual([
     { key: "header", kind: "header" },
-    { key: "notice:0", kind: "notice", text: "MCP server github wasn't started" },
-    { key: "notice:1", kind: "notice", text: "MCP server notes wasn't started" },
+    { key: "notice:0", kind: "notice", text: "MCP server github didn't start" },
+    { key: "notice:1", kind: "notice", text: "MCP server notes didn't start" },
     { key: "notice:2", kind: "notice", text: "Unknown command: /mode" },
   ]);
 });

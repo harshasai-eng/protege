@@ -138,7 +138,7 @@ function readMcpServers(document: Document): Pick<Config, "mcpServers" | "mcpPro
       // A misspelled setting also leaves a required one missing; name the misspelling, the actual mistake.
       const issue = entry.error.issues.find((found) => found.code === "unrecognized_keys") ?? entry.error.issues[0]!;
       const where = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
-      mcpProblems.push(`MCP server ${name} was left out: ${where}${issue.message}`);
+      mcpProblems.push(`MCP server ${name} didn't start: ${where}${issue.message}`);
       continue;
     }
 
@@ -197,13 +197,13 @@ export async function loadApiKey(home: string): Promise<LoadResult<string>> {
   };
 }
 
-/** The values of a server's variables, or, for the user, why it wasn't started: a variable isn't set, or the
+/** The values of a server's variables, or, for the user, why it didn't start: a variable isn't set, or the
  *  .env can't be read. Looked up as the API key is */
 export async function loadServerEnv(home: string, server: McpServerConfig): Promise<LoadResult<Record<string, string>>> {
   const values = await loadEnvValues(home, server.env);
 
   if (!values.ok) {
-    return { ok: false, problem: `MCP server ${server.name} wasn't started: ${values.problem}` };
+    return { ok: false, problem: `MCP server ${server.name} didn't start: ${values.problem}` };
   }
 
   // Naming the first is enough: setting it leads to the next.
@@ -212,7 +212,7 @@ export async function loadServerEnv(home: string, server: McpServerConfig): Prom
   if (unset) {
     return {
       ok: false,
-      problem: `MCP server ${server.name} wasn't started: ${unset} isn't set. Put it in ${join(home, ".env")} after ${unset}=, or set it in your environment.`,
+      problem: `MCP server ${server.name} didn't start: ${unset} isn't set. Put it in ${join(home, ".env")} after ${unset}=, or set it in your environment.`,
     };
   }
 

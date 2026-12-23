@@ -95,7 +95,7 @@ test("a server's tools, across its pages, become the catalog", async () => {
   expect(await servers.ready()).toEqual({ catalog: notesTools, problems: [] });
 });
 
-test("a server that fails is left out with why and its last stderr, in config order, and the others start", async () => {
+test("a server that fails is left out with why and its last 3 lines of stderr, in config order, and the others start", async () => {
   const servers = start([
     testServer("broken", "fail"),
     testServer("notes", "tools"),
@@ -106,9 +106,23 @@ test("a server that fails is left out with why and its last stderr, in config or
 
   expect(catalog).toEqual(notesTools);
   expect(problems).toEqual([
-    expect.stringMatching(/^MCP server broken didn't start: .+\nStarting test-server\nMissing TEST_TOKEN$/),
-    expect.stringMatching(/^MCP server missing didn't start: .*ENOENT/),
+    "MCP server broken didn't start: it exited before answering\nReading settings\nMissing TEST_TOKEN\nExiting",
+    "MCP server missing didn't start: protege-no-such-command wasn't found. Check that it's installed and on your PATH.",
   ]);
+});
+
+test("a stderr line cut off at the start of what's kept isn't shown", async () => {
+  const servers = start([testServer("broken", "fail-long")]);
+
+  expect((await servers.ready()).problems).toEqual(["MCP server broken didn't start: it exited before answering\nMissing TEST_TOKEN"]);
+});
+
+test("a server that's still running when it fails is reported with its error, not as having exited", async () => {
+  const { env, pid } = pidFile("locked");
+  const servers = start([testServer("locked", "list-fails", env)]);
+
+  expect((await servers.ready()).problems).toEqual(["MCP server locked didn't start: Tools are locked"]);
+  await expectGone(await pid());
 });
 
 test("a server that never answers is stopped at the deadline", async () => {
@@ -202,7 +216,7 @@ test("the tool's own error and the server's error are failed with their text, an
     error: "failed",
   });
   expect(await servers.call("mcp__notes__nothing", {}, running)).toEqual({
-    output: "No MCP tool named mcp__notes__nothing.",
+    output: "There is no tool named mcp__notes__nothing in this session. If the task needs it, say so.",
     image: null,
     error: "failed",
   });
@@ -245,10 +259,10 @@ test("a cancel is passed on as a throw, not a timeout, and the server is told to
   await told();
 });
 
-test("a server that crashes mid-call is stopped with its stderr, and later calls say so at once", async () => {
+test("a server that crashes mid-call is stopped, without its stderr, and later calls say so at once", async () => {
   const servers = start([testServer("notes", "calls")]);
   const stopped = {
-    output: "MCP server notes stopped, so its tools are unavailable until Protege restarts.\nLost the database",
+    output: "MCP server notes stopped, so its tools aren't available until Protege restarts.",
     image: null,
     error: "failed",
   };
@@ -261,7 +275,7 @@ test("a server that sends a message too big to hold mid-call is stopped, says wh
   const servers = start([testServer("notes", "calls")]);
 
   expect((await servers.call("mcp__notes__flood", {}, running)).output).toBe(
-    "MCP server notes stopped (it sent a message over 10 MB), so its tools are unavailable until Protege restarts.",
+    "MCP server notes stopped (it sent a message over 10 MB), so its tools aren't available until Protege restarts.",
   );
 });
 
@@ -271,7 +285,7 @@ test("a call after close says the server stopped", async () => {
   await servers.close();
 
   expect(await servers.call("mcp__notes__echo_args", {}, running)).toEqual({
-    output: "MCP server notes stopped, so its tools are unavailable until Protege restarts.",
+    output: "MCP server notes stopped, so its tools aren't available until Protege restarts.",
     image: null,
     error: "failed",
   });

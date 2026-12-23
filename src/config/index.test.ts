@@ -192,11 +192,11 @@ describe("loadConfig", () => {
         ...defaults,
         mcpServers: [{ name: "github", command: "npx", args: [], env: [] }],
         mcpProblems: [
-          expect.stringMatching(/^MCP server typo was left out: .*comand/),
-          expect.stringMatching(/^MCP server no_command was left out: command: /),
-          expect.stringMatching(/^MCP server numeric was left out: args\.1: /),
-          "MCP server bad_env was left out: env.0: Expected a variable name",
-          expect.stringMatching(/^MCP server empty was left out: /),
+          expect.stringMatching(/^MCP server typo didn't start: .*comand/),
+          expect.stringMatching(/^MCP server no_command didn't start: command: /),
+          expect.stringMatching(/^MCP server numeric didn't start: args\.1: /),
+          "MCP server bad_env didn't start: env.0: Expected a variable name",
+          expect.stringMatching(/^MCP server empty didn't start: /),
           "An MCP server needs a name, so one entry was left out",
         ],
       },
@@ -389,7 +389,7 @@ describe("loadServerEnv", () => {
 
     expect(await loadServerEnv(home, github)).toEqual({
       ok: false,
-      problem: `MCP server github wasn't started: GITHUB_TOKEN isn't set. Put it in ${join(home, ".env")} after GITHUB_TOKEN=, or set it in your environment.`,
+      problem: `MCP server github didn't start: GITHUB_TOKEN isn't set. Put it in ${join(home, ".env")} after GITHUB_TOKEN=, or set it in your environment.`,
     });
   });
 
@@ -398,7 +398,7 @@ describe("loadServerEnv", () => {
 
     expect(await loadServerEnv(home, github)).toEqual({
       ok: false,
-      problem: `MCP server github wasn't started: Cannot read ${join(home, ".env")}. Check file permissions.`,
+      problem: `MCP server github didn't start: Cannot read ${join(home, ".env")}. Check file permissions.`,
     });
   });
 });

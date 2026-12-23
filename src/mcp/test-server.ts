@@ -136,8 +136,23 @@ switch (process.argv[2]) {
 
   // Says why on stderr, then exits before the handshake. Written synchronously so exiting can't lose it.
   case "fail":
-    writeSync(2, "Starting test-server\nMissing TEST_TOKEN\n");
+    writeSync(2, "Starting test-server\nReading settings\n\nMissing TEST_TOKEN\nExiting\n");
     process.exit(1);
+
+  // Writes one line longer than the client keeps before saying why, then exits before the handshake.
+  case "fail-long":
+    writeSync(2, `${"x".repeat(1_500)}\nMissing TEST_TOKEN\n`);
+    process.exit(1);
+
+  // Starts, but answers the tool list with an error, and stays alive.
+  case "list-fails": {
+    const server = new Server({ name: "test-server", version: "1.0.0" }, { capabilities: { tools: {} } });
+    server.setRequestHandler("tools/list", () => {
+      throw new Error("Tools are locked");
+    });
+    await server.connect(new StdioServerTransport());
+    break;
+  }
 
   // Writes more than a client holds of one message, with no newline, and stays alive.
   case "flood":

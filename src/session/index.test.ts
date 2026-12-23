@@ -1553,7 +1553,7 @@ test("a sub-agent gets the engine's tools through its parent", async () => {
 test("a session's info carries the engine's notices", async () => {
   const domain = await storage.findDomain("Work");
   if (!domain) throw new Error("domain was not saved");
-  const notices = ["MCP server github wasn't started: GITHUB_TOKEN isn't set."];
+  const notices = ["MCP server github didn't start: GITHUB_TOKEN isn't set."];
 
   const session = createLiveSession({ ...deps(model(text("Hi"))), notices }, { domain, workspaceId: home, kind: "interactive" });
 

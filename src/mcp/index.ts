@@ -64,8 +64,9 @@ export function startServers(servers: McpServerStart[], options: { version: stri
       const { routes, connected } = await settled;
       const route = routes.get(name);
 
+      // tools checks names first, so this is only a guard. Its text is noSuchTool's, which mcp can't import.
       if (!route) {
-        return { output: `No MCP tool named ${name}.`, image: null, error: "failed" };
+        return { output: `There is no tool named ${name} in this session. If the task needs it, say so.`, image: null, error: "failed" };
       }
 
       return callTool(route, connected.get(route.server)!, args, signal, callMs);
@@ -79,7 +80,7 @@ export function startServers(servers: McpServerStart[], options: { version: stri
 }
 
 /** Spawns, connects and lists the tools, all within startMs. A server that fails is stopped, and its problem
- *  ends with the last of its stderr, which is where servers say why */
+ *  ends with the last lines of its stderr, which is where servers say why */
 function startServer(server: McpServerStart, version: string, startMs: number): { transport: StdioTransport; started: Promise<Started> } {
   const transport = new StdioTransport({ command: server.command, args: server.args, env: { ...getDefaultEnvironment(), ...server.env } });
   const client = new Client({ name: "protege", version });
@@ -94,15 +95,30 @@ function startServer(server: McpServerStart, version: string, startMs: number): 
       const { tools } = await client.listTools(undefined, { signal: deadline });
       return { ok: true, server: server.name, tools, connected: { client, transport } };
     } catch (error) {
+      // Read before closing, which ends the process too.
+      const reason = deadline.aborted ? `no answer within ${startMs / 1000} s` : startFailure(error, transport, server.command);
       await transport.close().catch(() => {});
-      // A server the transport stopped for its output says why better than the closed connection it caused.
-      const reason = deadline.aborted ? `no answer within ${startMs / 1000} s` : errorMessage(transport.broken ?? error);
       const tail = transport.stderrTail;
       return { ok: false, problem: `MCP server ${server.name} didn't start: ${reason}${tail ? `\n${tail}` : ""}` };
     }
   })();
 
   return { transport, started };
+}
+
+/** Why a server didn't start, in plain words for its two common causes. */
+function startFailure(error: unknown, transport: StdioTransport, command: string): string {
+  // A server the transport stopped for its output says why better than the closed connection it caused.
+  if (transport.broken) return transport.broken.message;
+
+  if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+    return `${command} wasn't found. Check that it's installed and on your PATH.`;
+  }
+
+  // The SDK's own words for this are "Connection closed".
+  if (transport.exited) return "it exited before answering";
+
+  return errorMessage(error);
 }
 
 /** The SDK times the call, and tells the server to stop when time runs out or the run is cancelled. */
@@ -152,12 +168,11 @@ async function callTool(
   }
 }
 
-/** Why a server's tools no longer work. The end of its stderr is where a server says why; a stream the
- *  transport stopped trusting is the one cause it can't explain */
+/** Why a server's tools no longer work, for the model. Its stderr isn't included: the model can't act on it, and
+ *  a server may print what it shouldn't there */
 function stoppedText(server: string, transport: StdioTransport): string {
   const why = transport.broken ? ` (${transport.broken.message})` : "";
-  const tail = transport.stderrTail;
-  return `MCP server ${server} stopped${why}, so its tools are unavailable until Protege restarts.${tail ? `\n${tail}` : ""}`;
+  return `MCP server ${server} stopped${why}, so its tools aren't available until Protege restarts.`;
 }
 
 function errorMessage(error: unknown): string {
