@@ -1,7 +1,8 @@
 import { Box, Text } from "ink";
 import type { Entry } from "./chat-state.ts";
-import { OUTPUT_LINES, preview, toTerminal } from "./format.ts";
-import { Wordmark, WORDMARK_MIN_COLUMNS } from "./wordmark.tsx";
+import { nameLines, OUTPUT_LINES, preview } from "./format.ts";
+import { Header } from "./header.tsx";
+import { toTerminal } from "./markdown.ts";
 
 /** One finished entry. `spaced` puts a blank line before it; consecutive tool calls stay together. */
 export function EntryView({ entry, spaced, columns, band }: { entry: Entry; spaced: boolean; columns: number; band?: string }) {
@@ -11,16 +12,10 @@ export function EntryView({ entry, spaced, columns, band }: { entry: Entry; spac
 function content(entry: Entry, columns: number, band?: string) {
   switch (entry.kind) {
     case "header":
+      // The welcome screen's, in the same place, so opening a session moves nothing.
       return (
-        // Laid out like the top of the welcome screen it replaces, so the wordmark doesn't move.
-        <Box flexDirection="column" marginTop={1} rowGap={1}>
-          <Wordmark plain={columns < WORDMARK_MIN_COLUMNS} animate={false} />
-          <Text>
-            <Text bold color="cyan">
-              {entry.domain}
-            </Text>
-            <Text dimColor> · {entry.folder}</Text>
-          </Text>
+        <Box marginTop={1}>
+          <Header columns={columns} animate={false} />
         </Box>
       );
     case "earlier":
@@ -44,57 +39,62 @@ function content(entry: Entry, columns: number, band?: string) {
     case "summarized":
       return <Text dimColor>(earlier conversation summarized)</Text>;
     case "knowledge":
-      return <KnowledgeView text={entry.text} />;
+      return <GainedView title="Learned from past work" text={entry.text} />;
     case "added_tools":
-      // One line however many: with MCP servers it can be dozens.
       return (
-        <Text dimColor wrap="truncate-end">
-          Added {entry.tools.length === 1 ? "1 tool" : `${entry.tools.length} tools`}: {entry.tools.join(", ")}
-        </Text>
+        <GainedView
+          title={`Added ${entry.tools.length === 1 ? "1 tool" : `${entry.tools.length} tools`}`}
+          // With MCP servers it can be dozens, so they fill the lines shown, leaving room for the indent and "… more".
+          text={nameLines(entry.tools, columns - CALL_INDENT - DETAIL_INDENT.length - MORE.length)}
+        />
       );
     case "notice":
       return <Text color="yellow">{entry.text}</Text>;
   }
 }
 
-/** How far tool calls, running or finished, sit in from the left edge, so replies stand out. */
+/** How far what Protege does on the way to a reply sits in from the left edge, so replies stand out: its tool
+ *  calls, running or finished, and what it gains for the task. */
 export const CALL_INDENT = 2;
+const DETAIL_INDENT = "    ";
+const MORE = " … more";
 
 /** A finished tool call: ✓ or ✗ and its title, then the first lines of its output. */
 function CallView({ title, output, failed }: { title: string; output: string; failed: boolean }) {
-  const { lines, more } = preview(output, OUTPUT_LINES);
-
   return (
     <Box flexDirection="column" paddingLeft={CALL_INDENT}>
       <Text>
         <Text color={failed ? "red" : "green"}>{failed ? "✗ " : "✓ "}</Text>
         {title}
       </Text>
-      {lines.map((line, index) => (
-        <Text key={index} color={failed ? "red" : undefined} dimColor={!failed} wrap="truncate">
-          {"    "}
-          {line}
-          {more && index === lines.length - 1 ? " … more" : ""}
-        </Text>
-      ))}
+      <FirstLines text={output} failed={failed} />
     </Box>
   );
 }
 
-/** What Protege recalled from past sessions, as the model reads it: the first lines, dimmed. */
-function KnowledgeView({ text }: { text: string }) {
-  const { lines, more } = preview(text, OUTPUT_LINES);
-
+/** What Protege gained for the task, knowledge from past sessions or more tools: a title, then the first lines. */
+function GainedView({ title, text }: { title: string; text: string }) {
   return (
-    <Box flexDirection="column">
-      {lines.map((line, index) => (
-        <Text key={index} dimColor wrap="truncate">
-          {line}
-          {more && index === lines.length - 1 ? " … more" : ""}
-        </Text>
-      ))}
+    <Box flexDirection="column" paddingLeft={CALL_INDENT}>
+      <Text>
+        <Text color="magenta">◆ </Text>
+        {title}
+      </Text>
+      <FirstLines text={text} />
     </Box>
   );
+}
+
+function FirstLines({ text, failed = false }: { text: string; failed?: boolean }) {
+  const { lines, more } = preview(text, OUTPUT_LINES);
+
+  return lines.map((line, index) => (
+    <Text key={index} color={failed ? "red" : undefined} dimColor={!failed} wrap="truncate">
+      {DETAIL_INDENT}
+      {line}
+      {more && index === lines.length - 1 ? MORE : ""}
+    </Text>
+  ));
 }
 
 /** Whether an entry gets a blank line before it: all but the first, except a call that follows a call. */

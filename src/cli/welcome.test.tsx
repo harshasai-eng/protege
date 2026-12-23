@@ -163,8 +163,8 @@ test("on first launch it explains domains and asks for one, with nowhere to go b
 });
 
 test("the list shrinks to fit a short window, and never disappears", () => {
-  expect(listSize(50, false)).toBe(8);
-  expect(listSize(24, false)).toBe(6);
-  expect(listSize(21, true)).toBe(7);
-  expect(listSize(5, true)).toBe(1);
+  expect(listSize(50)).toBe(8);
+  expect(listSize(24)).toBe(8);
+  expect(listSize(20)).toBe(5);
+  expect(listSize(5)).toBe(1);
 });

@@ -3,8 +3,8 @@ import { Box, Text, useApp, useInput, useWindowSize } from "ink";
 import { useEffect, useState } from "react";
 import { ApiError, type Domain, type Engine, type Session, type SessionSummary } from "../api/index.ts";
 import { homeRelative, sessionRows } from "./format.ts";
+import { Header } from "./header.tsx";
 import { ListPicker } from "./list-picker.tsx";
-import { Wordmark, WORDMARK_MIN_COLUMNS } from "./wordmark.tsx";
 
 type Step =
   | { kind: "loading" }
@@ -17,16 +17,14 @@ type Step =
 
 const NEW = "new";
 
-/** Below this many rows the wordmark is plain letters, leaving the room to the list. */
-const WORDMARK_MIN_ROWS = 22;
 const LIST_ROWS = 8;
+/** Rows for everything but the list: the header, heading, "New", more lines, hint, an error, the gaps, and one spare. */
+const OTHER_ROWS = 15;
 
 /** How many list rows fit: up to 8. Ink clears the whole window when the live area fills it, so this screen
  *  always stays at least a row shorter. */
-export function listSize(rows: number, plain: boolean): number {
-  // The spare row, and everything but the list: the wordmark, tagline, heading, "New", more lines, hint, an error and the gaps.
-  const taken = plain ? 14 : 18;
-  return Math.max(1, Math.min(LIST_ROWS, rows - taken));
+export function listSize(rows: number): number {
+  return Math.max(1, Math.min(LIST_ROWS, rows - OTHER_ROWS));
 }
 
 type WelcomeProps = {
@@ -36,15 +34,14 @@ type WelcomeProps = {
   onOpen: (session: Session) => void;
 };
 
-/** The launch screen, printed below the shell prompt: the wordmark, then a session to resume or a domain for a new one. */
+/** The launch screen, printed below the shell prompt: the header, then a session to resume or a domain for a new one. */
 export function Welcome({ engine, workspaceId, animate, onOpen }: WelcomeProps) {
   const { exit } = useApp();
   const { columns, rows } = useWindowSize();
   const [step, setStep] = useState<Step>({ kind: "loading" });
   const [error, setError] = useState<string | null>(null);
 
-  const plain = columns < WORDMARK_MIN_COLUMNS || rows < WORDMARK_MIN_ROWS;
-  const size = listSize(rows, plain);
+  const size = listSize(rows);
 
   // Anything this screen can't explain ends Protege; main prints it.
   function fail(cause: unknown) {
@@ -112,10 +109,7 @@ export function Welcome({ engine, workspaceId, animate, onOpen }: WelcomeProps) 
 
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Wordmark plain={plain} animate={animate} />
-      <Box marginTop={1}>
-        <Text>Learns how you work, then does it with you</Text>
-      </Box>
+      <Header columns={columns} animate={animate} />
       {step.kind !== "loading" && (
         <Box flexDirection="column" marginTop={2}>
           {stepView(step)}

@@ -1,5 +1,3 @@
-import { Marked } from "marked";
-import { markedTerminal } from "marked-terminal";
 import { homedir } from "node:os";
 import type { Mode, RunStopReason, SessionSummary } from "../api/index.ts";
 import type { ListRow } from "./list-picker.tsx";
@@ -52,6 +50,13 @@ export function homeRelative(path: string, home = homedir()): string {
   return path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
 }
 
+/** A folder in at most `room` columns, cut at the start since its end says more: "…/clients/acme". null when there's
+ *  too little room for it to mean anything. */
+export function fitFolder(folder: string, room: number): string | null {
+  if (folder.length <= room) return folder;
+  return room < 12 ? null : `…${folder.slice(folder.length - room + 1)}`;
+}
+
 /** The first lines of a text and whether there are more. */
 export function preview(text: string, lines: number): { lines: string[]; more: boolean } {
   const trimmed = text.replace(/\n+$/, "");
@@ -60,15 +65,24 @@ export function preview(text: string, lines: number): { lines: string[]; more: b
   return { lines: all.slice(0, lines), more: all.length > lines };
 }
 
+/** Names separated by commas, on lines of at most `width`. A name is never split. */
+export function nameLines(names: string[], width: number): string {
+  const lines = [""];
+
+  names.forEach((name, index) => {
+    const text = index < names.length - 1 ? `${name},` : name;
+    const line = lines[lines.length - 1] ?? "";
+    if (line === "") lines[lines.length - 1] = text;
+    else if (line.length + 1 + text.length <= width) lines[lines.length - 1] = `${line} ${text}`;
+    else lines.push(text);
+  });
+
+  return lines.join("\n");
+}
+
 /** How many output lines a finished tool call shows, and how many detail lines an approval shows. */
 export const OUTPUT_LINES = 2;
 export const DETAIL_LINES = 4;
-
-/** Markdown as terminal text, wrapped to the width. */
-export function toTerminal(markdown: string, width: number): string {
-  const renderer = new Marked(markedTerminal({ width, reflowText: true, showSectionPrefix: false, tab: 2 }));
-  return (renderer.parse(markdown, { async: false }) as string).trimEnd();
-}
 
 /** Shift+Tab's order: Ask → Auto → Plan → Ask. */
 export function nextMode(mode: Mode): Mode {

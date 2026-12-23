@@ -3,7 +3,7 @@ import { Box, Static, Text, useApp, useInput, useWindowSize } from "ink";
 import { useEffect, useReducer, useState } from "react";
 import { ApiError, type Mode, type Session, type SessionOutcome, type Task, type UserAnswer } from "../api/index.ts";
 import { chatReducer, openChat } from "./chat-state.ts";
-import { modeColor, modeName, nextMode } from "./format.ts";
+import { fitFolder, modeColor, modeName, nextMode } from "./format.ts";
 import { FinishPrompt, RequestPrompt } from "./prompts.tsx";
 import { Spinner } from "./spinner.tsx";
 import { CALL_INDENT, EntryView, isSpaced } from "./transcript.tsx";
@@ -16,7 +16,7 @@ export const EXIT_WARNING_MS = 2000;
 export function Chat({ session, folder, band }: { session: Session; folder: string; band?: string }) {
   const { exit } = useApp();
   const { columns } = useWindowSize();
-  const [state, dispatch] = useReducer(chatReducer, undefined, () => openChat(session.info, folder));
+  const [state, dispatch] = useReducer(chatReducer, undefined, () => openChat(session.info));
   const [draft, setDraft] = useState("");
   // The input owns its text; remounting it (a new key) is how we set or clear it.
   const [inputKey, setInputKey] = useState(0);
@@ -165,18 +165,30 @@ export function Chat({ session, folder, band }: { session: Session; folder: stri
         </>
       )}
       <Rule columns={columns} />
-      <Footer mode={state.mode} domain={session.info.domain} warning={warning} columns={columns} />
+      <Footer mode={state.mode} domain={session.info.domain} folder={folder} warning={warning} columns={columns} />
     </>
   );
 }
 
-/** The mode, or the Ctrl-C warning, on the left; the domain and the commands on the right. The header scrolls
- *  away, so this is where the domain stays visible. A long one is cut, never the rest. */
-function Footer({ mode, domain, warning, columns }: { mode: Mode; domain: string; warning: boolean; columns: number }) {
+const MODE_HINT = " · shift+tab to change";
+const COMMANDS = " · /finish · /exit";
+const FOOTER_GAP = 2;
+/** A domain cut shorter than this says too little to be worth the commands beside it. */
+const DOMAIN_MIN_COLUMNS = 12;
+
+/** The mode, or the Ctrl-C warning, on the left; the domain, the folder and the commands on the right. This is the
+ *  only place the chat says where it's working. Short of room, the folder is cut and then goes, then the domain is cut, then the
+ *  commands go. */
+export function Footer(props: { mode: Mode; domain: string; folder: string; warning: boolean; columns: number }) {
+  const { mode, domain, warning, columns } = props;
   const color = modeColor(mode);
+  // Measured with the longest mode, so changing modes doesn't change the folder.
+  const room = columns - `Auto mode${MODE_HINT}`.length - FOOTER_GAP;
+  const folder = fitFolder(props.folder, room - `${domain} · ${COMMANDS}`.length);
+  const commands = room - COMMANDS.length >= Math.min(domain.length, DOMAIN_MIN_COLUMNS);
 
   return (
-    <Box width={columns} justifyContent="space-between" columnGap={2}>
+    <Box width={columns} justifyContent="space-between" columnGap={FOOTER_GAP}>
       <Box flexShrink={0}>
         {warning ? (
           <Text color="yellow">Press Ctrl-C again to exit</Text>
@@ -185,14 +197,17 @@ function Footer({ mode, domain, warning, columns }: { mode: Mode; domain: string
             <Text color={color} bold={color !== undefined} dimColor={color === undefined}>
               {modeName(mode)} mode
             </Text>
-            <Text dimColor> · shift+tab to change</Text>
+            <Text dimColor>{MODE_HINT}</Text>
           </Text>
         )}
       </Box>
       <Box>
         <Text wrap="truncate-end">{domain}</Text>
         <Box flexShrink={0}>
-          <Text dimColor> · /finish · /exit</Text>
+          <Text>
+            {folder !== null && ` · ${folder}`}
+            {commands && <Text dimColor>{COMMANDS}</Text>}
+          </Text>
         </Box>
       </Box>
     </Box>

@@ -5,7 +5,7 @@ import { chatReducer, historyEntries, openChat, type ChatState } from "./chat-st
 const info: SessionInfo = { id: "s1", domain: "Finance", mode: "ask", tasks: [], items: [], notices: [] };
 
 function running(): ChatState {
-  return chatReducer(openChat(info, "~/books"), { type: "started", at: 0 });
+  return chatReducer(openChat(info), { type: "started", at: 0 });
 }
 
 function apply(state: ChatState, ...events: RunEvent[]): ChatState {
@@ -69,11 +69,11 @@ test("only what's for you is printed: messages, replies, recalled knowledge, sum
 });
 
 test("the engine's notices show under the header, and later notices keep keys of their own", () => {
-  const opened = openChat({ ...info, notices: ["MCP server github wasn't started", "MCP server notes wasn't started"] }, "~/books");
+  const opened = openChat({ ...info, notices: ["MCP server github wasn't started", "MCP server notes wasn't started"] });
   const later = chatReducer(opened, { type: "notice", text: "Unknown command: /mode" });
 
   expect(later.entries).toEqual([
-    { key: "header", kind: "header", domain: "Finance", folder: "~/books" },
+    { key: "header", kind: "header" },
     { key: "notice:0", kind: "notice", text: "MCP server github wasn't started" },
     { key: "notice:1", kind: "notice", text: "MCP server notes wasn't started" },
     { key: "notice:2", kind: "notice", text: "Unknown command: /mode" },

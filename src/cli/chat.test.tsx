@@ -2,9 +2,9 @@ import { render } from "ink-testing-library";
 import { useEffect, type ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { ApiError, type RunEvent, type Session, type SessionInfo } from "../api/index.ts";
-import { Chat, EXIT_WARNING_MS } from "./chat.tsx";
+import { Chat, EXIT_WARNING_MS, Footer } from "./chat.tsx";
+import { NAME, TAGLINE } from "./header.tsx";
 import { keys, settle } from "./keys.ts";
-import { WORDMARK } from "./wordmark.tsx";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -83,8 +83,9 @@ test("a resumed session shows the header, its last run with the earlier count, a
   });
   const { screenText, lastFrame } = await chat(fake);
 
-  expect(screenText()).toContain(WORDMARK[0]?.trimEnd());
-  expect(screenText()).toContain("Finance · ~/books");
+  expect(screenText()).toContain(NAME[0]);
+  expect(screenText()).toContain(TAGLINE);
+  expect(lastFrame()).toContain("Finance · ~/books");
   expect(screenText()).toContain("(1 earlier message)");
   expect(screenText()).toContain("› Draft the entries");
   expect(screenText()).toContain("Drafted two of three.");
@@ -133,12 +134,12 @@ test("recalled knowledge shows its first lines, and added tools show by name", a
     { kind: "item", item: { id: 3, kind: "added_tools", tools: ["read_invoice", "post_journal"] } },
   );
 
-  expect(screenText()).toContain("Lesson two … more");
+  expect(screenText()).toMatch(/^  ◆ Learned from past work\n      Lesson one\n      Lesson two … more/m);
   expect(screenText()).not.toContain("Lesson three");
-  expect(screenText()).toContain("Added 2 tools: read_invoice, post_journal");
+  expect(screenText()).toMatch(/^  ◆ Added 2 tools\n      read_invoice, post_journal/m);
 });
 
-test("many added tools stay on one line, cut to the terminal's width", async () => {
+test("many added tools fill two lines at most, without splitting a name", async () => {
   const fake = fakeSession();
   const { press, screenText } = await chat(fake);
   const tools = Array.from({ length: 40 }, (_, n) => `mcp__github__tool_${n}`);
@@ -146,8 +147,7 @@ test("many added tools stay on one line, cut to the terminal's width", async () 
   await press("Go", keys.enter);
   await fake.emit({ kind: "item", item: { id: 2, kind: "added_tools", tools } });
 
-  const line = screenText().split("\n").find((row) => row.includes("Added 40 tools"));
-  expect(line).toMatch(/^Added 40 tools: mcp__github__tool_0, .*…$/);
+  expect(screenText()).toMatch(/^  ◆ Added 40 tools\n      mcp__github__tool_0, .*tool_\d+,\n      mcp__github__tool_\d+, .*tool_\d+, … more$/m);
   expect(screenText()).not.toContain("mcp__github__tool_39");
 });
 
@@ -196,12 +196,22 @@ test("Shift+Tab changes the mode, and the footer shows it", async () => {
   expect(lastFrame()).toContain("Auto mode");
 });
 
-test("the footer keeps the domain in view, and cuts a long one to stay on one line", async () => {
+test("the footer keeps the domain and folder in view, and stays on one line when the domain is long", async () => {
   const short = await chat(fakeSession());
-  expect(short.lastFrame()).toMatch(/Finance · \/finish · \/exit$/);
+  expect(short.lastFrame()).toMatch(/Finance · ~\/books · \/finish · \/exit$/);
 
   const long = await chat(fakeSession({ domain: "Accounts payable and vendor relationship management" }));
   expect(long.lastFrame()).toMatch(/Ask mode · shift\+tab to change  Accounts.*… · \/finish · \/exit$/);
+});
+
+test("as the window narrows, the footer loses the folder, then the commands, never the domain", () => {
+  const at = (columns: number) =>
+    render(<Footer mode="ask" domain="Finance" folder="~/Documents/books" warning={false} columns={columns} />).lastFrame() ?? "";
+
+  expect(at(80)).toMatch(/Finance · ~\/Documents\/books · \/finish · \/exit$/);
+  expect(at(74)).toMatch(/Finance · ….*\/books · \/finish · \/exit$/);
+  expect(at(60)).toMatch(/Finance · \/finish · \/exit$/);
+  expect(at(50)).toMatch(/shift\+tab to change +Finance$/);
 });
 
 test("unfinished tasks keep a blank line above the input", async () => {

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { fit, homeRelative, modeColor, nextMode, preview, scrollTo, sessionRows, toTerminal, when } from "./format.ts";
+import { fit, fitFolder, homeRelative, modeColor, nextMode, preview, scrollTo, sessionRows, when } from "./format.ts";
 
 test("the window scrolls only when the selection leaves it", () => {
   // Moving within rows 0–7 of a window of 8 keeps it where it is.
@@ -48,15 +48,6 @@ test("Shift+Tab cycles Ask, Auto, Plan", () => {
   expect([nextMode("ask"), nextMode("auto"), nextMode("plan")]).toEqual(["auto", "plan", "ask"]);
 });
 
-test("Markdown becomes terminal text without its markup", () => {
-  const text = toTerminal("# Plan\n\n1. Read the **feed**\n2. Reconcile", 60);
-
-  expect(text).toContain("Plan");
-  expect(text).not.toContain("#");
-  expect(text).toContain("feed");
-  expect(text).not.toContain("**");
-});
-
 test("only the modes that behave unlike Ask have a color", () => {
   expect([modeColor("ask"), modeColor("auto"), modeColor("plan")]).toEqual([undefined, "yellow", "cyan"]);
 });
@@ -72,4 +63,10 @@ test("dates go from today's time to days ago to the date, by calendar day", () =
   expect(when("2025-12-31T12:00:00", now)).toBe("Dec 31, 2025");
   // A clock that was set back.
   expect(when("2026-12-24T12:00:00", now)).toBe("Dec 24");
+});
+
+test("a folder that doesn't fit keeps its end, and goes when there's no room", () => {
+  expect(fitFolder("~/books", 12)).toBe("~/books");
+  expect(fitFolder("~/Documents/clients/acme", 14)).toBe("…/clients/acme");
+  expect(fitFolder("~/Documents/clients/acme", 11)).toBeNull();
 });

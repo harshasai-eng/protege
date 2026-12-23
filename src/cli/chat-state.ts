@@ -3,7 +3,7 @@ import { STOP_REASONS } from "./format.ts";
 
 /** One finished thing in the transcript. Once printed it never changes. */
 export type Entry =
-  | { key: string; kind: "header"; domain: string; folder: string }
+  | { key: string; kind: "header" }
   | { key: string; kind: "earlier"; count: number }
   | { key: string; kind: "you"; text: string }
   | { key: string; kind: "reply"; text: string }
@@ -37,11 +37,11 @@ export type ChatAction =
 
 /** A session as it opens: the header and the engine's notices, then a resumed session's last run and its
  *  unfinished tasks. */
-export function openChat(info: SessionInfo, folder: string): ChatState {
+export function openChat(info: SessionInfo): ChatState {
   const notices: Entry[] = info.notices.map((text, n) => ({ key: `notice:${n}`, kind: "notice", text }));
 
   return {
-    entries: [{ key: "header", kind: "header", domain: info.domain, folder }, ...notices, ...historyEntries(info.items)],
+    entries: [{ key: "header", kind: "header" }, ...notices, ...historyEntries(info.items)],
     calls: [],
     tasks: info.tasks,
     mode: info.mode,
