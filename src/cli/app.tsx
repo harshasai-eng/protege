@@ -5,12 +5,12 @@ import { homeRelative } from "./format.ts";
 import { Welcome } from "./welcome.tsx";
 
 /** The welcome screen until a session opens, then the chat. The welcome screen is live, so switching erases it. */
-export function App({ engine, workspaceId, animate }: { engine: Engine; workspaceId: string; animate: boolean }) {
+export function App({ engine, workspaceId, animate, band }: { engine: Engine; workspaceId: string; animate: boolean; band?: string }) {
   const [session, setSession] = useState<Session | null>(null);
 
   return session === null ? (
     <Welcome engine={engine} workspaceId={workspaceId} animate={animate} onOpen={setSession} />
   ) : (
-    <Chat session={session} folder={homeRelative(workspaceId)} />
+    <Chat session={session} folder={homeRelative(workspaceId)} band={band} />
   );
 }

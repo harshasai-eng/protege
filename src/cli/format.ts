@@ -2,6 +2,7 @@ import { Marked } from "marked";
 import { markedTerminal } from "marked-terminal";
 import { homedir } from "node:os";
 import type { Mode, RunStopReason, SessionSummary } from "../api/index.ts";
+import type { ListRow } from "./list-picker.tsx";
 
 /** Where a list's visible window starts once `selected` moves: it scrolls only as far as needed to keep
  *  the selected row in view, so moving within the window doesn't shift it. */
@@ -13,14 +14,15 @@ export function scrollTo(start: number, selected: number, size: number): number 
 
 /** A session row's title and detail: title · domain · date, padded so the columns line up.
  *  Narrow terminals drop the domain. */
-export function sessionRows(sessions: SessionSummary[], width: number): { key: string; label: string; detail: string }[] {
+export function sessionRows(sessions: SessionSummary[], width: number, now = new Date()): ListRow[] {
   const narrow = width < 80;
-  const titleWidth = narrow ? 24 : 32;
+  const titleWidth = narrow ? 24 : 36;
 
   return sessions.map(({ id, title, domain, lastActiveAt }) => ({
     key: id,
     label: fit(title, titleWidth),
-    detail: narrow ? `  ${when(lastActiveAt)}` : `  ${fit(domain, 16)}  ${when(lastActiveAt)}`,
+    detail: narrow ? `  ${when(lastActiveAt, now)}` : `  ${fit(domain, 18)}  ${when(lastActiveAt, now)}`,
+    search: `${title} ${domain}`,
   }));
 }
 
@@ -29,9 +31,20 @@ export function fit(text: string, width: number): string {
   return text.length > width ? `${text.slice(0, width - 1)}…` : text.padEnd(width);
 }
 
-/** "Dec 19, 17:39", in the computer's time zone. */
-export function when(iso: string): string {
-  return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+/** "today 17:39", "yesterday", "3 days ago", then "Dec 12", with the year once it's another one. Days are the
+ *  calendar's, in the computer's time zone: late last night is yesterday. */
+export function when(iso: string, now = new Date()): string {
+  const date = new Date(iso);
+  const midnight = (day: Date) => new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
+  // Rounded, since a day the clocks change isn't 24 hours.
+  const days = Math.round((midnight(now) - midnight(date)) / 86_400_000);
+
+  if (days === 0) return `today ${date.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}`;
+  if (days === 1) return "yesterday";
+  if (days > 1 && days < 7) return `${days} days ago`;
+
+  const year = date.getFullYear() === now.getFullYear() ? undefined : "numeric";
+  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year });
 }
 
 /** The path with the home folder shown as ~. */
@@ -64,6 +77,11 @@ export function nextMode(mode: Mode): Mode {
 
 export function modeName(mode: Mode): string {
   return mode === "ask" ? "Ask" : mode === "plan" ? "Plan" : "Auto";
+}
+
+/** The modes that behave unlike Ask stand out in the footer; Ask, the default, has no color. */
+export function modeColor(mode: Mode): "yellow" | "cyan" | undefined {
+  return mode === "auto" ? "yellow" : mode === "plan" ? "cyan" : undefined;
 }
 
 export const STOP_REASONS: Record<RunStopReason, string> = {

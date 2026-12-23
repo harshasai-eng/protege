@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { fit, homeRelative, nextMode, preview, scrollTo, sessionRows, toTerminal } from "./format.ts";
+import { fit, homeRelative, modeColor, nextMode, preview, scrollTo, sessionRows, toTerminal, when } from "./format.ts";
 
 test("the window scrolls only when the selection leaves it", () => {
   // Moving within rows 0–7 of a window of 8 keeps it where it is.
@@ -18,12 +18,13 @@ test("session rows line up, cut long titles, and drop the domain when narrow", (
     { id: "b", title: "Draft the board pack for the Q1 review", domain: "Finance", lastActiveAt: "2026-12-17T11:05:00" },
   ];
 
-  const [short, long] = sessionRows(sessions, 100);
-  expect(short?.label).toBe("Close the March books".padEnd(32));
-  expect(long?.label).toBe("Draft the board pack for the Q1…");
-  expect(short?.detail).toBe("  Finance           Dec 19, 17:39");
+  const now = new Date("2026-12-20T09:00:00");
+  const [short, long] = sessionRows(sessions, 100, now);
+  expect(short?.label).toBe("Close the March books".padEnd(36));
+  expect(long?.label).toBe("Draft the board pack for the Q1 rev…");
+  expect(short?.detail).toBe("  Finance             yesterday");
 
-  expect(sessionRows(sessions, 50)[0]?.detail).toBe("  Dec 19, 17:39");
+  expect(sessionRows(sessions, 50, now)[0]?.detail).toBe("  yesterday");
 });
 
 test("fit cuts with an ellipsis or pads", () => {
@@ -54,4 +55,21 @@ test("Markdown becomes terminal text without its markup", () => {
   expect(text).not.toContain("#");
   expect(text).toContain("feed");
   expect(text).not.toContain("**");
+});
+
+test("only the modes that behave unlike Ask have a color", () => {
+  expect([modeColor("ask"), modeColor("auto"), modeColor("plan")]).toEqual([undefined, "yellow", "cyan"]);
+});
+
+test("dates go from today's time to days ago to the date, by calendar day", () => {
+  const now = new Date("2026-12-23T00:30:00");
+
+  expect(when("2026-12-23T00:05:00", now)).toBe("today 00:05");
+  // Under an hour before, but yesterday on the calendar.
+  expect(when("2026-12-22T23:50:00", now)).toBe("yesterday");
+  expect(when("2026-12-17T12:00:00", now)).toBe("6 days ago");
+  expect(when("2026-12-16T12:00:00", now)).toBe("Dec 16");
+  expect(when("2025-12-31T12:00:00", now)).toBe("Dec 31, 2025");
+  // A clock that was set back.
+  expect(when("2026-12-24T12:00:00", now)).toBe("Dec 24");
 });

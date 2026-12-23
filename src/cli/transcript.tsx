@@ -1,31 +1,39 @@
 import { Box, Text } from "ink";
 import type { Entry } from "./chat-state.ts";
 import { OUTPUT_LINES, preview, toTerminal } from "./format.ts";
+import { Wordmark, WORDMARK_MIN_COLUMNS } from "./wordmark.tsx";
 
 /** One finished entry. `spaced` puts a blank line before it; consecutive tool calls stay together. */
-export function EntryView({ entry, spaced, columns }: { entry: Entry; spaced: boolean; columns: number }) {
-  return <Box marginTop={spaced ? 1 : 0}>{content(entry, columns)}</Box>;
+export function EntryView({ entry, spaced, columns, band }: { entry: Entry; spaced: boolean; columns: number; band?: string }) {
+  return <Box marginTop={spaced ? 1 : 0}>{content(entry, columns, band)}</Box>;
 }
 
-function content(entry: Entry, columns: number) {
+function content(entry: Entry, columns: number, band?: string) {
   switch (entry.kind) {
     case "header":
       return (
-        <Box flexDirection="column">
-          <Text bold color="cyan">
-            protege
-          </Text>
-          <Text dimColor>
-            {entry.domain} · {entry.folder}
+        // Laid out like the top of the welcome screen it replaces, so the wordmark doesn't move.
+        <Box flexDirection="column" marginTop={1} rowGap={1}>
+          <Wordmark plain={columns < WORDMARK_MIN_COLUMNS} animate={false} />
+          <Text>
+            <Text bold color="cyan">
+              {entry.domain}
+            </Text>
+            <Text dimColor> · {entry.folder}</Text>
           </Text>
         </Box>
       );
     case "earlier":
       return <Text dimColor>({entry.count} earlier {entry.count === 1 ? "message" : "messages"})</Text>;
     case "you":
-      return (
+      // The band runs the full width. Without one, the › marks where you spoke.
+      return band !== undefined ? (
+        <Box width={columns} paddingX={1} backgroundColor={band}>
+          <Text>{entry.text}</Text>
+        </Box>
+      ) : (
         <Text>
-          <Text color="cyan">{"> "}</Text>
+          <Text color="cyan">› </Text>
           {entry.text}
         </Text>
       );
@@ -49,12 +57,15 @@ function content(entry: Entry, columns: number) {
   }
 }
 
+/** How far tool calls, running or finished, sit in from the left edge, so replies stand out. */
+export const CALL_INDENT = 2;
+
 /** A finished tool call: ✓ or ✗ and its title, then the first lines of its output. */
 function CallView({ title, output, failed }: { title: string; output: string; failed: boolean }) {
   const { lines, more } = preview(output, OUTPUT_LINES);
 
   return (
-    <Box flexDirection="column">
+    <Box flexDirection="column" paddingLeft={CALL_INDENT}>
       <Text>
         <Text color={failed ? "red" : "green"}>{failed ? "✗ " : "✓ "}</Text>
         {title}

@@ -10,7 +10,7 @@ export const WORDMARK = [
   "⠘⠛      ⠛⠃  ⠙⠛⠂  ⠈⠙⠛⠛⠋⠁    ⠘⠛    ⠛⠛⠛⠛⠛⠛  ⠈⠙⠛⠛⠋⠁  ⠘⠛⠛⠛⠛⠛⠃",
 ];
 
-/** Below this many columns the braille doesn't fit, so the name is plain text instead. */
+/** Below this many columns the braille doesn't fit, so the name is plain letters instead. */
 export const WORDMARK_MIN_COLUMNS = 60;
 
 const WIDTH = Math.max(...WORDMARK.map((row) => Array.from(row).length));
@@ -19,8 +19,9 @@ const WIDTH = Math.max(...WORDMARK.map((row) => Array.from(row).length));
 const FILL_STEP = 2;
 const FILL_INTERVAL_MS = 40;
 
-/** The wordmark appears gray, then cyan fills it in from left to right, once. */
-export function Wordmark({ columns, animate }: { columns: number; animate: boolean }) {
+/** The wordmark appears gray, then cyan fills it in from left to right, once.
+ *  plain: spaced letters on one line, for a window too small for it. */
+export function Wordmark({ plain, animate }: { plain: boolean; animate: boolean }) {
   const [filled, setFilled] = useState(animate ? 0 : WIDTH);
 
   useEffect(() => {
@@ -29,7 +30,7 @@ export function Wordmark({ columns, animate }: { columns: number; animate: boole
     return () => clearTimeout(timer);
   }, [filled]);
 
-  if (columns < WORDMARK_MIN_COLUMNS) {
+  if (plain) {
     return (
       <Text bold color="cyan">
         P R O T E G E

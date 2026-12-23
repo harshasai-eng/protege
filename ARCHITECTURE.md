@@ -992,33 +992,46 @@ can't run JSX, so `index.ts` registers `tsx` (pointed at Protege's own
 tsconfig, wherever it runs) and imports `main.tsx`; it is compiled for
 distribution later.
 
-`main.tsx` checks readiness first and prints any problems as plain text, then
-renders `App`, waits for it to exit, and disconnects the engine in one place,
-which lets go of the session. Components never disconnect; they call Ink's
-`exit()`. `App` shows the welcome screen until a session opens, then the
-chat. The welcome screen is in Ink's live area, so the switch erases it.
+`main.tsx` checks readiness first and prints any problems as plain text, asks
+the terminal for its background color, then renders `App`, waits for it to
+exit, and disconnects the engine in one place, which lets go of the session.
+Components never disconnect; they call Ink's `exit()`. `App` shows the
+welcome screen until a session opens, then the chat. The welcome screen is in
+Ink's live area, so the switch erases it, and the chat's header prints the
+same wordmark in the same place.
 
-- **Welcome.** Centered: the PROTEGE wordmark (Outfit SemiBold pre-rendered
-  into braille; cyan fills it once on launch, and below 60 columns it is plain
-  letters), the tagline, then a picker. Sessions list "New session" first and
-  start on it; with none open it goes straight to domains. Domains list "New
-  domain" first and start on the most recent, so reusing a domain is the easy
-  path. A new domain is named in place. In use, not found and invalid names
-  are explained in yellow. Pickers scroll 8 rows with bare "↑ more" /
-  "↓ more". While a session opens, which waits for the MCP servers, the
-  picker gives way to "Opening session…", so a second Enter can't open
-  another. Ctrl-C leaves at once, since nothing is held yet.
+Nothing takes over the window: everything prints below the shell prompt and
+scrolls with the terminal. Ink clears the window when its live area fills it,
+so the welcome screen always stays at least a row shorter.
+
+- **Welcome.** The PROTEGE wordmark (Outfit SemiBold pre-rendered into
+  braille; cyan fills it once on launch, and below 60 columns or 22 rows it
+  is plain letters), the tagline, then a list. You always choose the session
+  and, for a new one, the domain. Sessions start on "New session"; with none
+  open it goes straight to domains. Domains start on the most recent, so
+  reusing a domain is the easy path. A new domain is named in place, which is
+  also where a first launch starts, with a line on what a domain is. In use,
+  not found and invalid names are explained in yellow. `ListPicker` pins "New
+  session" or "New domain" above a window of up to 8 rows, fewer in a short
+  terminal. A longer list scrolls with bare "↑ more" / "↓ more", and typing
+  filters it by title or domain, starting on the first match; Esc clears the
+  filter, then goes back. Its height never changes, so nothing moves. While a
+  session opens, which waits for the MCP servers, the picker gives way to
+  "Opening session…", so a second Enter can't open another. Ctrl-C leaves at
+  once, since nothing is held yet.
 - **Chat.** Finished entries go into `<Static>` and stay in scrollback: the
-  header (`protege`, the domain and folder), your messages from the engine's
-  `user` items, replies rendered from Markdown, and each finished tool call
-  (`✓` or `✗`, its title and two lines of output). Recalled knowledge shows
+  header (the wordmark, the domain and folder), your messages from the
+  engine's `user` items on a gray band, replies rendered from Markdown, and
+  each finished tool call (`✓` or `✗`, its title and two lines of output),
+  indented so replies stand out. Recalled knowledge shows
   its first two lines as the model reads it, and added tools show as "Added
   42 tools:" and their names on one line, cut to the terminal's width (none,
   nothing). The engine's notices follow the header in yellow. A resumed
   session replays its last run the same way, after "(N earlier messages)".
   The live area holds tool calls still running (`●`), unfinished tasks, then
   the spinner (braille wings, the activity's word shimmering in cyan,
-  elapsed time) or a request, then the input and a footer with the mode.
+  elapsed time) or a request, then the input and a footer with the mode (Auto
+  in yellow, Plan in cyan) and the domain, since the header scrolls away.
   `chat-state.ts` turns each run event into state, a pure reducer that is
   tested on its own. Enter during a run waits and keeps the draft. Esc or
   Ctrl-C stops a run; Ctrl-C again while it stops leaves, once disconnecting
@@ -1039,8 +1052,13 @@ chat. The welcome screen is in Ink's live area, so the switch erases it.
 
 Colors are the terminal's named colors, so they suit light and dark themes:
 cyan for Protege, yellow for attention, green and red for results, and dim
-for detail. Tests render components with `ink-testing-library`, typing keys
-into a fake stdin against a fake engine or session.
+for detail. The band is the exception, since no named color is a subtle gray
+in every theme: `background.ts` asks the terminal for its background (OSC 11)
+before Ink starts and picks a gray slightly lighter or darker from the
+256-color palette. With no answer, or too few colors, there is no band and a
+cyan `›` marks your messages instead. Tests render components with
+`ink-testing-library`, typing keys into a fake stdin against a fake engine or
+session.
 
 ## Naming
 

@@ -2,6 +2,7 @@ import { render } from "ink";
 import { styleText } from "node:util";
 import { ApiError, createEngine, type Engine } from "../api/index.ts";
 import { App } from "./app.tsx";
+import { messageBand } from "./background.ts";
 
 // Readiness comes first, as plain text, so its problems print even without a terminal.
 const engine = await startEngine();
@@ -12,7 +13,9 @@ if (!process.stdin.isTTY) {
   process.exit(1);
 }
 
-const app = render(<App engine={engine} workspaceId={process.cwd()} animate={process.stdout.isTTY === true} />, {
+const band = await messageBand(process.stdin, process.stdout);
+
+const app = render(<App engine={engine} workspaceId={process.cwd()} animate={process.stdout.isTTY === true} band={band} />, {
   exitOnCtrlC: false,
 });
 

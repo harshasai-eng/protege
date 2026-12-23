@@ -18,6 +18,17 @@ type PickerProps = {
   isActive?: boolean;
 };
 
+/** One row of a list: a cyan › when highlighted, the label, then its detail dimmed. */
+export function Row({ row, highlighted }: { row: PickerRow; highlighted: boolean }) {
+  return (
+    <Text wrap="truncate">
+      <Text color="cyan">{highlighted ? "› " : "  "}</Text>
+      <Text bold={highlighted}>{row.label}</Text>
+      {row.detail !== undefined && <Text dimColor>{row.detail}</Text>}
+    </Text>
+  );
+}
+
 /** A list to choose from with ↑↓ and Enter. Long lists scroll, with a bare "↑ more" / "↓ more". */
 export function Picker({ rows, initial = 0, size = 8, onSelect, onBack, onLeft, onRight, isActive = true }: PickerProps) {
   const [selected, setSelected] = useState(initial);
@@ -48,16 +59,9 @@ export function Picker({ rows, initial = 0, size = 8, onSelect, onBack, onLeft, 
   return (
     <Box flexDirection="column">
       {start > 0 && <Text dimColor>  ↑ more</Text>}
-      {shown.map((row, index) => {
-        const highlighted = start + index === current;
-        return (
-          <Text key={row.key} wrap="truncate">
-            <Text color="cyan">{highlighted ? "› " : "  "}</Text>
-            <Text bold={highlighted}>{row.label}</Text>
-            {row.detail !== undefined && <Text dimColor>{row.detail}</Text>}
-          </Text>
-        );
-      })}
+      {shown.map((row, index) => (
+        <Row key={row.key} row={row} highlighted={start + index === current} />
+      ))}
       {start + size < rows.length && <Text dimColor>  ↓ more</Text>}
     </Box>
   );

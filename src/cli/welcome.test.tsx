@@ -2,7 +2,7 @@ import { render } from "ink-testing-library";
 import { expect, test, vi } from "vitest";
 import { ApiError, type Engine, type Session } from "../api/index.ts";
 import { keys, settle } from "./keys.ts";
-import { Welcome } from "./welcome.tsx";
+import { listSize, Welcome } from "./welcome.tsx";
 
 const opened = { info: { id: "s1" } } as Session;
 const summary = { id: "s0", title: "Close the March books", domain: "Finance", lastActiveAt: "2026-12-19T17:39:00" };
@@ -38,7 +38,7 @@ async function press(stdin: { write: (data: string) => void }, ...sequence: stri
 }
 
 test("New session is highlighted first; it leads to the domains, starting on the most recent", async () => {
-  const { lastFrame, stdin, shows } = await welcome(fakeEngine());
+  const { stdin, shows } = await welcome(fakeEngine());
 
   await shows("› New session");
   await shows("Close the March books");
@@ -56,7 +56,7 @@ test("Esc on the domains goes back to the sessions", async () => {
   await shows("Choose a domain");
   await press(stdin, keys.escape);
 
-  await shows("Open sessions here");
+  await shows("Open sessions in /work");
 });
 
 test("choosing a domain starts an interactive session there", async () => {
@@ -144,6 +144,27 @@ test("a session open elsewhere is explained, and the list is shown again", async
   await press(stdin, keys.down, keys.enter);
 
   await shows("That session is open somewhere else");
-  await shows("Open sessions here");
+  await shows("Open sessions in /work");
   await vi.waitFor(() => expect(engine.listSessions).toHaveBeenCalledTimes(2));
+});
+
+test("on first launch it explains domains and asks for one, with nowhere to go back to", async () => {
+  const engine = fakeEngine({ listSessions: vi.fn(async () => []), listDomains: vi.fn(async () => []) });
+  const { lastFrame, stdin, shows } = await welcome(engine);
+
+  await shows("Name your first domain");
+  await shows("Protege learns each one separately");
+  await press(stdin, keys.escape);
+  expect(lastFrame()).toContain("Name your first domain");
+  expect(lastFrame()).not.toContain("esc back");
+
+  await press(stdin, "Tax", keys.enter);
+  await vi.waitFor(() => expect(engine.createDomain).toHaveBeenCalledWith("Tax"));
+});
+
+test("the list shrinks to fit a short window, and never disappears", () => {
+  expect(listSize(50, false)).toBe(8);
+  expect(listSize(24, false)).toBe(6);
+  expect(listSize(21, true)).toBe(7);
+  expect(listSize(5, true)).toBe(1);
 });

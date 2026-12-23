@@ -1,18 +1,19 @@
 import { TextInput } from "@inkjs/ui";
 import { Box, Static, Text, useApp, useInput, useWindowSize } from "ink";
 import { useEffect, useReducer, useState } from "react";
-import { ApiError, type Session, type SessionOutcome, type Task, type UserAnswer } from "../api/index.ts";
+import { ApiError, type Mode, type Session, type SessionOutcome, type Task, type UserAnswer } from "../api/index.ts";
 import { chatReducer, openChat } from "./chat-state.ts";
-import { modeName, nextMode } from "./format.ts";
+import { modeColor, modeName, nextMode } from "./format.ts";
 import { FinishPrompt, RequestPrompt } from "./prompts.tsx";
 import { Spinner } from "./spinner.tsx";
-import { EntryView, isSpaced } from "./transcript.tsx";
+import { CALL_INDENT, EntryView, isSpaced } from "./transcript.tsx";
 
 /** How long "Press Ctrl-C again to exit" waits for the second press. */
 export const EXIT_WARNING_MS = 2000;
 
-/** The conversation: finished entries in scrollback, and below them what's live, the input and the footer. */
-export function Chat({ session, folder }: { session: Session; folder: string }) {
+/** The conversation: finished entries in scrollback, and below them what's live, the input and the footer.
+ *  band: the color behind your messages, or none */
+export function Chat({ session, folder, band }: { session: Session; folder: string; band?: string }) {
   const { exit } = useApp();
   const { columns } = useWindowSize();
   const [state, dispatch] = useReducer(chatReducer, undefined, () => openChat(session.info, folder));
@@ -128,15 +129,17 @@ export function Chat({ session, folder }: { session: Session; folder: string }) 
 
   const unfinished = state.tasks.some(({ status }) => status !== "completed");
   const showInput = state.request === null && !finishing;
+  // Whatever sits above the input keeps a blank line between them.
+  const aboveInput = showInput && (state.calls.length > 0 || unfinished || state.run !== null);
 
   return (
     <>
       <Static items={state.entries}>
-        {(entry, index) => <EntryView key={entry.key} entry={entry} spaced={isSpaced(state.entries, index)} columns={columns} />}
+        {(entry, index) => <EntryView key={entry.key} entry={entry} spaced={isSpaced(state.entries, index)} columns={columns} band={band} />}
       </Static>
-      <Box flexDirection="column" marginTop={1} rowGap={1}>
+      <Box flexDirection="column" marginTop={1} marginBottom={aboveInput ? 1 : 0} rowGap={1}>
         {state.calls.length > 0 && (
-          <Box flexDirection="column">
+          <Box flexDirection="column" paddingLeft={CALL_INDENT}>
             {state.calls.map((call) => (
               <Text key={call.id}>
                 <Text color="cyan">● </Text>
@@ -162,11 +165,37 @@ export function Chat({ session, folder }: { session: Session; folder: string }) 
         </>
       )}
       <Rule columns={columns} />
-      <Box width={columns} justifyContent="space-between">
-        {warning ? <Text color="yellow">Press Ctrl-C again to exit</Text> : <Text dimColor>{modeName(state.mode)} mode · shift+tab to change</Text>}
-        <Text dimColor>/finish · /exit</Text>
-      </Box>
+      <Footer mode={state.mode} domain={session.info.domain} warning={warning} columns={columns} />
     </>
+  );
+}
+
+/** The mode, or the Ctrl-C warning, on the left; the domain and the commands on the right. The header scrolls
+ *  away, so this is where the domain stays visible. A long one is cut, never the rest. */
+function Footer({ mode, domain, warning, columns }: { mode: Mode; domain: string; warning: boolean; columns: number }) {
+  const color = modeColor(mode);
+
+  return (
+    <Box width={columns} justifyContent="space-between" columnGap={2}>
+      <Box flexShrink={0}>
+        {warning ? (
+          <Text color="yellow">Press Ctrl-C again to exit</Text>
+        ) : (
+          <Text>
+            <Text color={color} bold={color !== undefined} dimColor={color === undefined}>
+              {modeName(mode)} mode
+            </Text>
+            <Text dimColor> · shift+tab to change</Text>
+          </Text>
+        )}
+      </Box>
+      <Box>
+        <Text wrap="truncate-end">{domain}</Text>
+        <Box flexShrink={0}>
+          <Text dimColor> · /finish · /exit</Text>
+        </Box>
+      </Box>
+    </Box>
   );
 }
 

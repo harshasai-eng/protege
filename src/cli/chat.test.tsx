@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { ApiError, type RunEvent, type Session, type SessionInfo } from "../api/index.ts";
 import { Chat, EXIT_WARNING_MS } from "./chat.tsx";
 import { keys, settle } from "./keys.ts";
+import { WORDMARK } from "./wordmark.tsx";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -49,11 +50,11 @@ function Watch({ onUnmount, children }: { onUnmount: () => void; children: React
   return children;
 }
 
-async function chat(fake: ReturnType<typeof fakeSession>) {
+async function chat(fake: ReturnType<typeof fakeSession>, band?: string) {
   const exited = vi.fn();
   const screen = render(
     <Watch onUnmount={exited}>
-      <Chat session={fake.session} folder="~/books" />
+      <Chat session={fake.session} folder="~/books" band={band} />
     </Watch>,
   );
   await settle();
@@ -82,13 +83,20 @@ test("a resumed session shows the header, its last run with the earlier count, a
   });
   const { screenText, lastFrame } = await chat(fake);
 
-  expect(screenText()).toContain("protege");
+  expect(screenText()).toContain(WORDMARK[0]?.trimEnd());
   expect(screenText()).toContain("Finance · ~/books");
   expect(screenText()).toContain("(1 earlier message)");
-  expect(screenText()).toContain("> Draft the entries");
+  expect(screenText()).toContain("› Draft the entries");
   expect(screenText()).toContain("Drafted two of three.");
   expect(lastFrame()).toContain("○ Resolve the transfer");
   expect(lastFrame()).toContain("Ask mode · shift+tab to change");
+});
+
+test("on a band your message has no ›", async () => {
+  const { screenText } = await chat(fakeSession({ items: [{ id: 1, kind: "user", text: "Draft the entries" }] }), "ansi256(236)");
+
+  expect(screenText()).toMatch(/^ Draft the entries/m);
+  expect(screenText()).not.toContain("› Draft the entries");
 });
 
 test("a message runs; a tool call waits as ●, then prints ✓ with two lines of output", async () => {
@@ -102,12 +110,12 @@ test("a message runs; a tool call waits as ●, then prints ✓ with two lines o
     { kind: "item", item: { id: 1, kind: "user", text: "Close March" } },
     { kind: "item", item: { id: 2, kind: "tool_call", tool: "run_command", title: "Run reconcile.py" } },
   );
-  expect(lastFrame()).toContain("● Run reconcile.py");
+  expect(lastFrame()).toMatch(/^  ● Run reconcile\.py/m);
   expect(lastFrame()).toContain("Working…");
 
   await fake.emit({ kind: "item", item: { id: 3, kind: "tool_output", callItemId: 2, output: "Matched 212\n3 unmatched\nDone" } });
   expect(lastFrame()).not.toContain("●");
-  expect(screenText()).toContain("✓ Run reconcile.py");
+  expect(screenText()).toMatch(/^  ✓ Run reconcile\.py/m);
   expect(screenText()).toContain("3 unmatched … more");
   expect(screenText()).not.toContain("Done");
 
@@ -186,6 +194,20 @@ test("Shift+Tab changes the mode, and the footer shows it", async () => {
 
   expect(fake.session.setMode).toHaveBeenCalledWith("auto");
   expect(lastFrame()).toContain("Auto mode");
+});
+
+test("the footer keeps the domain in view, and cuts a long one to stay on one line", async () => {
+  const short = await chat(fakeSession());
+  expect(short.lastFrame()).toMatch(/Finance · \/finish · \/exit$/);
+
+  const long = await chat(fakeSession({ domain: "Accounts payable and vendor relationship management" }));
+  expect(long.lastFrame()).toMatch(/Ask mode · shift\+tab to change  Accounts.*… · \/finish · \/exit$/);
+});
+
+test("unfinished tasks keep a blank line above the input", async () => {
+  const { lastFrame } = await chat(fakeSession({ tasks: [{ task: "Resolve the transfer", status: "pending" }] }));
+
+  expect(lastFrame()).toMatch(/○ Resolve the transfer\n\s*\n─/);
 });
 
 test("an unknown command is explained and never sent to the model", async () => {
