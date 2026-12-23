@@ -1,3 +1,5 @@
+import { act } from "react";
+
 /** Key sequences a terminal sends, for tests to type into a component. */
 export const keys = {
   up: "\u001B[A",
@@ -11,7 +13,11 @@ export const keys = {
   ctrlD: "\u0004",
 };
 
-/** Lets Ink handle input and React re-render before a test looks at the screen. */
-export function settle(ms = 30): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** Does what's given, such as a key press, then waits until React has finished every render and effect it caused,
+ *  however busy the machine. The wait also covers Ink's 20 ms for telling a lone Esc from a key sequence. */
+export async function settle(action: () => void): Promise<void> {
+  await act(async () => {
+    action();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  });
 }

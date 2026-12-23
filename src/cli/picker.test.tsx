@@ -19,8 +19,7 @@ test("moving past the last visible row scrolls, and ↑ more appears", async () 
   const { lastFrame, stdin } = render(<Picker rows={rows} onSelect={() => {}} />);
 
   for (let step = 0; step < 8; step++) {
-    stdin.write(keys.down);
-    await settle();
+    await settle(() => stdin.write(keys.down));
   }
 
   expect(lastFrame()).toContain("› Row 8");
@@ -32,8 +31,7 @@ test("moving past the last visible row scrolls, and ↑ more appears", async () 
 test("moving back within the window doesn't scroll it", async () => {
   const { lastFrame, stdin } = render(<Picker rows={rows} initial={9} onSelect={() => {}} />);
 
-  stdin.write(keys.up);
-  await settle();
+  await settle(() => stdin.write(keys.up));
 
   expect(lastFrame()).toContain("› Row 8");
   expect(lastFrame()).toContain("Row 9");
@@ -45,12 +43,9 @@ test("Enter selects the highlighted row, and Esc goes back", async () => {
   const onBack = vi.fn();
   const { stdin } = render(<Picker rows={rows} initial={1} onSelect={onSelect} onBack={onBack} />);
 
-  stdin.write(keys.down);
-  await settle();
-  stdin.write(keys.enter);
-  await settle();
-  stdin.write(keys.escape);
-  await settle();
+  await settle(() => stdin.write(keys.down));
+  await settle(() => stdin.write(keys.enter));
+  await settle(() => stdin.write(keys.escape));
 
   expect(onSelect).toHaveBeenCalledWith("r2");
   expect(onBack).toHaveBeenCalledTimes(1);

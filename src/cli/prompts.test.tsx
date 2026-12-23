@@ -6,13 +6,14 @@ import { FinishPrompt, RequestPrompt } from "./prompts.tsx";
 
 async function prompt(request: UserRequest) {
   const onAnswer = vi.fn();
-  const screen = render(<RequestPrompt request={request} onAnswer={onAnswer} />);
-  await settle();
+  let screen!: ReturnType<typeof render>;
+  await settle(() => {
+    screen = render(<RequestPrompt request={request} onAnswer={onAnswer} />);
+  });
 
   async function press(...sequence: string[]) {
     for (const key of sequence) {
-      screen.stdin.write(key);
-      await settle();
+      await settle(() => screen.stdin.write(key));
     }
   }
 
@@ -118,8 +119,7 @@ test("finishing asks how it went, then for an optional note; Esc goes back", asy
   const { lastFrame, stdin } = render(<FinishPrompt onFinish={onFinish} onCancel={vi.fn()} />);
   const press = async (...sequence: string[]) => {
     for (const key of sequence) {
-      stdin.write(key);
-      await settle();
+      await settle(() => stdin.write(key));
     }
   };
 
@@ -138,8 +138,7 @@ test("Esc on how it went keeps the session open", async () => {
   const onCancel = vi.fn();
   const { stdin } = render(<FinishPrompt onFinish={vi.fn()} onCancel={onCancel} />);
 
-  stdin.write(keys.escape);
-  await settle();
+  await settle(() => stdin.write(keys.escape));
 
   expect(onCancel).toHaveBeenCalledTimes(1);
 });

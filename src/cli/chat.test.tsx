@@ -33,13 +33,15 @@ function fakeSession(info: Partial<SessionInfo> = {}) {
   return {
     session,
     emit: async (...events: RunEvent[]) => {
-      for (const event of events) onEvent(event);
-      await settle();
+      await settle(() => {
+        for (const event of events) onEvent(event);
+      });
     },
     end: async () => {
-      onEvent({ kind: "run_result", endReason: "completed" });
-      end();
-      await settle();
+      await settle(() => {
+        onEvent({ kind: "run_result", endReason: "completed" });
+        end();
+      });
     },
   };
 }
@@ -52,17 +54,18 @@ function Watch({ onUnmount, children }: { onUnmount: () => void; children: React
 
 async function chat(fake: ReturnType<typeof fakeSession>, band?: string) {
   const exited = vi.fn();
-  const screen = render(
-    <Watch onUnmount={exited}>
-      <Chat session={fake.session} folder="~/books" band={band} />
-    </Watch>,
-  );
-  await settle();
+  let screen!: ReturnType<typeof render>;
+  await settle(() => {
+    screen = render(
+      <Watch onUnmount={exited}>
+        <Chat session={fake.session} folder="~/books" band={band} />
+      </Watch>,
+    );
+  });
 
   async function press(...sequence: string[]) {
     for (const key of sequence) {
-      screen.stdin.write(key);
-      await settle();
+      await settle(() => screen.stdin.write(key));
     }
   }
 
@@ -297,8 +300,7 @@ test("the Ctrl-C warning clears after two seconds", async () => {
   const { lastFrame, press } = await chat(fake);
 
   await press(keys.ctrlC);
-  vi.advanceTimersByTime(EXIT_WARNING_MS);
-  await settle();
+  await settle(() => vi.advanceTimersByTime(EXIT_WARNING_MS));
 
   expect(lastFrame()).not.toContain("Press Ctrl-C again");
   expect(lastFrame()).toContain("Ask mode");

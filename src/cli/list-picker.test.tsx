@@ -26,10 +26,8 @@ function list({ count = names.length, startOnList = false } = {}) {
 
   async function press(...sequence: string[]) {
     for (const key of sequence) {
-      await settle();
-      screen.stdin.write(key);
+      await settle(() => screen.stdin.write(key));
     }
-    await settle();
   }
 
   return { ...screen, onSelect, onBack, press, height: () => screen.lastFrame()?.split("\n").length };

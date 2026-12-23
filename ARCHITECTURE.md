@@ -1079,7 +1079,11 @@ starts and picks a gray slightly lighter or darker from the 256-color
 palette. With no answer, or too few colors, there is no band and a cyan `›`
 marks your messages instead. Tests render components with
 `ink-testing-library`, typing keys into a fake stdin against a fake engine or
-session.
+session. Each key, event and first render goes through `settle` in
+`keys.ts`, which runs it inside React's `act()`, so every render and effect
+it causes has finished before the test looks. A fixed wait lost keys on a
+busy machine: a component that has just appeared starts listening for keys
+in an effect, and a key typed before that effect ran went nowhere.
 
 ## Naming
 

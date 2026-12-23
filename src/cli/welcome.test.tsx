@@ -21,19 +21,19 @@ function fakeEngine(overrides: Partial<Engine> = {}): Engine {
 
 async function welcome(engine: Engine) {
   const onOpen = vi.fn();
-  const screen = render(<Welcome engine={engine} workspaceId="/work" animate={false} onOpen={onOpen} />);
+  let screen!: ReturnType<typeof render>;
+  await settle(() => {
+    screen = render(<Welcome engine={engine} workspaceId="/work" animate={false} onOpen={onOpen} />);
+  });
   // The lists load from the engine asynchronously, so wait for what the screen shows rather than for a set time.
   const shows = (text: string) => vi.waitFor(() => expect(screen.lastFrame()).toContain(text));
   await shows("›");
   return { ...screen, onOpen, shows };
 }
 
-// A screen that just appeared attaches its key listener a moment later, so each key waits for that first.
 async function press(stdin: { write: (data: string) => void }, ...sequence: string[]) {
   for (const key of sequence) {
-    await settle();
-    stdin.write(key);
-    await settle();
+    await settle(() => stdin.write(key));
   }
 }
 
