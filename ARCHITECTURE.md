@@ -909,22 +909,23 @@ alike, as opencode registers MCP tools beside its own. An MCP tool's
 `prepare` checks only that the arguments are a JSON object; the server
 checks the rest and says what's wrong. Its definition drops the `$schema`
 marker, as `defineTool` does, and gets empty `properties` when the server
-left them out, as OpenAI requires and Codex and pi add. Still open, until
-tried against the real API: whether OpenAI refuses a schema with `anyOf`,
-`oneOf` or `allOf` at its top, and, for other providers, property names they
-refuse, which pi leaves such a tool out for. Either would break every
-request of a session that added the tool, as a bad image would. An MCP
-tool's effect is `read` when the catalog marks it read-only, otherwise
-`write`: reads run in every mode, and the rest ask in Ask, run in Auto and
-are denied in Plan, since workspace's read-only enforcement doesn't reach
-them. The hint is trusted because the user chose the server, though the spec
-calls annotations untrusted. MCP tools are sent with `strict: false`
-(`ToolDefinition.strict`, read as `strict ?? true`), since their schemas
-rarely meet the strict rules; the server checks arguments. The title is `Use
-<server>: <tool>`, and an approval's detail lists the arguments as `key:
-value` lines. The output is an ordinary `tool_output`: `call` returns the
-full text, session caps it, and MCP tools are listed to overflow to an
-artifact.
+left them out, as OpenAI requires and Codex and pi add. Nothing else is
+changed: OpenAI accepts a schema with `anyOf`, `oneOf` or `allOf` at its
+top, or with no `type`, as sent with `strict: false` (tried once against the
+real API with Protege's model, December 2026). Still open, for other
+providers: property names they refuse, which pi leaves such a tool out for.
+A schema the provider refuses would break every request of a session that
+added the tool, as a bad image would. An MCP tool's effect is `read` when
+the catalog marks it read-only, otherwise `write`: reads run in every mode,
+and the rest ask in Ask, run in Auto and are denied in Plan, since
+workspace's read-only enforcement doesn't reach them. The hint is trusted
+because the user chose the server, though the spec calls annotations
+untrusted. MCP tools are sent with `strict: false` (`ToolDefinition.strict`,
+read as `strict ?? true`), since their schemas rarely meet the strict rules;
+the server checks arguments. The title is `Use <server>: <tool>`, and an
+approval's detail lists the arguments as `key: value` lines. The output is
+an ordinary `tool_output`: `call` returns the full text, session caps it,
+and MCP tools are listed to overflow to an artifact.
 
 **A call.** `call(name, args, signal)` follows the route and returns
 a result shaped like a tool's: `output`, `image`, and `error` of `failed` or
