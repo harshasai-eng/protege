@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { ClientItem, RunEvent, SessionInfo } from "../api/index.ts";
 import { chatReducer, historyEntries, openChat, type ChatState } from "./chat-state.ts";
 
-const info: SessionInfo = { id: "s1", domain: "Finance", mode: "ask", tasks: [], items: [] };
+const info: SessionInfo = { id: "s1", domain: "Finance", mode: "ask", tasks: [], items: [], notices: [] };
 
 function running(): ChatState {
   return chatReducer(openChat(info, "~/books"), { type: "started", at: 0 });
@@ -66,6 +66,18 @@ test("only what's for you is printed: messages, replies, recalled knowledge, sum
 
   expect(state.entries.slice(1).map(({ kind }) => kind)).toEqual(["you", "knowledge", "reply", "summarized", "notice"]);
   expect(state.entries.at(-1)).toMatchObject({ text: "Stopped: you cancelled the run" });
+});
+
+test("the engine's notices show under the header, and later notices keep keys of their own", () => {
+  const opened = openChat({ ...info, notices: ["MCP server github wasn't started", "MCP server notes wasn't started"] }, "~/books");
+  const later = chatReducer(opened, { type: "notice", text: "Unknown command: /mode" });
+
+  expect(later.entries).toEqual([
+    { key: "header", kind: "header", domain: "Finance", folder: "~/books" },
+    { key: "notice:0", kind: "notice", text: "MCP server github wasn't started" },
+    { key: "notice:1", kind: "notice", text: "MCP server notes wasn't started" },
+    { key: "notice:2", kind: "notice", text: "Unknown command: /mode" },
+  ]);
 });
 
 test("added tools show by name, and an empty list shows nothing", () => {

@@ -15,7 +15,7 @@ function fakeSession(info: Partial<SessionInfo> = {}) {
   let end: () => void = () => {};
 
   const session = {
-    info: { id: "s1", domain: "Finance", mode: "ask", tasks: [], items: [], ...info },
+    info: { id: "s1", domain: "Finance", mode: "ask", tasks: [], items: [], notices: [], ...info },
     run: vi.fn((_message: string, listener: (event: RunEvent) => void) => {
       onEvent = listener;
       return new Promise<void>((resolve) => {
@@ -127,7 +127,20 @@ test("recalled knowledge shows its first lines, and added tools show by name", a
 
   expect(screenText()).toContain("Lesson two … more");
   expect(screenText()).not.toContain("Lesson three");
-  expect(screenText()).toContain("Added tools: read_invoice, post_journal");
+  expect(screenText()).toContain("Added 2 tools: read_invoice, post_journal");
+});
+
+test("many added tools stay on one line, cut to the terminal's width", async () => {
+  const fake = fakeSession();
+  const { press, screenText } = await chat(fake);
+  const tools = Array.from({ length: 40 }, (_, n) => `mcp__github__tool_${n}`);
+
+  await press("Go", keys.enter);
+  await fake.emit({ kind: "item", item: { id: 2, kind: "added_tools", tools } });
+
+  const line = screenText().split("\n").find((row) => row.includes("Added 40 tools"));
+  expect(line).toMatch(/^Added 40 tools: mcp__github__tool_0, .*…$/);
+  expect(screenText()).not.toContain("mcp__github__tool_39");
 });
 
 test("the spinner's word follows the run, and Esc stops it", async () => {

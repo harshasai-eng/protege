@@ -72,6 +72,8 @@ export type SessionDependencies = {
   callModel: CallModel;
   tools: Tools;
   config: Config;
+  /** For the user, in each session's info */
+  notices: string[];
 };
 
 type ToolCallItem = Extract<StoredItem, { kind: "tool_call" }>;
@@ -329,8 +331,9 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
         return false;
       }
 
-      /** What the task needs that the view lacks. A sub-agent gets its parent's tools and nothing else. Otherwise
-       *  one task summary feeds each search that's on, knowledge first, since a lesson may name tools to look for.
+      /** What the task needs that the view lacks. A sub-agent gets its parent's tools and nothing else. Without
+       *  tool search, the tools are all those the engine offers beyond the built-ins. A task summary is made only
+       *  when a search is on, and feeds each, knowledge first, since a lesson may name tools to look for.
        *  Each item is added only when there's something new, so a run that finds nothing adds nothing. */
       async function search(view: ModelRequestItem[]): Promise<ItemBody[]> {
         if (parent) {
@@ -339,12 +342,18 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
 
         const knowledgeOn = deps.config.knowledge === "on";
         const toolSearchOn = deps.config.tool_search === "on";
+        const inView = searchedFor(view);
+        const unseen = deps.tools.available.filter((tool) => !inView.tools.includes(tool.name));
 
-        if (!knowledgeOn && !toolSearchOn) {
-          return [];
+        function addTools(tools: ToolDefinition[], summary: string | null): ItemBody[] {
+          const added: ItemBody = { kind: "added_tools", content: { tools }, metadata: { summary } };
+          return tools.length > 0 && withinLimit(added) ? [added] : [];
         }
 
-        const inView = searchedFor(view);
+        if (!knowledgeOn && !toolSearchOn) {
+          return addTools(unseen, null);
+        }
+
         emit({ kind: "activity", activity: knowledgeOn ? "learning" : "searching" });
         const summary = await taskSummary(modelRequest(view), callModel);
         const found: ItemBody[] = [];
@@ -356,8 +365,9 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
         if (toolSearchOn) {
           if (knowledgeOn) emit({ kind: "activity", activity: "searching" });
           const tools = await searchTools({ summary, knowledge: knowledge?.content.text ?? null, toolsInView: inView.tools });
-          const added: ItemBody = { kind: "added_tools", content: { tools }, metadata: { summary } };
-          if (tools.length > 0 && withinLimit(added)) found.push(added);
+          found.push(...addTools(tools, summary));
+        } else {
+          found.push(...addTools(unseen, null));
         }
 
         return found;
@@ -510,7 +520,7 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
   }
 
   return {
-    info: { id, domain: options.domain.name, mode: currentMode(), tasks, items: history.map(toClientItem) },
+    info: { id, domain: options.domain.name, mode: currentMode(), tasks, items: history.map(toClientItem), notices: deps.notices },
     run,
     async cancel() {
       controller?.abort();

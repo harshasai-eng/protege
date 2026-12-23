@@ -201,18 +201,24 @@ export function overSearchLimit(item: ItemBody): boolean {
  *  For tools gathered over several searches, such as a sub-agent's from its parent: each search kept its own
  *  result within the limit, but together they can pass it. */
 export function latestToolsWithinLimit(tools: ToolDefinition[]): ToolDefinition[] {
+  return tools.slice(tools.length - countToolsWithinLimit([...tools].reverse()));
+}
+
+/** How many of these tools, from the first, fit within MAX_ADDED_TOOLS_CHARS together. Stops at the first that
+ *  doesn't fit, so the ones left out are always the last. */
+export function countToolsWithinLimit(tools: ToolDefinition[]): number {
   // Counted as overSearchLimit counts them: the JSON array's brackets, each tool, and the commas between.
   let chars = 2;
-  let start = tools.length;
+  let count = 0;
 
-  while (start > 0) {
-    const next = chars + JSON.stringify(tools[start - 1]).length + (start < tools.length ? 1 : 0);
+  for (const tool of tools) {
+    const next = chars + JSON.stringify(tool).length + (count > 0 ? 1 : 0);
     if (next > MAX_ADDED_TOOLS_CHARS) break;
     chars = next;
-    start -= 1;
+    count += 1;
   }
 
-  return tools.slice(start);
+  return count;
 }
 
 export type ContextSummary = {

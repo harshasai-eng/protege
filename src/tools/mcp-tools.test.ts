@@ -146,6 +146,13 @@ test("an MCP call is titled for the client, and its long output is saved as an a
   expect(tools.overflow("mcp__github__create_issue")).toBe("artifact");
 });
 
+test("the tools available beyond the built-ins are exactly the ones the runner was given", () => {
+  const extra = mcpTools([search, createIssue], fakeCall());
+
+  expect(createTools(extra).available).toEqual(extra.map((tool) => tool.definition));
+  expect(createTools().available).toEqual([]);
+});
+
 test("a tool whose server isn't running now is unknown, like any other", async () => {
   const tools = createTools();
 

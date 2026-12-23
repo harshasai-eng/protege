@@ -71,6 +71,22 @@ test("choosing a domain starts an interactive session there", async () => {
   await vi.waitFor(() => expect(onOpen).toHaveBeenCalledWith(opened));
 });
 
+test("while the session opens it says so, and another Enter opens nothing more", async () => {
+  let open: (session: Session) => void = () => {};
+  const createSession = vi.fn(() => new Promise<Session>((resolve) => (open = resolve)));
+  const { stdin, onOpen, shows } = await welcome(fakeEngine({ createSession }));
+
+  await press(stdin, keys.enter);
+  await shows("› Finance");
+  await press(stdin, keys.enter);
+  await shows("Opening session…");
+  await press(stdin, keys.enter);
+
+  open(opened);
+  await vi.waitFor(() => expect(onOpen).toHaveBeenCalledWith(opened));
+  expect(createSession).toHaveBeenCalledTimes(1);
+});
+
 test("choosing an open session resumes it", async () => {
   const engine = fakeEngine();
   const { stdin, onOpen } = await welcome(engine);

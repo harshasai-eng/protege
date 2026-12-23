@@ -197,6 +197,28 @@ export async function loadApiKey(home: string): Promise<LoadResult<string>> {
   };
 }
 
+/** The values of a server's variables, or, for the user, why it wasn't started: a variable isn't set, or the
+ *  .env can't be read. Looked up as the API key is */
+export async function loadServerEnv(home: string, server: McpServerConfig): Promise<LoadResult<Record<string, string>>> {
+  const values = await loadEnvValues(home, server.env);
+
+  if (!values.ok) {
+    return { ok: false, problem: `MCP server ${server.name} wasn't started: ${values.problem}` };
+  }
+
+  // Naming the first is enough: setting it leads to the next.
+  const unset = server.env.find((name) => !values.value.has(name));
+
+  if (unset) {
+    return {
+      ok: false,
+      problem: `MCP server ${server.name} wasn't started: ${unset} isn't set. Put it in ${join(home, ".env")} after ${unset}=, or set it in your environment.`,
+    };
+  }
+
+  return { ok: true, value: Object.fromEntries(values.value) };
+}
+
 /** The values of the named variables that are set: the environment first, then the home's .env. A blank value
  *  counts as unset, and an unset name is left out. The .env is read only when the environment lacks a name */
 export async function loadEnvValues(home: string, names: string[]): Promise<LoadResult<Map<string, string>>> {

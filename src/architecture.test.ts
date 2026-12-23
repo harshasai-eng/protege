@@ -29,7 +29,7 @@ const allowedImports: Record<string, string[]> = {
     "prompts",
   ],
 
-  api: ["protocol", "config", "storage", "provider", "workspace", "tools", "session"],
+  api: ["protocol", "config", "storage", "provider", "workspace", "tools", "session", "mcp", "context"],
 
   cli: ["api"],
 };

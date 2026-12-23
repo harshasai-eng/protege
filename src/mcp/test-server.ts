@@ -37,6 +37,9 @@ const CALL_TOOLS: Tool[] = [
   },
 ];
 
+/** Tools too long for all of them to fit what the model is offered, for the large behavior. */
+const LARGE_TOOLS: Tool[] = [1, 2, 3].map((n) => ({ name: `big-${n}`, description: "d".repeat(20_000), inputSchema: { type: "object" as const } }));
+
 /** A 1×1 PNG. */
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
@@ -125,6 +128,10 @@ switch (process.argv[2]) {
 
   case "calls":
     await serve([CALL_TOOLS]);
+    break;
+
+  case "large":
+    await serve([LARGE_TOOLS]);
     break;
 
   // Says why on stderr, then exits before the handshake. Written synchronously so exiting can't lose it.

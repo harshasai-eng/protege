@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -136,5 +136,68 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
 
     await expect(second.run("Hi", () => {})).rejects.toMatchObject({ code: "invalid_request" });
     await expect(engine.listDomains()).rejects.toThrow();
+  });
+
+  describe("with MCP servers", () => {
+    const fixture = join(import.meta.dirname, "../mcp/test-server.ts");
+    const server = (name: string, behavior: string, env: string[] = []) =>
+      [`  ${name}:`, `    command: '${process.execPath}'`, `    args: ['${fixture}', ${behavior}]`, `    env: [${env.join(", ")}]`];
+
+    async function engineWith(settings: string[]): Promise<Engine> {
+      const ready = await readyPaths();
+      const yaml = [
+        ...settings,
+        "mcp_servers:",
+        ...server("notes", "tools", ["PID_FILE"]),
+        ...server("large", "large"),
+        ...server("github", "tools", ["PROTEGE_TEST_TOKEN"]),
+        ...server("broken", "fail"),
+        "  wrong:",
+        "    args: [serve]",
+      ];
+      await writeFile(join(paths.home, "protege.yaml"), yaml.join("\n"));
+      return createEngine(ready);
+    }
+
+    test("a session opens once the servers have started, with a notice for each that didn't and for tools that didn't fit", async () => {
+      const pidFile = join(folder, "notes.pid");
+      vi.stubEnv("PID_FILE", pidFile);
+      vi.stubEnv("PROTEGE_TEST_TOKEN", "");
+      const withServers = await engineWith(["tool_search: off"]);
+
+      try {
+        await withServers.createDomain("Notes");
+        const session = await withServers.createSession({ domain: "Notes", workspaceId: folder, kind: "interactive" });
+
+        // In order: the config's, the variables', the servers', then what didn't fit, by server.
+        expect(session.info.notices).toEqual([
+          expect.stringMatching(/^MCP server wrong was left out: /),
+          `MCP server github wasn't started: PROTEGE_TEST_TOKEN isn't set. Put it in ${join(paths.home, ".env")} after PROTEGE_TEST_TOKEN=, or set it in your environment.`,
+          expect.stringMatching(/^MCP server broken didn't start: /),
+          "1 MCP tool didn't fit and isn't available: large (1).",
+        ]);
+      } finally {
+        await withServers.disconnect();
+      }
+
+      // Disconnect stops the servers.
+      const pid = Number(await readFile(pidFile, "utf8"));
+      expect(() => process.kill(pid, 0)).toThrow();
+    });
+
+    test("with tool search on, every tool is available, so none is left out", async () => {
+      vi.stubEnv("PID_FILE", join(folder, "notes.pid"));
+      vi.stubEnv("PROTEGE_TEST_TOKEN", "token");
+      const withServers = await engineWith(["tool_search: on"]);
+
+      try {
+        await withServers.createDomain("Notes");
+        const session = await withServers.createSession({ domain: "Notes", workspaceId: folder, kind: "interactive" });
+
+        expect(session.info.notices).toEqual([expect.stringMatching(/^MCP server wrong/), expect.stringMatching(/^MCP server broken/)]);
+      } finally {
+        await withServers.disconnect();
+      }
+    });
   });
 });

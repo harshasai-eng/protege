@@ -8,11 +8,12 @@ import {
   type ModelRequestItem,
   type ModelResponse,
 } from "../provider/index.ts";
-import type { ItemBody, StoredItem } from "../storage/index.ts";
+import type { ItemBody, StoredItem, ToolDefinition } from "../storage/index.ts";
 import {
   buildModelRequestItems,
   buildReminder,
   capToolOutput,
+  countToolsWithinLimit,
   estimateRequestTokens,
   latestToolsWithinLimit,
   MAX_ADDED_TOOLS_CHARS,
@@ -65,7 +66,7 @@ test("a reminder is added when the view has none, or its latest one shows anothe
     kind: "reminder",
     content: {
       text:
-        "You're in Plan mode: you can read and run commands, but not change files.\n" +
+        "You're in Plan mode: you can read and run commands, but not change anything.\n" +
         "\nYour tasks:\n- Read the report (completed)",
     },
     metadata: { mode: "plan", tasks },
@@ -265,6 +266,22 @@ test("tools gathered over several searches keep the latest that fit one search's
   expect(overSearchLimit({ kind: "added_tools", content: { tools: tools.slice(1) }, metadata: { summary: null } })).toBe(true);
   expect(latestToolsWithinLimit(tools.slice(5))).toEqual(tools.slice(5));
   expect(latestToolsWithinLimit([])).toEqual([]);
+});
+
+test("counting from the first, tools fit one search's limit, stopping at the first that doesn't", () => {
+  const tool = (name: string, size = 9_000) => ({ name, description: "d".repeat(size), parameters: {} });
+  const tools = ["a", "b", "c", "d", "e", "f", "g"].map((name) => tool(name));
+  const added = (some: ToolDefinition[]): ItemBody => ({ kind: "added_tools", content: { tools: some }, metadata: { summary: null } });
+
+  const count = countToolsWithinLimit(tools);
+
+  expect(count).toBe(5);
+  expect(overSearchLimit(added(tools.slice(0, count)))).toBe(false);
+  expect(overSearchLimit(added(tools.slice(0, count + 1)))).toBe(true);
+
+  // A small tool after one that doesn't fit is left out too, so the ones left out are always the last.
+  expect(countToolsWithinLimit([tool("a"), tool("huge", MAX_ADDED_TOOLS_CHARS), tool("small", 10)])).toBe(1);
+  expect(countToolsWithinLimit([])).toBe(0);
 });
 
 test("the task summary asks the same request with its own instruction, and gives back the text", async () => {

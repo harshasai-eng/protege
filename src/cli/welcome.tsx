@@ -11,7 +11,9 @@ type Step =
   | { kind: "sessions"; sessions: SessionSummary[] }
   // back: whether Esc returns to the sessions (there are some)
   | { kind: "domains"; domains: Domain[]; back: boolean }
-  | { kind: "naming"; domains: Domain[]; back: boolean };
+  | { kind: "naming"; domains: Domain[]; back: boolean }
+  // Waiting for the session, which waits for MCP servers to start. Nothing to choose, so Enter can't open twice
+  | { kind: "opening" };
 
 const NEW = "new";
 
@@ -49,6 +51,8 @@ export function Welcome({ engine, workspaceId, animate, onOpen }: WelcomeProps) 
   }
 
   async function resume(id: string) {
+    setStep({ kind: "opening" });
+
     try {
       onOpen(await engine.resumeSession({ id, workspaceId }));
     } catch (cause) {
@@ -60,6 +64,7 @@ export function Welcome({ engine, workspaceId, animate, onOpen }: WelcomeProps) 
   }
 
   async function start(domain: string) {
+    setStep({ kind: "opening" });
     onOpen(await engine.createSession({ domain, workspaceId, kind: "interactive" }));
   }
 
@@ -138,6 +143,9 @@ export function Welcome({ engine, workspaceId, animate, onOpen }: WelcomeProps) 
             <Hint text={step.back ? "↑↓ choose · enter select · esc back" : "↑↓ choose · enter select · ctrl-c quit"} />
           </>
         );
+
+      case "opening":
+        return <Text dimColor>Opening session…</Text>;
 
       case "naming":
         return (

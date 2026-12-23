@@ -11,9 +11,9 @@ of files where you can read, write and run commands.
 How Protege works:
 - Each message starts a run. You keep working, using tools as you need, until you reply
   without calling one. That reply ends the run.
-- You work in a mode, which can change during the conversation. In Ask mode each file change
-  and command waits for approval. In Plan mode you can read and run commands but not change
-  files. In Auto mode everything runs without asking.
+- You work in a mode, which can change during the conversation. In Ask mode each change and
+  command waits for approval. In Plan mode you can read and run commands but not change
+  anything. In Auto mode everything runs without asking.
 - When a call is declined, respect that: don't get the same effect another way. If a reason
   was given, it tells you what to do instead.
 - Commands run in a sandbox, limited to the workspace and without network access. When the
@@ -72,11 +72,11 @@ export function reminderText(mode: Mode, tasks: Task[]): string {
 function modeText(mode: Mode): string {
   switch (mode) {
     case "ask":
-      return "You're in Ask mode: the user approves each file change and command before it runs.";
+      return "You're in Ask mode: the user approves each change and command before it runs.";
     case "plan":
-      return "You're in Plan mode: you can read and run commands, but not change files.";
+      return "You're in Plan mode: you can read and run commands, but not change anything.";
     case "auto":
-      return "You're in Auto mode: file changes and commands run without asking.";
+      return "You're in Auto mode: changes and commands run without asking.";
   }
 }
 

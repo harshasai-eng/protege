@@ -107,7 +107,7 @@ async function startSession(callModel: CallModel, runTool: RunTool = ranTool): P
   if (!domain) throw new Error("domain was not saved");
 
   return createLiveSession(
-    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, tools: toolsWith(runTool), config },
+    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, tools: toolsWith(runTool), config, notices: [] },
     { domain, workspaceId: home, kind: "interactive" },
   );
 }
@@ -501,8 +501,8 @@ test("an MCP tool goes through the session's tools: titled by its names, its lon
     item: expect.objectContaining({ kind: "tool_call", tool: "mcp__notes__search", title: "Use notes: search" }),
   });
   const saved = await savedItems(session.info.id);
-  const name = `${saved[1]?.itemId}.txt`;
-  expect(saved[2]).toMatchObject({ kind: "tool_output", content: { artifact: { name, mediaType: "text/plain" } }, metadata: null });
+  const name = `${saved[2]?.itemId}.txt`;
+  expect(saved[3]).toMatchObject({ kind: "tool_output", content: { artifact: { name, mediaType: "text/plain" } }, metadata: null });
   expect(new TextDecoder().decode((await storage.readArtifact(session.info.id, name)) ?? new Uint8Array())).toBe(full);
 });
 
@@ -723,7 +723,7 @@ test("a worker's mode can't change", async () => {
   const domain = await storage.findDomain("Work");
   if (!domain) throw new Error("domain was not saved");
   const worker = createLiveSession(
-    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel: model(text("Hi")), tools: toolsWith(ranTool), config },
+    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel: model(text("Hi")), tools: toolsWith(ranTool), config, notices: [] },
     { domain, workspaceId: home, kind: "worker" },
   );
 
@@ -861,7 +861,7 @@ test("a sub-agent that stops early is a failed call that says why", async () => 
 test("only an interactive session's mode can change", async () => {
   const domain = await storage.findDomain("Work");
   if (!domain) throw new Error("domain was not saved");
-  const deps = { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel: model(text("Hi")), tools: toolsWith(ranTool), config };
+  const deps = { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel: model(text("Hi")), tools: toolsWith(ranTool), config, notices: [] };
   const parent = { sessionId: "p", callItemId: 1, mode: () => "ask" as const, waiting: new Map(), tools: [] };
   const subagent = createLiveSession(deps, { domain, workspaceId: home, kind: "subagent", parent });
 
@@ -987,7 +987,7 @@ test("once the view is over the budget, the model summarizes it and carries on f
 });
 
 function deps(callModel: CallModel) {
-  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, tools: toolsWith(ranTool), config };
+  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, tools: toolsWith(ranTool), config, notices: [] };
 }
 
 /** Every hold, by session. */
@@ -1466,4 +1466,96 @@ test("a sub-agent's inherited tools keep only the parent's latest that fit one s
   // The parent's two searches added six tools; the sub-agent's request is the third.
   const child = requests[2]?.items.find((item) => item.kind === "added_tools");
   expect(child?.kind === "added_tools" && child.content.tools.map((found) => found.name)).toEqual(["b", "c", "d", "e", "f"]);
+});
+
+const notesTools = mcpTools(
+  ["search", "add"].map((tool) => ({
+    name: `mcp__notes__${tool}`,
+    server: "notes",
+    tool,
+    description: `${tool} notes`,
+    parameters: { type: "object" },
+    readOnly: tool === "search",
+  })),
+  async () => ({ output: "3 notes", error: null, image: null }),
+);
+
+/** A session whose engine offers the notes server's tools beyond the built-ins. */
+async function startOfferingSession(settings: Config, callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {
+  taskSummaries = [];
+  const domain = await storage.findDomain("Work");
+  if (!domain) throw new Error("domain was not saved");
+  const tools = { ...createTools(notesTools), run: runTool };
+  return createLiveSession({ ...deps(summarizingTasks(callModel)), tools, config: settings }, { domain, workspaceId: home, kind: "interactive" });
+}
+
+test("with tool search off, the model is offered the engine's tools once, without summarizing the task", async () => {
+  const session = await startOfferingSession(config, model(text("Hi"), text("Again")));
+
+  const events = await runToEnd(session, "Find my notes");
+  await runToEnd(session, "And again");
+
+  expect(taskSummaries).toEqual([]);
+  expect(activities(events)).toEqual(["working"]);
+  expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "added_tools", "reminder"]);
+  expect(requests[0]?.items[1]).toMatchObject({
+    content: { tools: [{ name: "mcp__notes__search" }, { name: "mcp__notes__add" }] },
+    metadata: { summary: null },
+  });
+  expect(events).toContainEqual({ kind: "item", item: { id: expect.any(Number), kind: "added_tools", tools: ["mcp__notes__search", "mcp__notes__add"] } });
+  // Already in view, so the next run adds nothing.
+  expect(requests[1]?.items.filter((item) => item.kind === "added_tools")).toHaveLength(1);
+});
+
+test("with only knowledge on, the lesson comes first, then the engine's tools", async () => {
+  const session = await startOfferingSession(knowledgeOn, model(text("Hi")));
+
+  await runToEnd(session, "Find my notes");
+
+  expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "knowledge", "added_tools", "reminder"]);
+  expect(requests[0]?.items[2]).toMatchObject({ metadata: { summary: null } });
+});
+
+test("after a compaction drops them, the engine's tools are offered again", async () => {
+  const reads = (count: number) => callTools(...Array<string>(count).fill("read_file"));
+  const session = await startOfferingSession(config, model(reads(9), reads(8), text("Read 17 files so far."), text("Done")), async () => ({
+    output: "x".repeat(50_000),
+    error: null,
+    image: null,
+  }));
+
+  await runToEnd(session, "Read everything");
+
+  expect(requests[3]?.items.map((item) => item.kind)).toEqual(["user", "compaction", "added_tools", "reminder"]);
+});
+
+test("a resumed session that already has the engine's tools in view isn't offered them again", async () => {
+  const session = await startOfferingSession(config, model(text("Hi")));
+  await runToEnd(session, "Find my notes");
+  await session.release();
+  requests = [];
+
+  const resumed = await resumeLiveSession({ ...deps(model(text("Welcome back"))), tools: createTools(notesTools) }, { id: session.info.id, workspaceId: home });
+  await runToEnd(resumed, "Again");
+
+  expect(requests[0]?.items.filter((item) => item.kind === "added_tools")).toHaveLength(1);
+});
+
+test("a sub-agent gets the engine's tools through its parent", async () => {
+  const session = await startOfferingSession(config, model(callAgent("Search the notes."), text("Three notes."), text("Done")), runTool);
+
+  await runToEnd(session, "What do the notes say?");
+
+  expect(requests[1]?.items.map((item) => item.kind)).toEqual(["user", "added_tools", "reminder"]);
+  expect(requests[1]?.items[1]).toMatchObject({ content: { tools: [{ name: "mcp__notes__search" }, { name: "mcp__notes__add" }] } });
+});
+
+test("a session's info carries the engine's notices", async () => {
+  const domain = await storage.findDomain("Work");
+  if (!domain) throw new Error("domain was not saved");
+  const notices = ["MCP server github wasn't started: GITHUB_TOKEN isn't set."];
+
+  const session = createLiveSession({ ...deps(model(text("Hi"))), notices }, { domain, workspaceId: home, kind: "interactive" });
+
+  expect(session.info.notices).toEqual(notices);
 });

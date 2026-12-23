@@ -28,8 +28,9 @@ The CLI imports only `api`, which re-exports `protocol`. Internal modules
 import `protocol` directly. It has no external module dependencies.
 
 Session can use the other engine modules and infrastructure. The API
-assembles the engine, so it also uses config, storage, provider, workspace
-and the tool runner. Tools can use prompts, storage types, workspace and
+assembles the engine, so it also uses config, storage, provider, workspace,
+the tool runner, mcp to start the servers and context to size the tools it
+offers. Tools can use prompts, storage types, workspace and
 mcp. Context and knowledge can use prompts.
 Provider uses storage's item types. Storage has no dependency on provider.
 Workspace imports the `ProtegePaths` type from config.
@@ -769,36 +770,43 @@ the official TypeScript client (`@modelcontextprotocol/client`), which only
 it imports, and hands back plain data; policy stays in `tools`. It imports
 only `protocol`, and is the one module besides `workspace` that starts
 processes. `tools` and `api` may import it; session reaches MCP tools only
-through `tools`. Built so far: starting servers, the catalog, calling a tool
-and closing (`startServers`, `ready`, `call`, `close`), and MCP tools as
-ordinary tools (`mcpTools`), which nothing uses yet: `api` passes
-`createTools()` no MCP tools until it starts servers. The rest of this
-section is planned, except where marked built. Its tests run a real stdio
-server, `src/mcp/test-server.ts`, written with
-`@modelcontextprotocol/server` (a dev dependency) and left out of the build.
+through `tools`. Its tests run a real stdio server, `src/mcp/test-
+server.ts`, written with `@modelcontextprotocol/server` (a dev dependency)
+and left out of the build.
 
-**Configuration.** Servers are global and written by hand in protege.yaml, as
-"Configuration and validation" describes; reading them is built. A server's
-`env` values come from `loadEnvValues` when it starts, and a name that isn't
-set leaves out that server, like a mistake in its entry. A server gets those
-variables on top of the SDK's default inherited set (`HOME`, `LOGNAME`,
-`PATH`, `SHELL`, `TERM`, `USER`), so `PROTEGE_API_KEY` never reaches one.
-Servers are stdio only, and changes apply on the next start. There are no
-per-server tool lists and no `required` flag: the mode gates calls, and a
-failed server never stops Protege.
+**Configuration.** Servers are global and written by hand in protege.yaml,
+as "Configuration and validation" describes. A server's `env` values come
+from `loadServerEnv` before any server starts, looked up as the API key is.
+A name that isn't set, or a `.env` that can't be read, leaves out that
+server with a notice saying where to set it, such as "MCP server github
+wasn't started: GITHUB_TOKEN isn't set. Put it in ~/.protege/.env after
+GITHUB_TOKEN=, or set it in your environment." A server gets those variables
+on top of the SDK's default inherited set (`HOME`, `LOGNAME`, `PATH`,
+`SHELL`, `TERM`, `USER`), so `PROTEGE_API_KEY` never reaches one. It runs in
+Protege's working folder, the project folder for the CLI, as Codex and
+opencode default; a per-server folder can come later. Servers are stdio
+only, and changes apply on the next start. There are no per-server tool
+lists and no `required` flag: the mode gates calls, and a failed server
+never stops Protege.
 
-**Lifecycle.** `createEngine` will start every server without waiting, so
-the welcome screen appears at once; `createSession` and `resumeSession` will
-wait for them while the CLI shows "Opening session…". `startServers` starts
-them all at once and returns; `ready()` settles once each has connected or
-failed, the same promise every time. A server gets 30 seconds to start,
-connect and list its tools, enough for `npx` to download a package on a cold
-cache. Connecting uses the 2025 `initialize` handshake, the SDK's default;
-the 2026 `server/discover` probe comes with HTTP servers. `listTools`
-follows the server's pages itself. A server that can't start (a bad command,
-a crash, the deadline) is stopped and skipped, and the rest carry on; `ready()` lists one problem for each, in config order, such
-as `MCP server github didn't start: Connection closed`, followed by the end
-of its stderr. Each Protege process runs its own servers, as child processes
+**Lifecycle.** `createEngine` starts every server without waiting, so the
+welcome screen appears at once. It does every step that can fail first and
+starts the servers last, since a throw after they start would leave their
+processes running with nothing to stop them. Once `ready()` settles, `api`
+builds the session dependencies once, with the tools and notices, and every
+session shares them; `createSession` and `resumeSession` wait for that while
+the CLI shows "Opening session…". Waiting at the first run instead, as
+opencode does, would need tools and notices that arrive mid-session.
+`startServers` starts them all at once and returns; `ready()` settles once
+each has connected or failed, the same promise every time. A server gets 30
+seconds to start, connect and list its tools, enough for `npx` to download a
+package on a cold cache. Connecting uses the 2025 `initialize` handshake,
+the SDK's default; the 2026 `server/discover` probe comes with HTTP servers.
+`listTools` follows the server's pages itself. A server that can't start (a
+bad command, a crash, the deadline) is stopped and skipped, and the rest
+carry on; `ready()` lists one problem for each, in config order, such as
+`MCP server github didn't start: Connection closed`, followed by the end of
+its stderr. Each Protege process runs its own servers, as child processes
 with the user's privileges and outside the sandbox: the one exception to
 workspace owning processes, made by the user configuring the server.
 
@@ -861,44 +869,51 @@ machines, such as an unpinned `npx` package.
 
 **What the model sees.** MCP tools reach the model only through
 `added_tools`; `prompt.tools` stays the built-ins. With tool search off, the
-search step adds the slice: the catalog's tools in order, stopping at the
-first that would take the definitions past `MAX_ADDED_TOOLS_CHARS`, less
-those already in the view. The slice is computed once per engine, so every
-run takes the same one; choosing servers by domain, when it comes, belongs
-where the slice is built. So an item is added only when something is new: a
-session's first run, the first call after a compaction, and a resume with
-new servers. History is never edited. A tool whose server is gone in this
-process stays declared until a compaction, and calling it gets the
-no-such-tool error every unknown or unoffered tool gets: "There is no tool
-named X in this session. If the task needs it, say so." The wording assumes
-no user, since every kind of session gets MCP tools, and `tools` never reads
-an `mcp__` prefix. A sub-agent gets the slice, or whatever tool search
-found, through its parent's tools.
+search step adds the slice (`Tools.available`) less those already in the
+view, after the lesson when knowledge is on; with both searches off it makes
+no task summary. The slice is the catalog's tools in order, stopping at the
+first that would take the definitions as sent past `MAX_ADDED_TOOLS_CHARS`
+(context's `countToolsWithinLimit`, which `latestToolsWithinLimit` shares),
+so the tools left out are always the catalog's tail. There is no cap per
+tool: one huge schema early in the config crowds out the rest, and the
+notice names the servers to check, which the user controls. Codex skips a
+tool that doesn't fit and carries on, for its plugin tools, and leaves the
+tools of servers the user configures uncapped. The slice is computed once
+per engine, so every run takes the same one; choosing servers by domain,
+when it comes, belongs where the slice is built. So an item is added only
+when something is new: a session's first run, the first call after a
+compaction, and a resume with new servers. History is never edited. A tool
+whose server is gone in this process stays declared until a compaction, and
+calling it gets the no-such-tool error every unknown or unoffered tool gets:
+"There is no tool named X in this session. If the task needs it, say so."
+The wording assumes no user, since every kind of session gets MCP tools, and
+`tools` never reads an `mcp__` prefix. A sub-agent gets the slice, or
+whatever tool search found, through its parent's tools.
 
 Three sets of MCP tools: the catalog, every tool of every server that
 started, which `mcp` builds; the available tools, which this engine offers
 and can run, chosen once by `api`; and those in a conversation's view. With
 tool search off, the available tools are the slice; with it on, the whole
 catalog, which search picks from. `tools` registers only the available
-tools, so with tool search off a tool past the slice doesn't exist in this
-process, for the model or the runner, as Codex lets a tool be called only
-when it's shown or, with tool search on, findable. With tool search on, a
-tool search could find but hasn't added can be called; Claude Code instead
-refuses a deferred tool until it's loaded, which would need the runner to
-read the view.
+tools, the `extra` that `Tools.available` is derived from, so with tool
+search off a tool past the slice doesn't exist in this process, for the
+model or the runner, as Codex lets a tool be called only when it's shown or,
+with tool search on, findable. With tool search on, a tool search could find
+but hasn't added can be called; Claude Code instead refuses a deferred tool
+until it's loaded, which would need the runner to read the view.
 
-**Running a call** (built). `mcpTools(available, call)` turns catalog
-entries into ordinary `Tool`s, which `createTools` takes as `extra`, so one
-lookup, argument check, permission gate and catch serve built-in and MCP
-tools alike, as opencode registers MCP tools beside its own. An MCP tool's
+**Running a call.** `mcpTools(available, call)` turns catalog entries into
+ordinary `Tool`s, which `createTools` takes as `extra`, so one lookup,
+argument check, permission gate and catch serve built-in and MCP tools
+alike, as opencode registers MCP tools beside its own. An MCP tool's
 `prepare` checks only that the arguments are a JSON object; the server
 checks the rest and says what's wrong. Its definition drops the `$schema`
 marker, as `defineTool` does, and gets empty `properties` when the server
 left them out, as OpenAI requires and Codex and pi add. Still open, until
-MCP tools first reach the model: whether OpenAI refuses a schema with
-`anyOf`, `oneOf` or `allOf` at its top, and, for other providers, property
-names they refuse, which pi leaves such a tool out for. Either would break
-every request of a session that added the tool, as a bad image would. An MCP
+tried against the real API: whether OpenAI refuses a schema with `anyOf`,
+`oneOf` or `allOf` at its top, and, for other providers, property names they
+refuse, which pi leaves such a tool out for. Either would break every
+request of a session that added the tool, as a bad image would. An MCP
 tool's effect is `read` when the catalog marks it read-only, otherwise
 `write`: reads run in every mode, and the rest ask in Ask, run in Auto and
 are denied in Plan, since workspace's read-only enforcement doesn't reach
@@ -911,7 +926,7 @@ value` lines. The output is an ordinary `tool_output`: `call` returns the
 full text, session caps it, and MCP tools are listed to overflow to an
 artifact.
 
-**A call** (built). `call(name, args, signal)` follows the route and returns
+**A call.** `call(name, args, signal)` follows the route and returns
 a result shaped like a tool's: `output`, `image`, and `error` of `failed` or
 `timeout`. A call gets 300 seconds, flat, as in Codex: enough for a big
 search or a build, and Esc ends it sooner. The SDK times it and, when time
@@ -951,15 +966,19 @@ history as it was, which would also cover size and is the fuller answer if
 such refusals appear.
 
 **Notices.** `SessionInfo.notices` lists what the user should know about how
-the session was set up in this process: servers that didn't start and tools
-left out of the slice. It is never saved and
-never shown to the model; the CLI prints each in yellow under the header.
+the session was set up in this process, in this order: mistakes in the
+config's server entries, servers left out for a variable, servers that
+didn't start, and tools that didn't fit, as "12 MCP tools didn't fit and
+aren't available: github (10), notes (2)." `api` builds them once with the
+session dependencies, which carry them to each session's info. They are
+never saved and never shown to the model; the CLI prints each in yellow
+under the header.
 
-**Later.** Real knowledge and tool search; HTTP servers, with the 2026 probe and failures
-that are per call rather than "stopped"; OAuth; restarting servers;
-`protege mcp add`; the model adding servers with approval; server
-instructions beside the tools they describe; `list_changed`; and
-per-domain and organization layers.
+**Later.** Real knowledge and tool search; HTTP servers, with the 2026 probe
+and failures that are per call rather than "stopped"; OAuth; restarting
+servers; `protege mcp add`; the model adding servers with approval; server
+instructions beside the tools they describe; `list_changed`; and per-domain
+and organization layers.
 
 ## Command line
 
@@ -985,22 +1004,26 @@ chat. The welcome screen is in Ink's live area, so the switch erases it.
   domain" first and start on the most recent, so reusing a domain is the easy
   path. A new domain is named in place. In use, not found and invalid names
   are explained in yellow. Pickers scroll 8 rows with bare "↑ more" /
-  "↓ more". Ctrl-C leaves at once, since nothing is held yet.
+  "↓ more". While a session opens, which waits for the MCP servers, the
+  picker gives way to "Opening session…", so a second Enter can't open
+  another. Ctrl-C leaves at once, since nothing is held yet.
 - **Chat.** Finished entries go into `<Static>` and stay in scrollback: the
   header (`protege`, the domain and folder), your messages from the engine's
   `user` items, replies rendered from Markdown, and each finished tool call
   (`✓` or `✗`, its title and two lines of output). Recalled knowledge shows
   its first two lines as the model reads it, and added tools show as "Added
-  tools:" and their names (none, nothing). A resumed session replays
-  its last run the same way, after "(N earlier messages)". The live area
-  holds tool calls still running (`●`), unfinished tasks, then the spinner
-  (braille wings, the activity's word shimmering in cyan, elapsed time) or a
-  request, then the input and a footer with the mode. `chat-state.ts` turns
-  each run event into state, a pure reducer that is tested on its own. Enter
-  during a run waits and keeps the draft. Esc or Ctrl-C stops a run; Ctrl-C
-  again while it stops leaves, once disconnecting has saved the run's end. Shift+Tab cycles Ask,
-  Auto and Plan. Only `/finish` and `/exit` are commands; another `/word`
-  is explained, not sent. A refused message comes back to the input.
+  42 tools:" and their names on one line, cut to the terminal's width (none,
+  nothing). The engine's notices follow the header in yellow. A resumed
+  session replays its last run the same way, after "(N earlier messages)".
+  The live area holds tool calls still running (`●`), unfinished tasks, then
+  the spinner (braille wings, the activity's word shimmering in cyan,
+  elapsed time) or a request, then the input and a footer with the mode.
+  `chat-state.ts` turns each run event into state, a pure reducer that is
+  tested on its own. Enter during a run waits and keeps the draft. Esc or
+  Ctrl-C stops a run; Ctrl-C again while it stops leaves, once disconnecting
+  has saved the run's end. Shift+Tab cycles Ask, Auto and Plan. Only
+  `/finish` and `/exit` are commands; another `/word` is explained, not
+  sent. A refused message comes back to the input.
 - **Requests** replace the spinner and the input with one prompt in a gray
   rounded box titled with the wings at rest. Approval shows at most four
   detail lines. "Don't allow, and say what to do instead", "Something else…"

@@ -35,16 +35,20 @@ export type ChatAction =
   | { type: "you"; text: string }
   | { type: "notice"; text: string };
 
-/** A session as it opens: the header, then a resumed session's last run and its unfinished tasks. */
+/** A session as it opens: the header and the engine's notices, then a resumed session's last run and its
+ *  unfinished tasks. */
 export function openChat(info: SessionInfo, folder: string): ChatState {
+  const notices: Entry[] = info.notices.map((text, n) => ({ key: `notice:${n}`, kind: "notice", text }));
+
   return {
-    entries: [{ key: "header", kind: "header", domain: info.domain, folder }, ...historyEntries(info.items)],
+    entries: [{ key: "header", kind: "header", domain: info.domain, folder }, ...notices, ...historyEntries(info.items)],
     calls: [],
     tasks: info.tasks,
     mode: info.mode,
     run: null,
     request: null,
-    notices: 0,
+    // Later notices count on from these, so each keeps its own key.
+    notices: notices.length,
   };
 }
 

@@ -25,6 +25,8 @@ export interface Tools {
   overflow(name: string): "artifact" | "error";
   /** Checks the call's arguments, asks the permission gate, runs it. Never throws: a failure is ToolResult.error */
   run(call: ToolCall, context: ToolContext): Promise<ToolResult>;
+  /** The tools beyond the built-ins, which reach the model through added_tools rather than the prompt */
+  available: ToolDefinition[];
 }
 
 export type RunTool = Tools["run"];
@@ -35,6 +37,7 @@ export function createTools(extra: Tool[] = []): Tools {
   const tools = new Map<string, Tool>([...BUILT_IN_TOOLS, ...extra].map((tool) => [tool.definition.name, tool]));
 
   return {
+    available: extra.map((tool) => tool.definition),
     title: (call) => {
       const found = prepare(tools, call);
       return "problem" in found ? call.name : found.prepared.title;

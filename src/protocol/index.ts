@@ -107,8 +107,9 @@ export type RunEndReason =
 
 export type RunStopReason = Exclude<RunEndReason, "completed">;
 
-/** The session as it was when opened. After that, track it from run events and your setMode calls */
-export type SessionInfo = { id: string; domain: string; mode: Mode; tasks: Task[]; items: ClientItem[] };
+/** The session as it was when opened. After that, track it from run events and your setMode calls.
+ *  notices: lines for the user about the engine's setup, such as an MCP server that didn't start */
+export type SessionInfo = { id: string; domain: string; mode: Mode; tasks: Task[]; items: ClientItem[]; notices: string[] };
 
 export type RunEvent =
   | { kind: "item"; item: ClientItem }

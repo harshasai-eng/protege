@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { developmentPaths, loadApiKey, loadConfig, type Config, type ProtegePaths } from "../config/index.ts";
+import { developmentPaths, loadApiKey, loadConfig, loadServerEnv, type Config, type ProtegePaths } from "../config/index.ts";
+import { countToolsWithinLimit } from "../context/index.ts";
+import { startServers, type McpServerStart, type McpTool } from "../mcp/index.ts";
 import { ApiError, type Engine, type Session } from "../protocol/index.ts";
 import { createCallModel } from "../provider/index.ts";
 import { createLiveSession, resumeLiveSession, type SessionDependencies } from "../session/index.ts";
 import { checkDatabase, checkHome, openStorage } from "../storage/index.ts";
-import { createTools } from "../tools/index.ts";
+import { createTools, mcpTools } from "../tools/index.ts";
 import { checkRuntime, localWorkspaceId } from "../workspace/index.ts";
 
 export * from "../protocol/index.ts";
@@ -21,18 +23,47 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
     throw new ApiError("not_ready", readiness.problems.join("\n"));
   }
 
+  const { config } = readiness;
+  const version = protegeVersion();
+  const callModel = createCallModel(readiness.apiKey);
+
+  // A server missing a variable isn't started, and the user is told which.
+  const toStart: McpServerStart[] = [];
+  const envProblems: string[] = [];
+
+  for (const server of config.mcpServers) {
+    const env = await loadServerEnv(paths.home, server);
+
+    if (env.ok) {
+      toStart.push({ name: server.name, command: server.command, args: server.args, env: env.value });
+    } else {
+      envProblems.push(env.problem);
+    }
+  }
+
   const storage = await openStorage(paths.home);
 
-  // Built once and shared by every session this engine starts.
-  const deps: SessionDependencies = {
-    paths,
-    version: protegeVersion(),
-    storage,
-    callModel: createCallModel(readiness.apiKey),
-    // No MCP tools yet: servers start here in a later increment.
-    tools: createTools(),
-    config: readiness.config,
-  };
+  // Last, so nothing can fail once the servers' processes are running. They run in Protege's working folder.
+  const servers = startServers(toStart, { version });
+
+  // Built once the servers have started or failed, and shared by every session this engine starts. Never
+  // rejects: ready() doesn't, and the rest works only on what it gave.
+  const ready: Promise<SessionDependencies> = servers.ready().then(({ catalog, problems }) => {
+    const all = mcpTools(catalog, servers.call);
+    // With tool search off, the model is offered every one, so only the first that fit are available.
+    const count = config.tool_search === "on" ? all.length : countToolsWithinLimit(all.map((tool) => tool.definition));
+    const leftOut = leftOutNotice(catalog.slice(count));
+
+    return {
+      paths,
+      version,
+      storage,
+      callModel,
+      tools: createTools(all.slice(0, count)),
+      config,
+      notices: [...config.mcpProblems, ...envProblems, ...problems, ...(leftOut ? [leftOut] : [])],
+    };
+  });
 
   // The sessions this engine has handed out and not yet released; disconnect lets go of them all.
   const sessions = new Set<Session>();
@@ -62,6 +93,7 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
     },
 
     async createSession(options) {
+      const deps = await ready;
       const domain = await storage.findDomain(options.domain);
 
       if (!domain) {
@@ -86,6 +118,7 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
     },
 
     async resumeSession(options) {
+      const deps = await ready;
       const session: Session = await resumeLiveSession(deps, {
         id: options.id,
         workspaceId: localWorkspaceId(options.workspaceId),
@@ -102,9 +135,25 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
         await session.release();
       }
 
+      await servers.close();
       storage.close();
     },
   };
+}
+
+/** For the user: how many tools didn't fit, by server in config order, or none when all did. */
+function leftOutNotice(leftOut: McpTool[]): string | null {
+  if (leftOut.length === 0) {
+    return null;
+  }
+
+  const counts = new Map<string, number>();
+  for (const tool of leftOut) counts.set(tool.server, (counts.get(tool.server) ?? 0) + 1);
+  const servers = [...counts].map(([server, count]) => `${server} (${count})`).join(", ");
+
+  return leftOut.length === 1
+    ? `1 MCP tool didn't fit and isn't available: ${servers}.`
+    : `${leftOut.length} MCP tools didn't fit and aren't available: ${servers}.`;
 }
 
 export type Readiness =

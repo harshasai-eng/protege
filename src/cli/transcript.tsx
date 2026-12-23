@@ -38,7 +38,12 @@ function content(entry: Entry, columns: number) {
     case "knowledge":
       return <KnowledgeView text={entry.text} />;
     case "added_tools":
-      return <Text dimColor>Added tools: {entry.tools.join(", ")}</Text>;
+      // One line however many: with MCP servers it can be dozens.
+      return (
+        <Text dimColor wrap="truncate-end">
+          Added {entry.tools.length === 1 ? "1 tool" : `${entry.tools.length} tools`}: {entry.tools.join(", ")}
+        </Text>
+      );
     case "notice":
       return <Text color="yellow">{entry.text}</Text>;
   }

@@ -8,6 +8,7 @@ import {
   loadApiKey,
   loadConfig,
   loadEnvValues,
+  loadServerEnv,
   prepareApiKeyFile,
   prepareConfigFile,
 } from "./index.ts";
@@ -356,5 +357,48 @@ describe("loadEnvValues", () => {
     await writeFile(join(home, ".env"), "OTHER=x\n");
 
     expect(await loadEnvValues(home, ["__proto__", "constructor"])).toEqual({ ok: true, value: new Map() });
+  });
+});
+
+describe("loadServerEnv", () => {
+  let home: string;
+  const github = { name: "github", command: "github-mcp", args: [], env: ["GITHUB_TOKEN", "GITHUB_ORG"] };
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), "protege-"));
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  test("gives every variable's value, from the environment or .env", async () => {
+    vi.stubEnv("GITHUB_TOKEN", "token");
+    await writeFile(join(home, ".env"), "GITHUB_ORG=acme\n");
+
+    expect(await loadServerEnv(home, github)).toEqual({ ok: true, value: { GITHUB_TOKEN: "token", GITHUB_ORG: "acme" } });
+  });
+
+  test("a server with no variables gets none", async () => {
+    expect(await loadServerEnv(home, { ...github, env: [] })).toEqual({ ok: true, value: {} });
+  });
+
+  test("an unset variable means the server isn't started, and says where to set it", async () => {
+    vi.stubEnv("GITHUB_ORG", "acme");
+
+    expect(await loadServerEnv(home, github)).toEqual({
+      ok: false,
+      problem: `MCP server github wasn't started: GITHUB_TOKEN isn't set. Put it in ${join(home, ".env")} after GITHUB_TOKEN=, or set it in your environment.`,
+    });
+  });
+
+  test("an unreadable .env means the server isn't started", async () => {
+    await mkdir(join(home, ".env"));
+
+    expect(await loadServerEnv(home, github)).toEqual({
+      ok: false,
+      problem: `MCP server github wasn't started: Cannot read ${join(home, ".env")}. Check file permissions.`,
+    });
   });
 });
