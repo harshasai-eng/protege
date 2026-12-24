@@ -808,7 +808,11 @@ The Anthropic adapter calls the Messages API through the official
 effort, streaming and reading the final message whole, since the SDK won't send
 a request that may run this long without streaming. `max_tokens` is 128K, the
 most the model can write, so no reply is cut short; output is billed as made
-and rate limits count only what's generated. It is
+and rate limits count only what's generated. Strict mode takes only part of
+JSON Schema, so a strict tool's schema goes through the SDK's own
+`transformJSONSchema`, which moves the rest, such as Zod's `minimum` and
+`minLength`, into descriptions the model reads; the tool still checks its full
+schema when called. A server's tool, not strict, goes as it came. It is
 stateless, with one automatic cache breakpoint that moves with the
 conversation, kept for an hour: a write then costs 2× rather than 1.25×, which
 pays off because a chat often pauses for longer than the default 5 minutes.
@@ -1079,10 +1083,13 @@ alike, as opencode registers MCP tools beside its own. An MCP tool's
 checks the rest and says what's wrong. Its definition drops the `$schema`
 marker, as `defineTool` does, gets empty `properties` when the server left
 them out, as OpenAI requires and Codex and pi add, and gets `type: "object"`
-when it has none, as Anthropic requires of a schema of only `anyOf`. Nothing
-else is changed: OpenAI accepts a schema with `anyOf`, `oneOf` or `allOf` at
-its top, as sent with `strict: false` (tried once against the real API with
-Protege's model, December 2026). Still open, for other
+when it has none, as Anthropic requires. It also loses `anyOf`, `oneOf` and
+`allOf` at its top, which Anthropic refuses on any tool, as pi and Hermes drop
+them; nested ones stay. They usually only say which fields are required
+together, which the server checks anyway. OpenAI accepts them there with
+`strict: false` (tried once against the real API with Protege's model,
+December 2026), so it loses only that hint, for one shape on every provider.
+Nothing else is changed. Still open, for other
 providers: property names they refuse, which pi leaves such a tool out for.
 A schema the provider refuses would break every request of a session that
 added the tool, as a bad image would. An MCP tool's effect is `read` when

@@ -66,6 +66,31 @@ describe("the request", () => {
     expect(body).not.toHaveProperty("tools");
   });
 
+  test("a strict tool's limits that strict mode can't take move into descriptions; a server's tool goes as it came", () => {
+    const limited = (name: string, strict?: boolean): ToolDefinition => ({
+      name,
+      description: "Wait",
+      parameters: { type: "object", properties: { seconds: { type: "integer", minimum: 1, maximum: 600 } }, required: ["seconds"], additionalProperties: false },
+      ...(strict !== undefined && { strict }),
+    });
+    const body = buildRequestBody({ ...request([user(1, "Hi")]), prompt: { ...prompt, tools: [limited("wait"), limited("server_wait", false)] } });
+
+    expect(body.tools).toEqual([
+      {
+        name: "wait",
+        description: "Wait",
+        input_schema: {
+          type: "object",
+          properties: { seconds: { type: "integer", description: "{minimum: 1, maximum: 600}" } },
+          required: ["seconds"],
+          additionalProperties: false,
+        },
+        strict: true,
+      },
+      { name: "server_wait", description: "Wait", input_schema: limited("server_wait").parameters, strict: false },
+    ]);
+  });
+
   test("between replies, the user's side goes first and Protege's notes after it, as one system message", () => {
     const image = { mediaType: "image/png", data: "iVBORw0KGgo=" };
     const body = buildRequestBody(
@@ -308,11 +333,12 @@ test.skipIf(!apiKey)("smoke: a tool call round trip, with the second call readin
 test.skipIf(!apiKey)("smoke: a tool added in a system message beside a note, with an MCP-style schema, can be called", { timeout: 300_000 }, async () => {
   const attempt = createAnthropicAttempt(apiKey ?? "");
   const { signal } = new AbortController();
-  // As mcp-tools shapes a server's schema of only anyOf: type and properties added.
+  // As mcp-tools shapes a server's schema: type added, the top-level anyOf saying "name or id" dropped, the nested one
+  // kept.
   const lookup: ToolDefinition = {
     name: "lookup_city",
     description: "Facts about a city, by name or by id",
-    parameters: { type: "object", properties: {}, anyOf: [{ properties: { name: { type: "string" } }, required: ["name"] }, { properties: { id: { type: "number" } }, required: ["id"] }] },
+    parameters: { type: "object", properties: { name: { type: "string" }, id: { anyOf: [{ type: "number" }, { type: "string" }] } } },
     strict: false,
   };
 

@@ -1,4 +1,5 @@
 import Anthropic, { APIConnectionError, APIError, APIUserAbortError } from "@anthropic-ai/sdk";
+import { transformJSONSchema } from "@anthropic-ai/sdk/lib/transform-json-schema";
 import type {
   BetaContentBlock,
   BetaBase64ImageSource,
@@ -204,12 +205,17 @@ function toolResult(callId: string, item: Extract<StoredItem, { kind: "tool_outp
   };
 }
 
+/** Strict mode takes only part of JSON Schema, so the SDK's own conversion moves the rest, such as minimum and
+ *  minLength, into descriptions the model reads. The tool still checks its full schema when called. */
 function tool(definition: ToolDefinition): BetaTool {
+  const strict = definition.strict ?? true;
+  const schema = asObject(definition.parameters);
+
   return {
     name: definition.name,
     description: definition.description,
-    input_schema: asObject(definition.parameters) as BetaTool.InputSchema,
-    strict: definition.strict ?? true,
+    input_schema: (strict ? transformJSONSchema(schema) : schema) as BetaTool.InputSchema,
+    strict,
   };
 }
 

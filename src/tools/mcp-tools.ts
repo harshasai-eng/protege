@@ -11,8 +11,9 @@ export function mcpTools(catalog: McpTool[], call: McpServers["call"]): Tool[] {
 function mcpTool(entry: McpTool, call: McpServers["call"]): Tool {
   // The $schema marker says which JSON Schema version; providers don't want it. OpenAI requires properties, which
   // servers may leave out for a tool without arguments, so it's added as Codex and pi add it; Anthropic requires
-  // type: "object", which a schema of only anyOf leaves out.
-  const { $schema, ...rest } = entry.parameters;
+  // type: "object", and refuses anyOf, oneOf and allOf at the top, which pi and Hermes drop. They usually only say
+  // which fields are required together, and the server checks that itself. Nested ones stay.
+  const { $schema, anyOf, oneOf, allOf, ...rest } = entry.parameters;
   const parameters: Record<string, unknown> = { ...rest, type: rest.type ?? "object", properties: rest.properties ?? {} };
 
   return {
