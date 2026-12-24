@@ -35,7 +35,7 @@ import {
 } from "../prompts/index.ts";
 import {
   ProviderError,
-  type CallModel,
+  type Provider,
   type ModelRequest,
   type ModelRequestItem,
   type ModelResponseItem,
@@ -69,7 +69,7 @@ export type SessionDependencies = {
   paths: ProtegePaths;
   version: string;
   storage: Storage;
-  callModel: CallModel;
+  provider: Provider;
   tools: Tools;
   config: Config;
   /** For the user, in each session's info */
@@ -296,7 +296,7 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
 
       // Every model call in this run, including context's, can be cancelled and reports retries.
       const callModel: CallModelForRun = (request) =>
-        deps.callModel(request, signal, () => emit({ kind: "activity", activity: "retrying" }));
+        deps.provider.callModel(request, signal, () => emit({ kind: "activity", activity: "retrying" }));
 
       // Context calls the model only to summarize, so the client hears it's compacting.
       const summarizing: CallModelForRun = (request) => {
@@ -381,7 +381,7 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
           let view = buildModelRequestItems(history);
 
           // A shrink is saved like any item, so the view it leads to can always be rebuilt.
-          const shrink = await shrinkContext(modelRequest(view), summarizing, Date.now());
+          const shrink = await shrinkContext(modelRequest(view), summarizing, Date.now(), deps.provider);
 
           if (shrink) {
             await save([{ ...shrink, turnIndex: turn, providerItem: null }]);

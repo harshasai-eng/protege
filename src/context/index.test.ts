@@ -1,13 +1,7 @@
 import { expect, test } from "vitest";
 import type { Mode } from "../protocol/index.ts";
 import { SUMMARY_INSTRUCTION, TASK_SUMMARY_INSTRUCTION } from "../prompts/index.ts";
-import {
-  CACHE_RETENTION_MS,
-  ProviderError,
-  type ModelRequest,
-  type ModelRequestItem,
-  type ModelResponse,
-} from "../provider/index.ts";
+import { ProviderError, type ModelRequest, type ModelRequestItem, type ModelResponse } from "../provider/index.ts";
 import type { ItemBody, StoredItem, ToolDefinition } from "../storage/index.ts";
 import {
   buildModelRequestItems,
@@ -24,6 +18,11 @@ import {
   shrinkContext,
   taskSummary,
 } from "./index.ts";
+
+/** The provider's limits in these tests: deliberately not OpenAI's 30 minutes and 200K tokens, so context can't be
+ *  using figures of its own. */
+const RETENTION_MS = 10 * 60_000;
+const LIMITS = { cacheRetentionMs: RETENTION_MS, compactAboveTokens: 100_000 };
 
 test("an output within the limit passes through with a token estimate", () => {
   expect(capToolOutput("12345678", 7, "error")).toEqual({ output: "12345678", tokens: 2, cut: false });
@@ -139,13 +138,13 @@ test("the estimate counts the prompt and what the model reads, at four character
 test("while the cache is warm nothing is cleared", async () => {
   const lastResponse = start + 60_000;
 
-  expect(await shrinkContext(request(history), callModel, lastResponse + CACHE_RETENTION_MS)).toBeNull();
-  expect(await shrinkContext(request(history.slice(0, 1)), callModel, lastResponse + 10 * CACHE_RETENTION_MS)).toBeNull();
+  expect(await shrinkContext(request(history), callModel, lastResponse + RETENTION_MS, LIMITS)).toBeNull();
+  expect(await shrinkContext(request(history.slice(0, 1)), callModel, lastResponse + 10 * RETENTION_MS, LIMITS)).toBeNull();
 });
 
 test("once the cache is cold, read outputs are cleared except the latest three; unread ones stay", async () => {
-  const cold = start + 60_000 + CACHE_RETENTION_MS + 1;
-  const clear = await shrinkContext(request(history), callModel, cold);
+  const cold = start + 60_000 + RETENTION_MS + 1;
+  const clear = await shrinkContext(request(history), callModel, cold, LIMITS);
 
   expect(clear).toEqual({
     kind: "clear",
@@ -157,13 +156,13 @@ test("once the cache is cold, read outputs are cleared except the latest three; 
 test("a later clear lists only outputs no earlier clear did, and nothing new means no clear", async () => {
   const first = stored(14, { kind: "clear", content: { text: "" }, metadata: { cleared: [3, 5], trigger: "cache_cold", estimateBefore: 0 } });
   const later = [...history, first, stored(15, answer, 40)];
-  const coldAgain = start + 40 * 60_000 + CACHE_RETENTION_MS + 1;
+  const coldAgain = start + 40 * 60_000 + RETENTION_MS + 1;
 
-  expect(await shrinkContext(request(later), callModel, coldAgain)).toMatchObject({ metadata: { cleared: [7] } });
+  expect(await shrinkContext(request(later), callModel, coldAgain, LIMITS)).toMatchObject({ metadata: { cleared: [7] } });
 
   const second = stored(16, { kind: "clear", content: { text: "" }, metadata: { cleared: [7], trigger: "cache_cold", estimateBefore: 0 } });
   const latest = [...later, second, stored(17, answer, 80)];
-  expect(await shrinkContext(request(latest), callModel, start + 80 * 60_000 + CACHE_RETENTION_MS + 1)).toBeNull();
+  expect(await shrinkContext(request(latest), callModel, start + 80 * 60_000 + RETENTION_MS + 1, LIMITS)).toBeNull();
 });
 
 const info = { model: "test-model", tokens: null };
@@ -179,11 +178,12 @@ function summaryModel(response: Omit<ModelResponse, "info">) {
 
 const summaryReply = { items: [{ kind: "assistant" as const, content: { text: "Goal: fix the bug." }, providerItem: { api: "test", data: "" } }], stopReason: "done" as const };
 
-/** An earlier message and a huge output, then the latest message and a response of two calls whose outputs the model hasn't read. */
+/** An earlier message and a huge output, then the latest message and a response of two calls whose outputs the model
+ *  hasn't read. About 125K tokens: over the test budget, under OpenAI's. */
 const overBudget = [
   stored(1, { kind: "user", content: { text: "Find the bug" }, metadata: null }),
   stored(2, call),
-  stored(3, output(2, "y".repeat(810_000))),
+  stored(3, output(2, "y".repeat(500_000))),
   stored(4, { kind: "user", content: { text: "Fix it" }, metadata: null }, 1, 2),
   stored(5, call, 1, 2),
   stored(6, call, 1, 2),
@@ -213,7 +213,7 @@ test("over the budget, the model summarizes and the compaction keeps only the la
   const over = request(overBudget);
 
   // Compacting comes first, even with the cache cold.
-  const compaction = await shrinkContext(over, model.call, start + 10 * CACHE_RETENTION_MS);
+  const compaction = await shrinkContext(over, model.call, start + 10 * RETENTION_MS, LIMITS);
 
   expect(model.calls).toEqual([{ ...over, summaryInstruction: SUMMARY_INSTRUCTION }]);
   expect(compaction).toEqual({
@@ -228,7 +228,7 @@ test("an empty or cut-off summary is a provider error, and nothing is compacted"
   const cut = summaryModel({ ...summaryReply, stopReason: "output_limit" });
 
   for (const model of [empty, cut]) {
-    const failure = shrinkContext(request(overBudget), model.call, start);
+    const failure = shrinkContext(request(overBudget), model.call, start, LIMITS);
     await expect(failure).rejects.toBeInstanceOf(ProviderError);
     await expect(failure).rejects.toMatchObject({ endReason: "provider_error" });
   }

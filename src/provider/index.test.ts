@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { ProviderError, withRetries, type ModelAttempt, type ModelRequest, type ModelResponse } from "./index.ts";
+import { createProvider, ProviderError, withRetries, type ModelAttempt, type ModelRequest, type ModelResponse } from "./index.ts";
+import { OPENAI_CACHE_RETENTION_MS, OPENAI_COMPACT_ABOVE_TOKENS } from "./openai-responses.ts";
 
 const request: ModelRequest = { prompt: { protegeVersion: "test", instructions: "", tools: [] }, items: [], cacheKey: "s" };
 const reply: ModelResponse = { items: [], stopReason: "done", info: { model: "m", tokens: null } };
@@ -109,4 +110,8 @@ describe("withRetries", () => {
     await settled;
     expect(attempt).toHaveBeenCalledTimes(1);
   });
+});
+
+test("the provider carries OpenAI's limits, for context to know when its cache is cold and when to compact", () => {
+  expect(createProvider("key")).toMatchObject({ cacheRetentionMs: OPENAI_CACHE_RETENTION_MS, compactAboveTokens: OPENAI_COMPACT_ABOVE_TOKENS });
 });

@@ -27,6 +27,14 @@ const MAX_OUTPUT_TOKENS: number | undefined = undefined;
 /** Marks the native items this adapter saves in providerItem, and the only ones it replays. */
 const API = "openai-responses";
 
+/** How long OpenAI keeps a request's prefix cached. It keeps one for minutes, at most about an hour, so this is an
+ *  estimate. */
+export const OPENAI_CACHE_RETENTION_MS = 30 * 60 * 1000;
+
+/** Above this many input tokens the conversation is compacted: well under the 272K at which the whole request is
+ *  billed at double the input rate. */
+export const OPENAI_COMPACT_ABOVE_TOKENS = 200_000;
+
 export function createOpenAIAttempt(apiKey: string): ModelAttempt {
   // Retries belong to withRetries, which knows about cancellation and tells the client.
   const client = new OpenAI({ apiKey, baseURL: BASE_URL, maxRetries: 0 });

@@ -4,7 +4,7 @@ import { developmentPaths, loadApiKey, loadConfig, loadServerEnv, type Config, t
 import { countToolsWithinLimit } from "../context/index.ts";
 import { startServers, type McpServerStart, type McpTool } from "../mcp/index.ts";
 import { ApiError, type Engine, type Session } from "../protocol/index.ts";
-import { createCallModel } from "../provider/index.ts";
+import { createProvider } from "../provider/index.ts";
 import { createLiveSession, resumeLiveSession, type SessionDependencies } from "../session/index.ts";
 import { checkDatabase, checkHome, openStorage } from "../storage/index.ts";
 import { createTools, mcpTools } from "../tools/index.ts";
@@ -25,7 +25,7 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
 
   const { config } = readiness;
   const version = protegeVersion();
-  const callModel = createCallModel(readiness.apiKey);
+  const provider = createProvider(readiness.apiKey);
 
   // A server missing a variable isn't started, and the user is told which.
   const toStart: McpServerStart[] = [];
@@ -58,7 +58,7 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
       paths,
       version,
       storage,
-      callModel,
+      provider,
       tools: createTools(all.slice(0, count)),
       config,
       notices: [...config.mcpProblems, ...envProblems, ...problems, ...(leftOut ? [leftOut] : [])],

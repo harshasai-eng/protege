@@ -9,14 +9,7 @@ import {
   SUMMARY_INSTRUCTION,
   TASK_SUMMARY_INSTRUCTION,
 } from "../prompts/index.ts";
-import {
-  CACHE_RETENTION_MS,
-  COMPACT_ABOVE_TOKENS,
-  ProviderError,
-  type ModelResponse,
-  type ModelRequest,
-  type ModelRequestItem,
-} from "../provider/index.ts";
+import { ProviderError, type ContextLimits, type ModelResponse, type ModelRequest, type ModelRequestItem } from "../provider/index.ts";
 import { artifactName, type ItemBody, type ModelResponseInfo, type StoredItem, type ToolDefinition } from "../storage/index.ts";
 
 /** What the model can still see: after the latest compaction, what it kept, then the compaction, then
@@ -49,16 +42,21 @@ export function buildModelRequestItems(items: StoredItem[]): ModelRequestItem[] 
 /** The most recent outputs the model has read that a clear keeps. */
 const KEEP_READ_OUTPUTS = 3;
 
-/** Over the budget, compacts: callModel is used only for the summary. Otherwise, once the cache
+/** Over the provider's budget, compacts: callModel is used only for the summary. Otherwise, once the cache
  *  has gone cold, clears old outputs. Returns null if nothing needs shrinking. */
-export async function shrinkContext(request: ModelRequest, callModel: CallModelForRun, now: number): Promise<ItemBody | null> {
+export async function shrinkContext(
+  request: ModelRequest,
+  callModel: CallModelForRun,
+  now: number,
+  limits: ContextLimits,
+): Promise<ItemBody | null> {
   const estimate = estimateRequestTokens(request);
 
-  if (estimate > COMPACT_ABOVE_TOKENS) {
+  if (estimate > limits.compactAboveTokens) {
     return compact(request, callModel, estimate);
   }
 
-  return clearIfCold(request.items, now, estimate);
+  return clearIfCold(request.items, now, limits.cacheRetentionMs, estimate);
 }
 
 /** Replaces the view with a summary, keeping only the latest user message: the summary was written
@@ -81,10 +79,10 @@ async function compact(request: ModelRequest, callModel: CallModelForRun, estima
 
 /** Once the cache has gone cold, the next request pays for everything anyway, so clearing old
  *  outputs costs nothing extra. Keeps outputs the model hasn't read and the latest few it has. */
-function clearIfCold(items: ModelRequestItem[], now: number, estimate: number): ItemBody | null {
+function clearIfCold(items: ModelRequestItem[], now: number, cacheRetentionMs: number, estimate: number): ItemBody | null {
   const lastResponse = items.findLast(isFromModel);
 
-  if (!lastResponse || now - Date.parse(lastResponse.createdAt) <= CACHE_RETENTION_MS) {
+  if (!lastResponse || now - Date.parse(lastResponse.createdAt) <= cacheRetentionMs) {
     return null;
   }
 

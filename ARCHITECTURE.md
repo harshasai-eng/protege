@@ -189,7 +189,7 @@ its title, approval request and run. A call that can't be checked returns
 `invalid_call` before the permission gate. Plan mode declines writes; Ask
 mode asks through `ToolContext.ask`. Workspace failures return the helper's
 message to the model. Session imports the built-in tool list, which the
-prompt lists, and receives `tools` as a dependency, like `callModel`.
+prompt lists, and receives `tools` as a dependency, like `provider`.
 `createTools(extra)` builds it: one map of every tool the engine can run,
 the built-ins plus `extra`, such as MCP tools, with the same `title`,
 `overflow` and `run` for all of them.
@@ -515,18 +515,18 @@ last. A task change alone adds none, since the model made it. Reminders are
 appended, never inserted, so the cached prefix stays the same.
 
 Shrinking comes before the reminder and saves one item. A `clear` only happens
-once the cache is cold: more than the provider's retention (30 minutes) since
-the latest model response in the view, checked before every call, so a long
-wait mid-run counts too. A cold cache makes the next request pay for its whole
-prefix anyway, so clearing costs nothing extra. A clear lists the tool outputs
+once the cache is cold: more than the provider's retention (OpenAI's: an
+estimated 30 minutes) since the latest model response in the view, checked
+before every call, so a long wait mid-run counts too. A cold cache makes the
+next request pay for its whole prefix anyway, so clearing costs nothing extra. A clear lists the tool outputs
 it blanks: every output the model has read, except the three it read last and
 any already cleared. Outputs after its latest response stay. The view keeps
 each cleared output's call and swaps its content for `CLEARED`, so each call
 still has an output.
 
 A `compaction` happens when the estimate is over the provider's budget
-(200,000 tokens, under the 272K at which the request is billed at double the
-input rate), and takes precedence over a clear. The summary call is the same
+(OpenAI's: 200,000 tokens, under the 272K at which it bills a request at
+double the input rate), and takes precedence over a clear. The summary call is the same
 request with `summaryInstruction` added and tools disabled, so it reuses the
 cached prefix; session reports it as `compacting`. An empty or cut-off summary
 is a `provider_error`, and any failure ends the run like a failed model call.
@@ -746,7 +746,19 @@ than a stack trace.
 A provider adapter implements one `ModelAttempt`. It handles native settings,
 serialization, failure classification and retry hints. The shared `CallModel`
 owns retry timing, cancellation coordination and retry notifications.
-Only the adapter should know about the provider SDK.
+Only the adapter should know about the provider SDK. Each adapter is one file
+in `provider` named for its API, such as `openai-responses.ts`, and
+`provider/index.ts` holds what they share.
+
+`createProvider` gives `api` a `Provider`: its `callModel` and the
+`ContextLimits` context works within for it, `cacheRetentionMs` (how long it
+keeps a request's prefix cached) and `compactAboveTokens` (the estimate above
+which the conversation is compacted). Session dependencies carry it, and
+session passes it to `shrinkContext`. Both limits come from the adapter: how
+long a cache lasts is the provider's, and a compaction budget has to suit the
+model's context window and pricing, which a smaller model would need lower.
+OpenAI keeps a cache for minutes, at most about an hour, so its adapter's 30
+minutes is an estimate.
 
 The OpenAI adapter calls the Responses API through the official `openai` SDK,
 without streaming and with the SDK's own retries off. It is stateless:

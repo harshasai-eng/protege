@@ -1,16 +1,21 @@
 import type { RunEndReason } from "../protocol/index.ts";
 import type { SessionPrompt, ProviderItem, ModelResponseInfo, StoredItem } from "../storage/index.ts";
-import { createOpenAIAttempt } from "./openai-responses.ts";
+import { createOpenAIAttempt, OPENAI_CACHE_RETENTION_MS, OPENAI_COMPACT_ABOVE_TOKENS } from "./openai-responses.ts";
 
-/** How long the provider keeps a request's prefix cached. After that, the next request pays for all of it. */
-export const CACHE_RETENTION_MS = 30 * 60 * 1000;
+/** A model provider: how to call it, and the limits context works within for it */
+export type Provider = { callModel: CallModel } & ContextLimits;
 
-/** Above this many input tokens the conversation is compacted: well under the 272K at which the
- *  whole request is billed at double the input rate. */
-export const COMPACT_ABOVE_TOKENS = 200_000;
+/** cacheRetentionMs: how long the provider keeps a request's prefix cached, after which the next request pays for all
+ *  of it. compactAboveTokens: the estimated input tokens above which the conversation is compacted, which suits the
+ *  model's context window and pricing */
+export type ContextLimits = { cacheRetentionMs: number; compactAboveTokens: number };
 
-export function createCallModel(apiKey: string): CallModel {
-  return withRetries(createOpenAIAttempt(apiKey));
+export function createProvider(apiKey: string): Provider {
+  return {
+    callModel: withRetries(createOpenAIAttempt(apiKey)),
+    cacheRetentionMs: OPENAI_CACHE_RETENTION_MS,
+    compactAboveTokens: OPENAI_COMPACT_ABOVE_TOKENS,
+  };
 }
 
 /** A busy provider is tried this many more times before the run ends provider_unavailable. */

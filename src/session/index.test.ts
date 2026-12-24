@@ -102,9 +102,14 @@ const ranTool: RunTool = async (call) => {
   return { output: `ran ${call.name}`, error: null, image: null };
 };
 
+/** The provider's limits in these tests: deliberately not OpenAI's 30 minutes and 200K tokens, so session can't be
+ *  passing figures other than the provider's. */
+const RETENTION_MS = 20 * 60_000;
+const COMPACT_ABOVE_TOKENS = 150_000;
+
 /** What a session is built from, for these tests. */
 function deps(callModel: CallModel, runTool: RunTool = ranTool) {
-  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, tools: toolsWith(runTool), config, notices: [] };
+  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, provider: { callModel, cacheRetentionMs: RETENTION_MS, compactAboveTokens: COMPACT_ABOVE_TOKENS }, tools: toolsWith(runTool), config, notices: [] };
 }
 
 async function startSession(callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {
@@ -912,7 +917,8 @@ test("once the cache has gone cold, the next call first clears old outputs", asy
     vi.setSystemTime(Date.now() + 10 * 60_000);
     expect(shape(await runToEnd(session, "Still there?"))).not.toContainEqual(["clear"]);
 
-    vi.setSystemTime(Date.now() + 31 * 60_000);
+    // Past the provider's 20 minutes, though within OpenAI's 30, it's cold.
+    vi.setSystemTime(Date.now() + 25 * 60_000);
     const events = await runToEnd(session, "Back after lunch");
 
     expect(shape(events)).toEqual([["user"], ["clear"], ["assistant"], ["run_result", "completed"]]);
@@ -940,9 +946,10 @@ test("once the cache has gone cold, the next call first clears old outputs", asy
 
 test("once the view is over the budget, the model summarizes it and carries on from the summary", async () => {
   const reads = (count: number) => callTools(...Array<string>(count).fill("read_file"));
-  // 17 outputs of 50,000 characters come to about 212,500 tokens by the third call.
+  // 17 outputs of 40,000 characters come to about 170,000 tokens by the third call: over the provider's budget here,
+  // though under OpenAI's.
   const session = await startSession(model(reads(9), reads(8), text("Read 17 files so far."), text("Done")), async () => ({
-    output: "x".repeat(50_000),
+    output: "x".repeat(40_000),
     error: null,
     image: null,
   }));
