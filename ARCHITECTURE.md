@@ -778,9 +778,9 @@ The OpenAI adapter calls the Responses API through the official `openai` SDK,
 without streaming and with the SDK's own retries off. It is stateless:
 `store: false`, the whole view on every call, encrypted reasoning included so
 it can be sent back, and the session ID as `prompt_cache_key`. Items the model
-produced are replayed exactly as saved in `providerItem`; the adapter refuses
-one from another API. A tool output answers its call by the `call_id` in that
-call's native item, with any image as an `input_image` data URL. User messages
+produced are replayed exactly as saved in `providerItem`, and one another API
+saved is rebuilt (below). A tool output answers its call by the `call_id` in
+that call's item, with any image as an `input_image` data URL. User messages
 are user messages, and text Protege wrote (reminders, stopped and knowledge
 items) goes as developer messages. A compaction's summary goes as a user
 message: the model wrote it, partly from tool outputs, so it gets no more
@@ -849,18 +849,35 @@ is told only by its words, and a spend cap is a 429 that becomes a
 `provider_error`.
 Input tokens count cache reads and writes, as OpenAI's include cached ones. Its
 smoke tests check what only the API can: a round trip that reads the cache, a
-tool added in a system message beside a note with an MCP-style schema, and a
-summary in text.
+tool added in a system message beside a note with an MCP-style schema, a
+summary in text, and a conversation OpenAI started and stopped mid-call carried
+on, where the rebuilt call has no thinking before it.
 
 `added_tools` is Protege's own item, not OpenAI's: each adapter renders it
 with its provider's append-only way of adding tools mid-conversation,
-`additional_tools` items and `tool_addition` blocks. Each adapter refuses an
-item another one saved, so a session can't yet continue across a switch of
-provider; replaying them from Protege's own content comes next. A provider
-without one gets a bridge in the style of Hermes, fixed tools that describe
-and call the added ones, rather than added tools moved into `tools`: once tool
-search picks tools per task, any run may add some, and moving them would miss
+`additional_tools` items and `tool_addition` blocks. A provider without one
+gets a bridge in the style of Hermes, fixed tools that describe and call the
+added ones, rather than added tools moved into `tools`: once tool search picks
+tools per task, any run may add some, and moving them would miss
 the cache each time.
+
+A session continues after `provider` changes in `protege.yaml`: an adapter
+replays its own items as they came and rebuilds another API's from Protege's
+content, so stored items are never rewritten and switching back replays them
+natively. Text stays text, skipped when empty. A tool call keeps its name and
+arguments, under an id made from its item's: `toolu_protege_<itemId>` or
+`call_protege_<itemId>`, which its output finds the way it finds a native one.
+OpenAI's rebuilt call has no `id`, which would pair it with a reasoning item;
+Anthropic's parses the arguments, with `{}` for ones that aren't a JSON object,
+such as a call cut off at the output limit, which never ran. Reasoning and
+server items (a web search, `other`) are dropped: only the API that made them
+can read them, as pi drops another model's thinking, so a later text may refer
+to results the new model can't see. pi keeps another model's tool calls too,
+rewriting their ids; making them from the item's keeps each adapter ignorant of
+the other's format. The rebuilt items are the same on every request, so the
+cache holds after the first; a later change to how they are rebuilt behaves
+like a prompt refresh. In the Anthropic walk a dropped item is skipped before
+the user's side ends, so a reply with nothing kept doesn't split it.
 
 `withRetries` retries only `provider_unavailable`, at most 4 times, so a run
 makes up to 5 attempts per model call. Before each retry it calls `onRetry`,
@@ -868,10 +885,11 @@ which session turns into `activity: "retrying"`; the next `"working"` ends that
 activity. It waits for the provider's hint when there is one (the adapters
 read OpenAI's `retry-after-ms` and Anthropic's `retry-after` into
 `ProviderError.retryAfterMs`), otherwise backoff of 1s, 2s, 4s and 8s, each
-varied by up to 20% so workers that hit the same limit don't retry together. No wait exceeds 60s, whatever the hint says.
-A cancel ends the wait at once. Retrying is safe because requests are
-stateless: a failed attempt leaves nothing stored at the provider. After the
-last retry, the last error ends the run.
+varied by up to 20% so workers that hit the same limit don't retry together.
+No wait exceeds 60s, whatever the hint says. A cancel ends the wait at once.
+Retrying is safe because requests are stateless: a failed attempt leaves
+nothing stored at the provider. After the last retry, the last error ends the
+run.
 
 ## MCP servers
 

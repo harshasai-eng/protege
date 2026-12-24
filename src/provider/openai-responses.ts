@@ -23,7 +23,7 @@ const REASONING_EFFORT = "medium";
 
 const MAX_OUTPUT_TOKENS: number | undefined = undefined;
 
-/** Marks the native items this adapter saves in providerItem, and the only ones it replays. */
+/** Marks the native items this adapter saves in providerItem, and the only ones it replays as they came. */
 const API = "openai-responses";
 
 /** Above this many input tokens the conversation is compacted: well under the 272K at which the whole request is
@@ -73,9 +73,9 @@ export function buildRequestBody(request: ModelRequest): ResponseCreateParamsNon
   };
 }
 
-/** The model's own items go back exactly as they came; Protege's become messages. */
+/** The model's own items go back exactly as they came; Protege's become messages, and another API's are rebuilt. */
 function toInput(items: StoredItem[]): ResponseInputItem[] {
-  // A tool output names its call by the call's call_id, which only the native call item has.
+  // A tool output names its call by the call's call_id, from the call's item.
   const callIds = new Map<number, string>();
 
   return items.flatMap((item): ResponseInputItem[] => {
@@ -86,13 +86,15 @@ function toInput(items: StoredItem[]): ResponseInputItem[] {
       case "assistant":
       case "reasoning":
       case "web_search":
-      case "other":
-        return [replay(item)];
+      case "other": {
+        const replayed = replay(item);
+        return replayed === null ? [] : [replayed];
+      }
 
       case "tool_call": {
         const call = replay(item);
 
-        if (call.type !== "function_call") {
+        if (call?.type !== "function_call") {
           throw new Error(`Tool call ${item.itemId} isn't a function call`);
         }
 
@@ -148,13 +150,22 @@ function functionTool(tool: ToolDefinition): FunctionTool {
   return { type: "function", name: tool.name, description: tool.description, parameters: asObject(tool.parameters), strict: tool.strict ?? true };
 }
 
-/** A model item's native form, which only this adapter can have saved. */
-function replay(item: StoredItem): ResponseInputItem {
-  if (item.providerItem?.api !== API) {
-    throw new Error(`Item ${item.itemId} didn't come from this API`);
+/** A model item's native form as it came. One another API saved is rebuilt from Protege's content: its text, and its
+ *  tool calls with a call_id made from the item's id and no `id`, since that would pair the call with a reasoning item.
+ *  Its reasoning and server items, which only that API can read, are dropped. */
+function replay(item: StoredItem): ResponseInputItem | null {
+  if (item.providerItem?.api === API) {
+    return item.providerItem.data as ResponseInputItem;
   }
 
-  return item.providerItem.data as ResponseInputItem;
+  switch (item.kind) {
+    case "assistant":
+      return item.content.text === "" ? null : { role: "assistant", content: item.content.text };
+    case "tool_call":
+      return { type: "function_call", call_id: `call_protege_${item.itemId}`, name: item.content.name, arguments: item.content.arguments };
+    default:
+      return null;
+  }
 }
 
 /** Tool parameters are JSON Schema objects; the API types them as a plain object. */

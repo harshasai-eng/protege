@@ -22,6 +22,7 @@ function item(itemId: number, body: ItemBody, providerItem: ProviderItem | null 
 }
 
 const native = (data: object): ProviderItem => ({ api: "anthropic-messages", data });
+const openai = (data: object): ProviderItem => ({ api: "openai-responses", data });
 const thinking = { type: "thinking", thinking: "", signature: "sig" };
 const toolUse = { type: "tool_use", id: "toolu_1", name: "grep", input: {} };
 const said = { type: "text", text: "Found it.", citations: null };
@@ -189,13 +190,66 @@ describe("the request", () => {
     });
   });
 
+  test("another API's items are rebuilt from Protege's content, beside this API's own", () => {
+    const thought = (itemId: number) => item(itemId, { kind: "reasoning", content: null, metadata: null }, openai({ type: "reasoning", id: "rs_1", summary: [] }));
+    const said = (itemId: number, text: string) => item(itemId, { kind: "assistant", content: { text }, metadata: null }, openai({ type: "message", role: "assistant" }));
+    const grep = item(4, { kind: "tool_call", content: { name: "grep", arguments: '{"q":"a"}' }, metadata: { title: "Search", responseInfo: null } }, openai({ type: "function_call", call_id: "call_1" }));
+
+    const body = buildRequestBody(
+      request([
+        user(1, "Look"),
+        // A reply OpenAI gave before the switch.
+        thought(2),
+        said(3, "Checking."),
+        grep,
+        output(5, 4),
+        reminder(6),
+        // One with nothing this API can read: it must not split the user's side around it.
+        thought(7),
+        said(8, ""),
+        item(9, { kind: "web_search", content: null, metadata: null }, openai({ type: "web_search_call" })),
+        user(10, "Go on"),
+        // And this API's own, after the switch.
+        reasoning(11),
+        call(12),
+        output(13, 12),
+      ]),
+    );
+
+    expect(body.messages).toEqual([
+      { role: "user", content: [{ type: "text", text: "Look" }] },
+      { role: "assistant", content: [{ type: "text", text: "Checking." }, { type: "tool_use", id: "toolu_protege_4", name: "grep", input: { q: "a" } }] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "toolu_protege_4", content: [{ type: "text", text: "a.md:3" }], is_error: false },
+          { type: "text", text: "Go on" },
+        ],
+      },
+      { role: "system", content: [{ type: "text", text: "You're in Ask mode." }] },
+      { role: "assistant", content: [thinking, toolUse] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: [{ type: "text", text: "a.md:3" }], is_error: false }] },
+    ]);
+  });
+
+  test("another API's call whose arguments aren't a JSON object, such as one cut off, gets empty input", () => {
+    const foreignCall = (itemId: number, args: string) =>
+      item(itemId, { kind: "tool_call", content: { name: "grep", arguments: args }, metadata: { title: "Search", responseInfo: null } }, { api: "openai-responses", data: {} });
+    const body = buildRequestBody(request([user(1, "Look"), foreignCall(2, '{"q": "a'), foreignCall(3, "[1]")]));
+
+    expect(body.messages[1]).toEqual({
+      role: "assistant",
+      content: [
+        { type: "tool_use", id: "toolu_protege_2", name: "grep", input: {} },
+        { type: "tool_use", id: "toolu_protege_3", name: "grep", input: {} },
+      ],
+    });
+  });
+
   test("history Anthropic can't take is a bug, not a request", () => {
     expect(() => buildRequestBody(request([user(1, "Look"), call(2), user(3, "Wait"), output(4, 2)]))).toThrow("comes after other user content");
     expect(() => buildRequestBody(request([reminder(1)]))).toThrow("no user message before them");
     expect(() => buildRequestBody(request([user(1, "Look"), output(2, 9)]))).toThrow("has no call before it");
-    expect(() => buildRequestBody(request([user(1, "Look"), item(2, { kind: "assistant", content: { text: "Hi" }, metadata: null })]))).toThrow(
-      "didn't come from this API",
-    );
   });
 });
 
@@ -356,6 +410,37 @@ test.skipIf(!apiKey)("smoke: a tool added in a system message beside a note, wit
   );
 
   expect(reply.items.some((answer) => answer.kind === "tool_call" && answer.content.name === "lookup_city")).toBe(true);
+});
+
+test.skipIf(!apiKey)("smoke: a conversation OpenAI started, stopped mid-call, goes on", { timeout: 300_000 }, async () => {
+  const attempt = createAnthropicAttempt(apiKey ?? "");
+  const { signal } = new AbortController();
+
+  // The rebuilt call has no thinking before it, which only the API can say is fine.
+  const reply = await attempt(
+    {
+      prompt: smokePrompt,
+      items: [
+        user(1, "What's the weather in Paris? Use the tool."),
+        item(2, { kind: "reasoning", content: null, metadata: null }, openai({ type: "reasoning", id: "rs_1", summary: [], encrypted_content: "opaque" })),
+        item(
+          3,
+          { kind: "tool_call", content: { name: "get_weather", arguments: '{"city":"Paris"}' }, metadata: { title: "Weather", responseInfo: null } },
+          openai({ type: "function_call", id: "fc_1", call_id: "call_1", name: "get_weather", arguments: '{"city":"Paris"}' }),
+        ),
+        // As session saves a run stopped before its call ran: one user message of the result, the stop and the words.
+        item(4, { kind: "tool_output", callItemId: 3, content: { output: "Not run: the run stopped before this tool call started." }, metadata: { error: "cancelled" } }),
+        stopped(5),
+        user(6, "Go on: what's the weather?"),
+      ],
+      cacheKey: "smoke-foreign",
+    },
+    signal,
+  );
+
+  // The call never ran, so the model may make it again or answer; either way the request was taken.
+  expect(reply.stopReason).toBe("done");
+  expect(reply.items.some((answer) => answer.kind === "tool_call" || (answer.kind === "assistant" && answer.content.text.length > 0))).toBe(true);
 });
 
 test.skipIf(!apiKey)("smoke: a summary call answers in text", { timeout: 300_000 }, async () => {

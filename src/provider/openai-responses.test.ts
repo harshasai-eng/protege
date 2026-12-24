@@ -25,6 +25,7 @@ function item(itemId: number, body: ItemBody, providerItem: ProviderItem | null 
 const nativeCall = { type: "function_call", id: "fc_1", call_id: "call_1", name: "grep", arguments: "{}", status: "completed" };
 const nativeReasoning = { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "opaque" };
 const native = (data: object): ProviderItem => ({ api: "openai-responses", data });
+const anthropic = (data: object): ProviderItem => ({ api: "anthropic-messages", data });
 const call: ItemBody = { kind: "tool_call", content: { name: "grep", arguments: "{}" }, metadata: { title: "Search", responseInfo: null } };
 
 function request(items: StoredItem[], summaryInstruction?: string): ModelRequest {
@@ -117,11 +118,49 @@ describe("the request", () => {
     expect(body.input).toEqual([{ type: "additional_tools", role: "developer", tools: [{ type: "function", ...tool }] }]);
   });
 
-  test("refuses an item it can't replay, or an output without its call", () => {
-    const foreign = item(1, call, { api: "other-api", data: nativeCall });
+  test("another API's items are rebuilt from Protege's content, beside this API's own", () => {
+    const thinking = anthropic({ type: "thinking", thinking: "", signature: "sig" });
+    const said = (itemId: number, text: string) => item(itemId, { kind: "assistant", content: { text }, metadata: null }, anthropic({ type: "text", text }));
+    const thought = (itemId: number) => item(itemId, { kind: "reasoning", content: null, metadata: null }, thinking);
+    const output = (itemId: number, callItemId: number) => item(itemId, { kind: "tool_output", callItemId, content: { output: "a.md:3" }, metadata: null });
+
+    const body = buildRequestBody(
+      request([
+        item(1, { kind: "user", content: { text: "Look" }, metadata: null }),
+        // A reply Anthropic gave before the switch.
+        thought(2),
+        said(3, "Checking."),
+        item(4, { ...call, content: { name: "grep", arguments: '{"q":"a"}' } }, anthropic({ type: "tool_use", id: "toolu_1", name: "grep", input: { q: "a" } })),
+        output(5, 4),
+        item(6, { kind: "reminder", content: { text: "You're in Ask mode." }, metadata: { mode: "ask", tasks: [] } }),
+        // One with nothing this API can read.
+        thought(7),
+        said(8, ""),
+        item(9, { kind: "other", content: null, metadata: null }, anthropic({ type: "server_tool_use" })),
+        item(10, { kind: "user", content: { text: "Go on" }, metadata: null }),
+        // And this API's own, after the switch.
+        item(11, { kind: "reasoning", content: null, metadata: null }, native(nativeReasoning)),
+        item(12, call, native(nativeCall)),
+        output(13, 12),
+      ]),
+    );
+
+    expect(body.input).toEqual([
+      { role: "user", content: "Look" },
+      { role: "assistant", content: "Checking." },
+      { type: "function_call", call_id: "call_protege_4", name: "grep", arguments: '{"q":"a"}' },
+      { type: "function_call_output", call_id: "call_protege_4", output: "a.md:3" },
+      { role: "developer", content: "You're in Ask mode." },
+      { role: "user", content: "Go on" },
+      nativeReasoning,
+      nativeCall,
+      { type: "function_call_output", call_id: "call_1", output: "a.md:3" },
+    ]);
+  });
+
+  test("refuses an output without its call", () => {
     const orphan = item(2, { kind: "tool_output", callItemId: 99, content: { output: "x" }, metadata: null });
 
-    expect(() => buildRequestBody(request([foreign]))).toThrow("didn't come from this API");
     expect(() => buildRequestBody(request([orphan]))).toThrow("has no call before it");
   });
 });
@@ -260,6 +299,33 @@ test.skipIf(!apiKey)("smoke: a tool call round trip works statelessly against th
 
   const second = await attempt({ prompt: smokePrompt, items: [ask, ...replayed, ...outputs], cacheKey: "smoke" }, signal);
   expect(second.items.some((reply) => reply.kind === "assistant" && reply.content.text.length > 0)).toBe(true);
+});
+
+test.skipIf(!apiKey)("smoke: a conversation Anthropic started, stopped mid-call, goes on", { timeout: 300_000 }, async () => {
+  const attempt = createOpenAIAttempt(apiKey ?? "");
+  const { signal } = new AbortController();
+  const weather = { name: "get_weather", description: "Today's weather in a city", parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"], additionalProperties: false } };
+
+  const reply = await attempt(
+    {
+      prompt: { protegeVersion: "smoke", instructions: "Use tools when they help.", tools: [weather] },
+      items: [
+        item(1, { kind: "user", content: { text: "What's the weather in Paris? Use the tool." }, metadata: null }),
+        item(2, { kind: "reasoning", content: null, metadata: null }, anthropic({ type: "thinking", thinking: "", signature: "sig" })),
+        item(3, { kind: "tool_call", content: { name: "get_weather", arguments: '{"city":"Paris"}' }, metadata: { title: "Weather", responseInfo: null } }, anthropic({ type: "tool_use", id: "toolu_1", name: "get_weather", input: { city: "Paris" } })),
+        // As session saves a run stopped before its call ran.
+        item(4, { kind: "tool_output", callItemId: 3, content: { output: "Not run: the run stopped before this tool call started." }, metadata: { error: "cancelled" } }),
+        item(5, { kind: "stopped", content: { text: "The user stopped this run." }, metadata: { endReason: "cancelled" } }),
+        item(6, { kind: "user", content: { text: "Go on: what's the weather?" }, metadata: null }),
+      ],
+      cacheKey: "smoke-foreign",
+    },
+    signal,
+  );
+
+  // The call never ran, so the model may make it again or answer; either way the request was taken.
+  expect(reply.stopReason).toBe("done");
+  expect(reply.items.some((answer) => answer.kind === "tool_call" || (answer.kind === "assistant" && answer.content.text.length > 0))).toBe(true);
 });
 
 test.skipIf(!apiKey)("smoke: a tool added partway through the conversation can be called", { timeout: 300_000 }, async () => {

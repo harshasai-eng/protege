@@ -37,7 +37,7 @@ const MAX_OUTPUT_TOKENS = 128_000;
  *  thinking-binding-controls allows drop_block. */
 const BETAS = ["inline-tools-2026-09-15", "thinking-binding-controls-2026-08-01"];
 
-/** Marks the native blocks this adapter saves in providerItem, and the only ones it replays. */
+/** Marks the native blocks this adapter saves in providerItem, and the only ones it replays as they came. */
 const API = "anthropic-messages";
 
 /** Stands in for a tool result with no text and no image. */
@@ -99,7 +99,7 @@ function toMessages(items: StoredItem[], summaryInstruction: string | undefined)
   let reply: BetaContentBlockParam[] = [];
   let user: BetaContentBlockParam[] = [];
   let notes: SystemBlock[] = [];
-  // A tool output answers its call by the id in that call's native block.
+  // A tool output answers its call by the id in that call's block.
   const callIds = new Map<number, string>();
 
   function endReply() {
@@ -129,8 +129,10 @@ function toMessages(items: StoredItem[], summaryInstruction: string | undefined)
       case "tool_call":
       case "web_search":
       case "other": {
-        endUserSide();
+        // Before the user side ends, so an item dropped from another API's reply doesn't split it.
         const block = replay(item);
+        if (block === null) break;
+        endUserSide();
         if (block.type === "tool_use") callIds.set(item.itemId, block.id);
         reply.push(block);
         break;
@@ -224,13 +226,32 @@ function toolAddition(definition: ToolDefinition): BetaRequestToolAdditionBlock 
   return { type: "tool_addition", tool: { type: "tool_definition", definition: tool(definition) } };
 }
 
-/** A model item's native block, which only this adapter can have saved. */
-function replay(item: StoredItem): BetaContentBlockParam {
-  if (item.providerItem?.api !== API) {
-    throw new Error(`Item ${item.itemId} didn't come from this API`);
+/** A model item's native block as it came. One another API saved is rebuilt from Protege's content: its text and tool
+ *  calls, with an id made from the item's, while its reasoning and server items, which only that API can read, are
+ *  dropped. */
+function replay(item: StoredItem): BetaContentBlockParam | null {
+  if (item.providerItem?.api === API) {
+    return item.providerItem.data as BetaContentBlockParam;
   }
 
-  return item.providerItem.data as BetaContentBlockParam;
+  switch (item.kind) {
+    case "assistant":
+      return text(item.content.text)[0] ?? null;
+    case "tool_call":
+      return { type: "tool_use", id: `toolu_protege_${item.itemId}`, name: item.content.name, input: toolInput(item.content.arguments) };
+    default:
+      return null;
+  }
+}
+
+/** A call cut off at the output limit can leave its arguments unfinished; it never ran, so {} stands in. */
+function toolInput(args: string): { [key: string]: unknown } {
+  try {
+    const parsed: unknown = JSON.parse(args);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as { [key: string]: unknown }) : {};
+  } catch {
+    return {};
+  }
 }
 
 /** Tool parameters are JSON Schema objects; the API types them as an object schema. */
