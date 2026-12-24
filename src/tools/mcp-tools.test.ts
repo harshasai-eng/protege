@@ -60,6 +60,13 @@ test("an MCP tool is offered as its server sent it, without the $schema marker a
   });
 });
 
+test("a schema without a type gets type object, as Anthropic requires, and keeps the rest", () => {
+  const either = { anyOf: [{ properties: { name: { type: "string" } } }, { properties: { id: { type: "number" } } }] };
+  const untyped = { ...createIssue, parameters: { properties: {}, ...either } };
+
+  expect(mcpTools([untyped], fakeCall())[0]?.definition.parameters).toEqual({ type: "object", properties: {}, ...either });
+});
+
 test("a schema without properties gets empty ones, as OpenAI requires", () => {
   const bare = { ...createIssue, parameters: { type: "object" } };
   const nulled = { ...createIssue, parameters: { type: "object", properties: null } };

@@ -1,13 +1,22 @@
 import type { RunEndReason } from "../protocol/index.ts";
 import type { SessionPrompt, ProviderItem, ModelResponseInfo, StoredItem } from "../storage/index.ts";
+import { ANTHROPIC_COMPACT_ABOVE_TOKENS, createAnthropicAttempt } from "./anthropic-messages.ts";
 import { createOpenAIAttempt, OPENAI_COMPACT_ABOVE_TOKENS } from "./openai-responses.ts";
 
 /** A model provider: how to call it, and compactAboveTokens, the estimated input tokens above which the conversation
  *  is compacted, which has to suit the model's context window and pricing */
 export type Provider = { callModel: CallModel; compactAboveTokens: number };
 
-export function createProvider(apiKey: string): Provider {
-  return { callModel: withRetries(createOpenAIAttempt(apiKey)), compactAboveTokens: OPENAI_COMPACT_ABOVE_TOKENS };
+/** The providers Protege can use; config's provider setting names one */
+export type ProviderName = "openai" | "anthropic";
+
+export function createProvider(name: ProviderName, apiKey: string): Provider {
+  switch (name) {
+    case "openai":
+      return { callModel: withRetries(createOpenAIAttempt(apiKey)), compactAboveTokens: OPENAI_COMPACT_ABOVE_TOKENS };
+    case "anthropic":
+      return { callModel: withRetries(createAnthropicAttempt(apiKey)), compactAboveTokens: ANTHROPIC_COMPACT_ABOVE_TOKENS };
+  }
 }
 
 /** A busy provider is tried this many more times before the run ends provider_unavailable. */

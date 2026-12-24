@@ -17,6 +17,7 @@ beforeEach(async () => {
   paths = { app: join(folder, "app"), runtime: join(folder, "runtime"), home: join(folder, "home") };
   // Only the home's .env may supply the key, so a key in the shell can't hide the problem.
   vi.stubEnv("OPENAI_API_KEY", "");
+  vi.stubEnv("ANTHROPIC_API_KEY", "");
 });
 
 afterEach(async () => {
@@ -46,6 +47,23 @@ test("readiness reports every problem at once, each saying how to fix it", async
   });
 });
 
+test("readiness looks for the key of the provider the config names, and for none when the config is invalid", async () => {
+  await prepareHome(paths.home);
+  const problems = async () => {
+    const readiness = await checkReadiness(paths);
+    return readiness.ready ? [] : readiness.problems;
+  };
+
+  await writeFile(join(paths.home, "protege.yaml"), "provider: anthropic\n");
+  expect(await problems()).toContainEqual(expect.stringContaining("ANTHROPIC_API_KEY"));
+
+  // Which key is wanted isn't known, so only the config is reported.
+  await writeFile(join(paths.home, "protege.yaml"), "provider: gemini\n");
+  const invalid = await problems();
+  expect(invalid).toContainEqual(expect.stringContaining("Invalid provider"));
+  expect(invalid.some((problem) => problem.includes("API_KEY"))).toBe(false);
+});
+
 test("an engine that isn't ready fails with not_ready, listing the problems", async () => {
   await expect(createEngine(paths)).rejects.toMatchObject({
     code: "not_ready",
@@ -64,7 +82,7 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
   test("readiness hands back the config and key it loaded", async () => {
     expect(await checkReadiness(await readyPaths())).toEqual({
       ready: true,
-      config: { knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] },
+      config: { provider: "openai", knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] },
       apiKey: "sk-test",
     });
   });

@@ -33,6 +33,8 @@ export function homeFolder(): string {
 }
 
 const ConfigSchema = z.strictObject({
+  /** Which model provider Protege uses; its key is read from that provider's usual variable */
+  provider: z.enum(["openai", "anthropic"]).default("openai"),
   /** on: a run starts by finding what Protege has learned that the task needs */
   knowledge: z.enum(["off", "on"]).default("off"),
   /** on: a run starts by searching for the tools the task needs */
@@ -67,6 +69,7 @@ const RemoteServerSchema = z
 export type McpServerConfig = { name: string } & z.infer<typeof LocalServerSchema | typeof RemoteServerSchema>;
 
 export type Config = {
+  provider: "openai" | "anthropic";
   knowledge: "off" | "on";
   tool_search: "off" | "on";
   /** The servers whose entries are valid, in the order the file lists them */
@@ -75,7 +78,7 @@ export type Config = {
   mcpProblems: string[];
 };
 
-const DEFAULTS: Config = { knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] };
+const DEFAULTS: Config = { provider: "openai", knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] };
 
 /** Reads protege.yaml and applies defaults. A missing or empty file is valid. A mistake in one MCP server's entry
  *  leaves out that server, with a problem saying why; any other mistake makes the whole file invalid */
@@ -118,8 +121,8 @@ export async function loadConfig(home: string): Promise<LoadResult<Config>> {
     };
   }
 
-  const { knowledge, tool_search } = result.data;
-  return { ok: true, value: { knowledge, tool_search, ...readMcpServers(document) } };
+  const { provider, knowledge, tool_search } = result.data;
+  return { ok: true, value: { provider, knowledge, tool_search, ...readMcpServers(document) } };
 }
 
 /** Reads mcp_servers from the parsed document rather than a plain object, whose integer-like keys ("2") would
@@ -166,8 +169,16 @@ function readMcpServers(document: Document): Pick<Config, "mcpServers" | "mcpPro
   return { mcpServers, mcpProblems };
 }
 
-/** The .env the installer leaves for the user's key. The value is empty, so it reads as no key until filled in. */
-const API_KEY_TEMPLATE = "# Your OpenAI API key, from platform.openai.com → API keys\nOPENAI_API_KEY=\n";
+/** The variable each provider's key is read from: the name its own tools use. */
+const API_KEY_VARIABLES = { openai: "OPENAI_API_KEY", anthropic: "ANTHROPIC_API_KEY" } as const;
+
+/** The .env the installer leaves for the user's key. The values are empty, so they read as no key until filled in. */
+const API_KEY_TEMPLATE = `# The API key for the provider in protege.yaml. Fill in the one you use.
+# OpenAI, from platform.openai.com → API keys
+OPENAI_API_KEY=
+# Anthropic, from the Claude Console → API keys
+ANTHROPIC_API_KEY=
+`;
 
 /** Creates the home's .env with an empty key, private to the user. Never touches one that exists */
 export async function prepareApiKeyFile(home: string): Promise<void> {
@@ -175,6 +186,7 @@ export async function prepareApiKeyFile(home: string): Promise<void> {
 }
 
 const CONFIG_TEMPLATE = `# Protege settings. Restart protege after changing them.
+provider: openai   # openai or anthropic: which model provider Protege uses
 knowledge: off     # off or on: use what Protege has learned about the task
 tool_search: off   # off or on: search for the tools the task needs
 `;
@@ -195,15 +207,16 @@ async function writeIfMissing(path: string, contents: string, mode: number): Pro
   }
 }
 
-/** Environment takes precedence over .env. Checks presence only. */
-export async function loadApiKey(home: string): Promise<LoadResult<string>> {
-  const values = await loadEnvValues(home, ["OPENAI_API_KEY"]);
+/** The provider's key. Environment takes precedence over .env. Checks presence only. */
+export async function loadApiKey(home: string, provider: Config["provider"]): Promise<LoadResult<string>> {
+  const variable = API_KEY_VARIABLES[provider];
+  const values = await loadEnvValues(home, [variable]);
 
   if (!values.ok) {
     return values;
   }
 
-  const key = values.value.get("OPENAI_API_KEY");
+  const key = values.value.get(variable);
 
   if (key) {
     return { ok: true, value: key };
@@ -211,7 +224,7 @@ export async function loadApiKey(home: string): Promise<LoadResult<string>> {
 
   return {
     ok: false,
-    problem: `No API key yet. Put yours in ${join(home, ".env")} after OPENAI_API_KEY=, or set OPENAI_API_KEY in your environment.`,
+    problem: `No API key yet. Put yours in ${join(home, ".env")} after ${variable}=, or set ${variable} in your environment.`,
   };
 }
 

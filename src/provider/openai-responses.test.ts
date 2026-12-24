@@ -195,6 +195,8 @@ describe("errors", () => {
     ["too much context", new BadRequestError(400, { code: "context_length_exceeded" }, "too long", headers), "context_limit"],
     ["another bad request", new BadRequestError(400, { code: "invalid_value" }, "bad", headers), "provider_error"],
     ["a bad key", new AuthenticationError(401, {}, "bad key", headers), "provider_error"],
+    ["an exhausted quota, which waiting won't lift", new RateLimitError(429, { type: "insufficient_quota", code: "insufficient_quota" }, "quota", headers), "provider_error"],
+    ["a spent credit balance", new RateLimitError(429, { code: "credit_balance_exhausted" }, "no credit", headers), "provider_error"],
   ])("%s becomes %s", (_label, error, endReason) => {
     expect(classifyError(error)).toMatchObject({ endReason });
     expect(classifyError(error)).toBeInstanceOf(ProviderError);

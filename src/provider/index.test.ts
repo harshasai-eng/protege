@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createProvider, ProviderError, withRetries, type ModelAttempt, type ModelRequest, type ModelResponse } from "./index.ts";
+import { ANTHROPIC_COMPACT_ABOVE_TOKENS } from "./anthropic-messages.ts";
 import { OPENAI_COMPACT_ABOVE_TOKENS } from "./openai-responses.ts";
 
 const request: ModelRequest = { prompt: { protegeVersion: "test", instructions: "", tools: [] }, items: [], cacheKey: "s" };
@@ -112,6 +113,7 @@ describe("withRetries", () => {
   });
 });
 
-test("the provider carries OpenAI's compaction budget, for context to know when to compact", () => {
-  expect(createProvider("key").compactAboveTokens).toBe(OPENAI_COMPACT_ABOVE_TOKENS);
+test("each provider carries its own compaction budget, for context to know when to compact", () => {
+  expect(createProvider("openai", "key").compactAboveTokens).toBe(OPENAI_COMPACT_ABOVE_TOKENS);
+  expect(createProvider("anthropic", "key").compactAboveTokens).toBe(ANTHROPIC_COMPACT_ABOVE_TOKENS);
 });

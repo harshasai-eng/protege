@@ -61,7 +61,7 @@ describe("homeFolder", () => {
 describe("loadConfig", () => {
   let home: string;
 
-  const defaults = { knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] };
+  const defaults = { provider: "openai", knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] };
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "protege-"));
@@ -86,11 +86,11 @@ describe("loadConfig", () => {
   });
 
   test("loads configured settings", async () => {
-    await writeFile(join(home, "protege.yaml"), "knowledge: on\ntool_search: on");
+    await writeFile(join(home, "protege.yaml"), "provider: anthropic\nknowledge: on\ntool_search: on");
 
     const result = await loadConfig(home);
 
-    expect(result).toEqual({ ok: true, value: { ...defaults, knowledge: "on", tool_search: "on" } });
+    expect(result).toEqual({ ok: true, value: { ...defaults, provider: "anthropic", knowledge: "on", tool_search: "on" } });
   });
 
   test("the installer's protege.yaml reads as the defaults, and is never overwritten", async () => {
@@ -270,6 +270,7 @@ describe("loadApiKey", () => {
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "protege-"));
     vi.stubEnv("OPENAI_API_KEY", undefined);
+    vi.stubEnv("ANTHROPIC_API_KEY", undefined);
   });
 
   afterEach(async () => {
@@ -280,7 +281,7 @@ describe("loadApiKey", () => {
   test("loads the key from the environment", async () => {
     vi.stubEnv("OPENAI_API_KEY", "environment-key");
 
-    const result = await loadApiKey(home);
+    const result = await loadApiKey(home, "openai");
 
     expect(result).toEqual({ ok: true, value: "environment-key" });
   });
@@ -288,7 +289,7 @@ describe("loadApiKey", () => {
   test("loads the key from .env", async () => {
     await writeFile(join(home, ".env"), "OPENAI_API_KEY=file-key");
 
-    const result = await loadApiKey(home);
+    const result = await loadApiKey(home, "openai");
 
     expect(result).toEqual({ ok: true, value: "file-key" });
   });
@@ -297,7 +298,7 @@ describe("loadApiKey", () => {
     vi.stubEnv("OPENAI_API_KEY", "environment-key");
     await writeFile(join(home, ".env"), "OPENAI_API_KEY=file-key");
 
-    const result = await loadApiKey(home);
+    const result = await loadApiKey(home, "openai");
 
     expect(result).toEqual({ ok: true, value: "environment-key" });
   });
@@ -306,13 +307,13 @@ describe("loadApiKey", () => {
     vi.stubEnv("OPENAI_API_KEY", "   ");
     await writeFile(join(home, ".env"), "OPENAI_API_KEY=file-key");
 
-    const result = await loadApiKey(home);
+    const result = await loadApiKey(home, "openai");
 
     expect(result).toEqual({ ok: true, value: "file-key" });
   });
 
   test("reports a missing key", async () => {
-    const result = await loadApiKey(home);
+    const result = await loadApiKey(home, "openai");
 
     expect(result).toMatchObject({
       ok: false,
@@ -325,7 +326,7 @@ describe("loadApiKey", () => {
     const path = join(home, ".env");
 
     expect((await stat(path)).mode & 0o777).toBe(0o600);
-    expect(await loadApiKey(home)).toEqual({
+    expect(await loadApiKey(home, "openai")).toEqual({
       ok: false,
       problem: `No API key yet. Put yours in ${path} after OPENAI_API_KEY=, or set OPENAI_API_KEY in your environment.`,
     });
@@ -334,13 +335,33 @@ describe("loadApiKey", () => {
     await prepareApiKeyFile(home);
 
     expect(await readFile(path, "utf8")).toBe("OPENAI_API_KEY=file-key\n");
-    expect(await loadApiKey(home)).toEqual({ ok: true, value: "file-key" });
+    expect(await loadApiKey(home, "openai")).toEqual({ ok: true, value: "file-key" });
+  });
+
+  test("each provider's key comes from its own variable", async () => {
+    await writeFile(join(home, ".env"), "OPENAI_API_KEY=openai-key\nANTHROPIC_API_KEY=anthropic-key\n");
+
+    expect(await loadApiKey(home, "openai")).toEqual({ ok: true, value: "openai-key" });
+    expect(await loadApiKey(home, "anthropic")).toEqual({ ok: true, value: "anthropic-key" });
+
+    await writeFile(join(home, ".env"), "OPENAI_API_KEY=openai-key\n");
+    expect(await loadApiKey(home, "anthropic")).toMatchObject({ ok: false, problem: expect.stringContaining("ANTHROPIC_API_KEY") });
+  });
+
+  test("the installer's .env has an empty line for each provider's key", async () => {
+    await prepareApiKeyFile(home);
+
+    for (const provider of ["openai", "anthropic"] as const) {
+      expect(await loadApiKey(home, provider)).toMatchObject({ ok: false });
+    }
+    expect(await readFile(join(home, ".env"), "utf8")).toMatch(/^OPENAI_API_KEY=$/m);
+    expect(await readFile(join(home, ".env"), "utf8")).toMatch(/^ANTHROPIC_API_KEY=$/m);
   });
 
   test("reports a missing key when .env contains other settings", async () => {
     await writeFile(join(home, ".env"), "OTHER_SETTING=hello");
 
-    const result = await loadApiKey(home);
+    const result = await loadApiKey(home, "openai");
 
     expect(result).toMatchObject({
       ok: false,

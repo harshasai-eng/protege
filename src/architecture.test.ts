@@ -41,6 +41,7 @@ const dependencyOwners: Record<string, string[]> = {
   "node:sqlite": ["storage"],
   "drizzle-orm": ["storage"],
   "openai": ["provider"],
+  "@anthropic-ai/sdk": ["provider"],
   "@modelcontextprotocol/client": ["mcp"],
   "@modelcontextprotocol/server": ["mcp"],
   "@anthropic-ai/sandbox-runtime": ["workspace"],

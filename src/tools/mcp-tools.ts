@@ -9,10 +9,11 @@ export function mcpTools(catalog: McpTool[], call: McpServers["call"]): Tool[] {
 }
 
 function mcpTool(entry: McpTool, call: McpServers["call"]): Tool {
-  // The $schema marker says which JSON Schema version; providers don't want it. OpenAI also requires properties,
-  // which servers may leave out for a tool without arguments, so it's added as Codex and pi add it.
+  // The $schema marker says which JSON Schema version; providers don't want it. OpenAI requires properties, which
+  // servers may leave out for a tool without arguments, so it's added as Codex and pi add it; Anthropic requires
+  // type: "object", which a schema of only anyOf leaves out.
   const { $schema, ...rest } = entry.parameters;
-  const parameters: Record<string, unknown> = { ...rest, properties: rest.properties ?? {} };
+  const parameters: Record<string, unknown> = { ...rest, type: rest.type ?? "object", properties: rest.properties ?? {} };
 
   return {
     // Not strict: servers' schemas rarely meet its rules, and the server checks the arguments itself.

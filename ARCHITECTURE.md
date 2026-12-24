@@ -304,10 +304,12 @@ reuse successful loads from its readiness check.
 `protege.yaml` uses the default, as does an omitted setting.
 
 ```yaml
+provider: openai
 knowledge: off
 tool_search: off
 ```
 
+`provider` is `openai` or `anthropic`, the model provider Protege uses.
 `knowledge` and `tool_search` are each `off` or `on`. With `knowledge` on, a
 run uses what Protege has learned about its task; with `tool_search` on, it
 searches for the tools the task needs. Learning from past sessions is a
@@ -374,12 +376,14 @@ supplies the inferred `Config` type. The planned tool validators will use
 Zod for incoming arguments. The existing JSON checks verify compatibility
 of declared types at compile time.
 
-Keep secrets out of YAML. The API key loader checks `OPENAI_API_KEY`, the
-provider's usual name, in the environment first, then the home folder's
-`.env`. A key exported in the shell for other tools therefore wins over the one
-in `.env`. Readiness checks for presence without contacting the provider. The
+Keep secrets out of YAML. The API key loader checks the chosen provider's
+usual variable, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, in the environment
+first, then the home folder's `.env`. A key exported in the shell for other
+tools therefore wins over the one in `.env`. Readiness checks for presence
+without contacting the provider, and only once the config has loaded: an
+invalid one can't say which key to look for, so it is reported alone. The
 installer creates that `.env` if it's missing, private to the user (`0600`),
-with a comment and an empty `OPENAI_API_KEY=` for them to fill in; an empty
+with a comment and an empty line for each provider's key to fill in; an empty
 value reads as no key, so readiness keeps reporting it. It never overwrites an
 existing `.env`.
 
@@ -758,11 +762,14 @@ A provider adapter implements one `ModelAttempt`. It handles native settings,
 serialization, failure classification and retry hints. The shared `CallModel`
 owns retry timing, cancellation coordination and retry notifications.
 Only the adapter should know about the provider SDK. Each adapter is one file
-in `provider` named for its API, such as `openai-responses.ts`, and
-`provider/index.ts` holds what they share.
+in `provider` named for its API, `openai-responses.ts` and
+`anthropic-messages.ts`, and `provider/index.ts` holds what they share. Each
+client gets only the key Protege loaded, sent to the provider's official
+address, with the SDK's retries off.
 
-`createProvider` gives `api` a `Provider`: its `callModel` and
-`compactAboveTokens`, the estimate above which the conversation is compacted.
+`createProvider(name, key)` gives `api` a `Provider` for the configured
+provider: its `callModel` and `compactAboveTokens`, the estimate above which
+the conversation is compacted.
 Session dependencies carry it, and session passes the budget to
 `compactContext`. The budget comes from the adapter, since it has to suit the
 model's context window and pricing, which a smaller model would need lower.
@@ -789,27 +796,73 @@ request with the instruction added last, so its prefix stays cached. It keeps
 OpenAI's cache would notice `"none"` is undocumented and unverified. A response
 maps `incomplete` to `output_limit` or `content_filtered`. Failures become
 `provider_unavailable` (429, 5xx, no connection, timeout, or a failed response
-the server blamed on itself),
-`context_limit` (a 400 for context length) or `provider_error`; a cancel stays
-a cancel. The live smoke tests run only with `PROTEGE_SMOKE=1` and a key:
-many shells export `OPENAI_API_KEY` for other tools, and a test run shouldn't
-spend money unasked.
+the server blamed on itself), `context_limit` (a 400 for context length) or
+`provider_error`; a cancel stays a cancel. An account out of quota or credit
+also gets a 429, but waiting won't lift it, so the codes Codex treats that way
+are a `provider_error`. The live smoke tests run only with
+`PROTEGE_SMOKE=1` and a key: many shells export `OPENAI_API_KEY` for other
+tools, and a test run shouldn't spend money unasked.
+
+The Anthropic adapter calls the Messages API through the official
+`@anthropic-ai/sdk`, on Claude Opus 5.5 with adaptive thinking at medium
+effort, streaming and reading the final message whole, since the SDK won't send
+a request that may run this long without streaming. `max_tokens` is 128K, the
+most the model can write, so no reply is cut short; output is billed as made
+and rate limits count only what's generated. It is
+stateless, with one automatic cache breakpoint that moves with the
+conversation, kept for an hour: a write then costs 2× rather than 1.25×, which
+pays off because a chat often pauses for longer than the default 5 minutes.
+A reply is one assistant message of blocks, each saved as its own item, and
+consecutive model items are sent back as one message, in order, so the
+thinking blocks' signatures stay valid; Opus 5.5 refuses a thinking block if
+anything before it has changed (by default for accounts created on or after
+August 31, 2026), which is also why Protege doesn't clear old outputs. The one
+edit Protege makes is an upgrade refreshing a resumed session's prompt and
+tools, so the adapter sends `prefix_mismatch_behavior: "drop_block"` (beta
+`thinking-binding-controls-2026-08-01`), as opencode and pi do: the API then
+drops the old thinking once, rather than refusing every request after it. Between two replies, everything on the user's side goes as one user
+message (tool results first, then stopped notes, a compaction's summary and
+the user's words) and Protege's notes after it as one system message
+(knowledge, reminders and `tool_addition` blocks carrying whole definitions,
+under the `inline-tools-2026-09-15` beta), because Anthropic takes a system
+message only right after a user message and right before a reply, or last.
+Notes saved by runs that failed before a reply wait for the next reply; only
+what follows the last reply ever moves, and nothing there has thought yet. A
+summary call adds its instruction as the last note. History that breaks these
+rules is a bug, and the adapter throws rather than send it. A tool result says
+whether the call failed, and one with nothing in it says "(no output)", since
+an empty one is refused. A thinking block cut off mid-stream has an empty
+signature and would be refused on every later request, so it isn't saved.
+Stop reasons map `max_tokens` to `output_limit` and `refusal` to
+`content_filtered`, keeping no items, since a refusal can stop mid-block too.
+A message with no stop reason, from a stream that closed early, is
+`provider_unavailable`; an ending the adapter doesn't know is a
+`provider_error`. Failures are classified like OpenAI's, adding 529 and the
+busy error types that arrive mid-stream without a status; "prompt is too long"
+is told only by its words, and a spend cap is a 429 that becomes a
+`provider_error`.
+Input tokens count cache reads and writes, as OpenAI's include cached ones. Its
+smoke tests check what only the API can: a round trip that reads the cache, a
+tool added in a system message beside a note with an MCP-style schema, and a
+summary in text.
 
 `added_tools` is Protege's own item, not OpenAI's: each adapter renders it
-with its provider's append-only way of adding tools mid-conversation
-(Anthropic's `tool_addition` blocks would serve). A provider without one gets
-a bridge in the style of Hermes, fixed tools that describe and call the added
-ones, rather than added tools moved into `tools`: once tool search picks
-tools per task, any run may add some, and moving them would miss the cache each
-time.
+with its provider's append-only way of adding tools mid-conversation,
+`additional_tools` items and `tool_addition` blocks. Each adapter refuses an
+item another one saved, so a session can't yet continue across a switch of
+provider; replaying them from Protege's own content comes next. A provider
+without one gets a bridge in the style of Hermes, fixed tools that describe
+and call the added ones, rather than added tools moved into `tools`: once tool
+search picks tools per task, any run may add some, and moving them would miss
+the cache each time.
 
 `withRetries` retries only `provider_unavailable`, at most 4 times, so a run
 makes up to 5 attempts per model call. Before each retry it calls `onRetry`,
 which session turns into `activity: "retrying"`; the next `"working"` ends that
-activity. It waits for the provider's hint when there is one (the adapter
-reads OpenAI's `retry-after-ms` into `ProviderError.retryAfterMs`), otherwise
-backoff of 1s, 2s, 4s and 8s, each varied by up to 20% so workers that hit the
-same limit don't retry together. No wait exceeds 60s, whatever the hint says.
+activity. It waits for the provider's hint when there is one (the adapters
+read OpenAI's `retry-after-ms` and Anthropic's `retry-after` into
+`ProviderError.retryAfterMs`), otherwise backoff of 1s, 2s, 4s and 8s, each
+varied by up to 20% so workers that hit the same limit don't retry together. No wait exceeds 60s, whatever the hint says.
 A cancel ends the wait at once. Retrying is safe because requests are
 stateless: a failed attempt leaves nothing stored at the provider. After the
 last retry, the last error ends the run.
@@ -1024,11 +1077,12 @@ argument check, permission gate and catch serve built-in and MCP tools
 alike, as opencode registers MCP tools beside its own. An MCP tool's
 `prepare` checks only that the arguments are a JSON object; the server
 checks the rest and says what's wrong. Its definition drops the `$schema`
-marker, as `defineTool` does, and gets empty `properties` when the server
-left them out, as OpenAI requires and Codex and pi add. Nothing else is
-changed: OpenAI accepts a schema with `anyOf`, `oneOf` or `allOf` at its
-top, or with no `type`, as sent with `strict: false` (tried once against the
-real API with Protege's model, December 2026). Still open, for other
+marker, as `defineTool` does, gets empty `properties` when the server left
+them out, as OpenAI requires and Codex and pi add, and gets `type: "object"`
+when it has none, as Anthropic requires of a schema of only `anyOf`. Nothing
+else is changed: OpenAI accepts a schema with `anyOf`, `oneOf` or `allOf` at
+its top, as sent with `strict: false` (tried once against the real API with
+Protege's model, December 2026). Still open, for other
 providers: property names they refuse, which pi leaves such a tool out for.
 A schema the provider refuses would break every request of a session that
 added the tool, as a bad image would. An MCP tool's effect is `read` when

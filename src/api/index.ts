@@ -25,7 +25,7 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
 
   const { config } = readiness;
   const version = protegeVersion();
-  const provider = createProvider(readiness.apiKey);
+  const provider = createProvider(config.provider, readiness.apiKey);
 
   // A server missing a variable isn't started, and the user is told which.
   const toStart: McpServerStart[] = [];
@@ -176,17 +176,18 @@ export type Readiness =
  *  Shared by the installer and createEngine, which reuses the config and key it loaded */
 export async function checkReadiness(paths: ProtegePaths): Promise<Readiness> {
   const config = await loadConfig(paths.home);
-  const apiKey = await loadApiKey(paths.home);
+  // Which key to look for depends on the provider, so an invalid config is reported alone.
+  const apiKey = config.ok ? await loadApiKey(paths.home, config.value.provider) : null;
 
   const problems = [
     await checkHome(paths.home),
     config.ok ? null : config.problem,
     await checkDatabase(paths.home),
     await checkRuntime(paths.runtime),
-    apiKey.ok ? null : apiKey.problem,
+    apiKey === null || apiKey.ok ? null : apiKey.problem,
   ].filter((problem) => problem !== null);
 
-  if (problems.length > 0 || !config.ok || !apiKey.ok) {
+  if (problems.length > 0 || !config.ok || !apiKey?.ok) {
     return { ready: false, problems };
   }
 

@@ -223,6 +223,9 @@ function toModelItem(item: ResponseOutputItem): ModelResponseItem {
   }
 }
 
+/** An account out of credit or over its usage limit, as Codex names them. */
+const QUOTA_CODES = new Set(["insufficient_quota", "credit_balance_exhausted", "organization_usage_limit_exceeded"]);
+
 /** Busy or unreachable is worth retrying; a request the API refused is not. A cancel stays a cancel. */
 export function classifyError(error: unknown): unknown {
   if (error instanceof APIUserAbortError) {
@@ -236,6 +239,11 @@ export function classifyError(error: unknown): unknown {
 
   if (error instanceof APIError) {
     const status = error.status ?? 0;
+
+    // An exhausted quota comes as a 429 too, but waiting won't lift it.
+    if (QUOTA_CODES.has(error.code ?? "") || QUOTA_CODES.has(error.type ?? "")) {
+      return new ProviderError("provider_error", error.message);
+    }
 
     if (status === 429 || status >= 500) {
       return new ProviderError("provider_unavailable", error.message, retryAfterMs(error));
