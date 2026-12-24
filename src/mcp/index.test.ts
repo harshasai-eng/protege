@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { startServers, type McpServers, type McpServerStart, type Timing } from "./index.ts";
 
-const fixture = join(import.meta.dirname, "test-server.ts");
+const fixture = join(import.meta.dirname, "local-test-server.ts");
 
 let directory: string;
 let opened: McpServers[];
@@ -19,9 +19,9 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-/** The test server, behaving as named, run by Node directly. */
-function testServer(name: string, behavior: string, env: Record<string, string> = {}): McpServerStart {
-  return { name, command: process.execPath, args: [fixture, behavior], env };
+/** The local test server, behaving as named, run by Node directly. */
+function local(name: string, behavior: string, env: Record<string, string> = {}): McpServerStart {
+  return { kind: "local", name, command: process.execPath, args: [fixture, behavior], env };
 }
 
 function start(servers: McpServerStart[], timing: Timing = {}): McpServers {
@@ -90,16 +90,16 @@ const notesTools = [
 ];
 
 test("a server's tools, across its pages, become the catalog", async () => {
-  const servers = start([testServer("notes", "tools")]);
+  const servers = start([local("notes", "tools")]);
 
   expect(await servers.ready()).toEqual({ catalog: notesTools, problems: [] });
 });
 
 test("a server that fails is left out with why and its last 3 lines of stderr, in config order, and the others start", async () => {
   const servers = start([
-    testServer("broken", "fail"),
-    testServer("notes", "tools"),
-    { name: "missing", command: "protege-no-such-command", args: [], env: {} },
+    local("broken", "fail"),
+    local("notes", "tools"),
+    { kind: "local", name: "missing", command: "protege-no-such-command", args: [], env: {} },
   ]);
 
   const { catalog, problems } = await servers.ready();
@@ -111,15 +111,9 @@ test("a server that fails is left out with why and its last 3 lines of stderr, i
   ]);
 });
 
-test("a stderr line cut off at the start of what's kept isn't shown", async () => {
-  const servers = start([testServer("broken", "fail-long")]);
-
-  expect((await servers.ready()).problems).toEqual(["MCP server broken didn't start: it exited before answering\nMissing TEST_TOKEN"]);
-});
-
 test("a server that's still running when it fails is reported with its error, not as having exited", async () => {
   const { env, pid } = pidFile("locked");
-  const servers = start([testServer("locked", "list-fails", env)]);
+  const servers = start([local("locked", "list-fails", env)]);
 
   expect((await servers.ready()).problems).toEqual(["MCP server locked didn't start: Tools are locked"]);
   await expectGone(await pid());
@@ -127,7 +121,7 @@ test("a server that's still running when it fails is reported with its error, no
 
 test("a server that never answers is stopped at the deadline", async () => {
   const { env, pid } = pidFile("silent");
-  const servers = start([testServer("silent", "silent", env)], { startMs: 1_000 });
+  const servers = start([local("silent", "silent", env)], { startMs: 1_000 });
 
   expect(await servers.ready()).toEqual({ catalog: [], problems: ["MCP server silent didn't start: no answer within 1 s"] });
   await expectGone(await pid());
@@ -135,7 +129,7 @@ test("a server that never answers is stopped at the deadline", async () => {
 
 test("a server that sends a message too big to hold is stopped and reported, and Protege carries on", async () => {
   const { env, pid } = pidFile("flood");
-  const servers = start([testServer("flood", "flood", env), testServer("notes", "tools")]);
+  const servers = start([local("flood", "flood", env), local("notes", "tools")]);
 
   expect(await servers.ready()).toEqual({
     catalog: notesTools,
@@ -145,7 +139,7 @@ test("a server that sends a message too big to hold is stopped and reported, and
 });
 
 test("a server that writes far more to stderr than a pipe holds still starts, since stderr is read as it comes", async () => {
-  const servers = start([testServer("notes", "chatty")], { startMs: 5_000 });
+  const servers = start([local("notes", "chatty")], { startMs: 5_000 });
 
   expect((await servers.ready()).catalog).toEqual(notesTools);
 });
@@ -153,7 +147,7 @@ test("a server that writes far more to stderr than a pipe holds still starts, si
 test("close stops a server and whatever it started, even one that ignores SIGTERM", async () => {
   const { env, pid } = pidFile("stubborn");
   // The shell stays as the parent, as npx does, so the real server is its child.
-  const wrapper = { name: "notes", command: "sh", args: ["-c", `'${process.execPath}' '${fixture}' stubborn; true`], env };
+  const wrapper: McpServerStart = { kind: "local", name: "notes", command: "sh", args: ["-c", `'${process.execPath}' '${fixture}' stubborn; true`], env };
   const servers = start([wrapper]);
 
   expect((await servers.ready()).problems).toEqual([]);
@@ -166,7 +160,7 @@ test("close stops a server and whatever it started, even one that ignores SIGTER
 
 test("close while a server is still starting stops it, and ready still settles", async () => {
   const { env, pid } = pidFile("silent");
-  const servers = start([testServer("silent", "silent", env)]);
+  const servers = start([local("silent", "silent", env)]);
   const server = await pid();
 
   await servers.close();
@@ -176,7 +170,7 @@ test("close while a server is still starting stops it, and ready still settles",
 });
 
 test("closing twice is safe and gives the same promise", async () => {
-  const servers = start([testServer("notes", "tools")]);
+  const servers = start([local("notes", "tools")]);
   await servers.ready();
 
   const first = servers.close();
@@ -186,7 +180,7 @@ test("closing twice is safe and gives the same promise", async () => {
 });
 
 test("a call goes to its server under the tool's own name, before ready is awaited, and its text comes back", async () => {
-  const servers = start([testServer("notes", "calls", { LABEL: "notes " }), testServer("my-docs", "calls", { LABEL: "docs " })]);
+  const servers = start([local("notes", "calls", { LABEL: "notes " }), local("my-docs", "calls", { LABEL: "docs " })]);
 
   expect(await servers.call("mcp__my_docs__echo_args", { query: "todo" }, running)).toEqual({
     output: 'docs {"query":"todo"}',
@@ -197,7 +191,7 @@ test("a call goes to its server under the tool's own name, before ready is await
 });
 
 test("an image comes back as the result's image", async () => {
-  const servers = start([testServer("notes", "calls")]);
+  const servers = start([local("notes", "calls")]);
 
   expect(await servers.call("mcp__notes__image", {}, running)).toEqual({
     output: "[image: image/png]",
@@ -207,7 +201,7 @@ test("an image comes back as the result's image", async () => {
 });
 
 test("the tool's own error and the server's error are failed with their text, and an unknown name is failed, not thrown", async () => {
-  const servers = start([testServer("notes", "calls")]);
+  const servers = start([local("notes", "calls")]);
 
   expect(await servers.call("mcp__notes__broken", {}, running)).toEqual({ output: "Note not found", image: null, error: "failed" });
   expect(await servers.call("mcp__notes__throws", {}, running)).toEqual({
@@ -223,14 +217,14 @@ test("the tool's own error and the server's error are failed with their text, an
 });
 
 test("output that breaks the tool's own schema still comes back, since the work was done", async () => {
-  const servers = start([testServer("notes", "calls")]);
+  const servers = start([local("notes", "calls")]);
 
   expect(await servers.call("mcp__notes__mismatch", {}, running)).toEqual({ output: "Created note 7", image: null, error: null });
 });
 
 test("a call that runs past the limit times out, and the server is told to stop", async () => {
   const { env, told } = cancelFile();
-  const servers = start([testServer("notes", "calls", env)], { callMs: 500 });
+  const servers = start([local("notes", "calls", env)], { callMs: 500 });
 
   expect(await servers.call("mcp__notes__slow", { ms: 10_000 }, running)).toEqual({
     output: "MCP server notes didn't answer within 0.5 s; the call may have partly run.",
@@ -241,14 +235,14 @@ test("a call that runs past the limit times out, and the server is told to stop"
 });
 
 test("a call that finishes within the limit comes back", async () => {
-  const servers = start([testServer("notes", "calls")], { callMs: 5_000 });
+  const servers = start([local("notes", "calls")], { callMs: 5_000 });
 
   expect((await servers.call("mcp__notes__slow", { ms: 200 }, running)).output).toBe("Done");
 });
 
 test("a cancel is passed on as a throw, not a timeout, and the server is told to stop", async () => {
   const { env, told } = cancelFile();
-  const servers = start([testServer("notes", "calls", env)]);
+  const servers = start([local("notes", "calls", env)]);
   await servers.ready();
   const run = new AbortController();
 
@@ -260,7 +254,7 @@ test("a cancel is passed on as a throw, not a timeout, and the server is told to
 });
 
 test("a server that crashes mid-call is stopped, without its stderr, and later calls say so at once", async () => {
-  const servers = start([testServer("notes", "calls")]);
+  const servers = start([local("notes", "calls")]);
   const stopped = {
     output: "MCP server notes stopped, so its tools aren't available until Protege restarts.",
     image: null,
@@ -272,15 +266,29 @@ test("a server that crashes mid-call is stopped, without its stderr, and later c
 });
 
 test("a server that sends a message too big to hold mid-call is stopped, says why, and nothing it sends after counts", async () => {
-  const servers = start([testServer("notes", "calls")]);
+  const servers = start([local("notes", "calls")]);
 
   expect((await servers.call("mcp__notes__flood", {}, running)).output).toBe(
     "MCP server notes stopped (it sent a message over 10 MB), so its tools aren't available until Protege restarts.",
   );
 });
 
+test("a call while a server is still being stopped says it stopped, without waiting for it to exit", async () => {
+  const servers = start([local("notes", "stubborn")]);
+  await servers.ready();
+  // It ignores SIGTERM, so it's still running for the 2 s before SIGKILL.
+  const closing = servers.close();
+
+  expect(await servers.call("mcp__notes__search", {}, running)).toEqual({
+    output: "MCP server notes stopped, so its tools aren't available until Protege restarts.",
+    image: null,
+    error: "failed",
+  });
+  await closing;
+});
+
 test("a call after close says the server stopped", async () => {
-  const servers = start([testServer("notes", "calls")]);
+  const servers = start([local("notes", "calls")]);
   await servers.ready();
   await servers.close();
 

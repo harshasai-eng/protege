@@ -1,15 +1,15 @@
 import { Client, SdkError, SdkErrorCode, type Tool } from "@modelcontextprotocol/client";
-import { getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
 import { buildCatalog, type McpTool, type ToolRoute } from "./catalog.ts";
+import type { Link } from "./link.ts";
+import { localLink, type LocalServerStart } from "./local.ts";
+import { remoteLink, type RemoteServerStart } from "./remote.ts";
 import { translateResult, type McpResult } from "./result.ts";
-import { StdioTransport } from "./stdio.ts";
 
 export type { McpTool } from "./catalog.ts";
 export type { McpImage, McpResult } from "./result.ts";
 
-/** A server to start. env holds the values of its variables, already looked up; it gets them on top of the
- *  SDK's safe defaults (HOME, LOGNAME, PATH, SHELL, TERM, USER), so nothing else of Protege's reaches it */
-export type McpServerStart = { name: string; command: string; args: string[]; env: Record<string, string> };
+/** A server to start: a local or a remote one. */
+export type McpServerStart = LocalServerStart | RemoteServerStart;
 
 export type McpServers = {
   /** Settles once every server has connected or failed. The catalog is fixed from then on. problems has one
@@ -29,7 +29,7 @@ const START_MS = 30_000;
 /** How long a call may take, as Codex allows: enough for a big search or a build, and Esc ends it sooner. */
 const CALL_MS = 300_000;
 
-type Connected = { client: Client; transport: StdioTransport };
+type Connected = { client: Client; link: Link };
 
 type Started = { ok: true; server: string; tools: Tool[]; connected: Connected } | { ok: false; problem: string };
 
@@ -73,16 +73,16 @@ export function startServers(servers: McpServerStart[], options: { version: stri
     },
 
     close() {
-      closing ??= Promise.all(running.map(({ transport }) => transport.close().catch(() => {}))).then(() => {});
+      closing ??= Promise.all(running.map(({ link }) => link.transport.close().catch(() => {}))).then(() => {});
       return closing;
     },
   };
 }
 
-/** Spawns, connects and lists the tools, all within startMs. A server that fails is stopped, and its problem
- *  ends with the last lines of its stderr, which is where servers say why */
-function startServer(server: McpServerStart, version: string, startMs: number): { transport: StdioTransport; started: Promise<Started> } {
-  const transport = new StdioTransport({ command: server.command, args: server.args, env: { ...getDefaultEnvironment(), ...server.env } });
+/** Starts or reaches the server, connects and lists the tools, all within startMs. A server that fails is
+ *  stopped, and a local one's problem ends with the last lines of its stderr, which is where servers say why */
+function startServer(server: McpServerStart, version: string, startMs: number): { link: Link; started: Promise<Started> } {
+  const link = server.kind === "local" ? localLink(server) : remoteLink(server);
   const client = new Client({ name: "protege", version });
   const deadline = AbortSignal.timeout(startMs);
 
@@ -91,49 +91,30 @@ function startServer(server: McpServerStart, version: string, startMs: number): 
 
   const started = (async (): Promise<Started> => {
     try {
-      await client.connect(transport, { signal: deadline });
+      await client.connect(link.transport, { signal: deadline });
       const { tools } = await client.listTools(undefined, { signal: deadline });
-      return { ok: true, server: server.name, tools, connected: { client, transport } };
+      return { ok: true, server: server.name, tools, connected: { client, link } };
     } catch (error) {
       // Read before closing, which ends the process too.
-      const reason = deadline.aborted ? `no answer within ${startMs / 1000} s` : startFailure(error, transport, server.command);
-      await transport.close().catch(() => {});
-      const tail = transport.stderrTail;
+      const reason = deadline.aborted ? `no answer within ${startMs / 1000} s` : link.failure(error);
+      await link.transport.close().catch(() => {});
+      const tail = link.stderrTail?.() ?? "";
       return { ok: false, problem: `MCP server ${server.name} didn't start: ${reason}${tail ? `\n${tail}` : ""}` };
     }
   })();
 
-  return { transport, started };
-}
-
-/** Why a server didn't start, in plain words for its two common causes. */
-function startFailure(error: unknown, transport: StdioTransport, command: string): string {
-  // A server the transport stopped for its output says why better than the closed connection it caused.
-  if (transport.broken) return transport.broken.message;
-
-  if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-    return `${command} wasn't found. Check that it's installed and on your PATH.`;
-  }
-
-  // The SDK's own words for this are "Connection closed".
-  if (transport.exited) return "it exited before answering";
-
-  return errorMessage(error);
+  return { link, started };
 }
 
 /** The SDK times the call, and tells the server to stop when time runs out or the run is cancelled. */
 async function callTool(
   route: ToolRoute,
-  { client, transport }: Connected,
+  { client, link }: Connected,
   args: Record<string, unknown>,
   signal: AbortSignal,
   timeoutMs: number,
 ): Promise<McpResult> {
   const failed = (output: string): McpResult => ({ output, image: null, error: "failed" });
-
-  if (transport.stopped) {
-    return failed(stoppedText(route.server, transport));
-  }
 
   try {
     const result = await client.callTool(
@@ -152,9 +133,9 @@ async function callTool(
     // The SDK reports an abort as a timeout, so a cancel is told apart by the run's own signal.
     if (signal.aborted) throw error;
 
-    if (transport.stopped) {
-      return failed(stoppedText(route.server, transport));
-    }
+    // A stopped server fails every call at once, and this says why.
+    const stopped = link.stoppedReason?.();
+    if (stopped) return failed(stoppedText(route.server, stopped));
 
     if (error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout) {
       return {
@@ -164,17 +145,12 @@ async function callTool(
       };
     }
 
-    return failed(`MCP server ${route.server}: ${errorMessage(error)}`);
+    return failed(`MCP server ${route.server}: ${link.failure(error)}`);
   }
 }
 
 /** Why a server's tools no longer work, for the model. Its stderr isn't included: the model can't act on it, and
  *  a server may print what it shouldn't there */
-function stoppedText(server: string, transport: StdioTransport): string {
-  const why = transport.broken ? ` (${transport.broken.message})` : "";
-  return `MCP server ${server} stopped${why}, so its tools aren't available until Protege restarts.`;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+function stoppedText(server: string, stopped: string): string {
+  return `MCP server ${server} ${stopped}, so its tools aren't available until Protege restarts.`;
 }

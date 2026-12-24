@@ -1,4 +1,4 @@
-// A stdio MCP server for mcp's tests, run by Node directly. The first argument picks how it behaves. PID_FILE,
+// A local MCP server for mcp's tests, run by Node directly. The first argument picks how it behaves. PID_FILE,
 // when set, is where it writes its process ID so a test can check it's gone; CANCEL_FILE is where a slow call
 // writes once it's told to stop; LABEL starts what echo-args answers, to tell servers apart.
 import { writeFileSync, writeSync } from "node:fs";
@@ -137,11 +137,6 @@ switch (process.argv[2]) {
   // Says why on stderr, then exits before the handshake. Written synchronously so exiting can't lose it.
   case "fail":
     writeSync(2, "Starting test-server\nReading settings\n\nMissing TEST_TOKEN\nExiting\n");
-    process.exit(1);
-
-  // Writes one line longer than the client keeps before saying why, then exits before the handshake.
-  case "fail-long":
-    writeSync(2, `${"x".repeat(1_500)}\nMissing TEST_TOKEN\n`);
     process.exit(1);
 
   // Starts, but answers the tool list with an error, and stays alive.

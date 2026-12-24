@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { developmentPaths, loadApiKey, loadConfig, loadServerEnv, type Config, type ProtegePaths } from "../config/index.ts";
+import { developmentPaths, loadApiKey, loadConfig, loadServerEnv, type Config, type McpServerConfig, type ProtegePaths } from "../config/index.ts";
 import { countToolsWithinLimit } from "../context/index.ts";
 import { startServers, type McpServerStart, type McpTool } from "../mcp/index.ts";
 import { ApiError, type Engine, type Session } from "../protocol/index.ts";
@@ -35,7 +35,7 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
     const env = await loadServerEnv(paths.home, server);
 
     if (env.ok) {
-      toStart.push({ name: server.name, command: server.command, args: server.args, env: env.value });
+      toStart.push(serverStart(server, env.value));
     } else {
       envProblems.push(env.problem);
     }
@@ -142,6 +142,18 @@ export async function createEngine(paths: ProtegePaths = developmentPaths()): Pr
 }
 
 /** For the user: how many tools didn't fit, by server in config order, or none when all did. */
+/** A server's entry with its variables' values, as mcp starts it. */
+function serverStart(server: McpServerConfig, values: Record<string, string>): McpServerStart {
+  switch (server.kind) {
+    case "local":
+      return { kind: "local", name: server.name, command: server.command, args: server.args, env: values };
+    case "remote": {
+      const env = server.bearer_token_env;
+      return { kind: "remote", name: server.name, url: server.url, token: env ? { env, value: values[env]! } : null };
+    }
+  }
+}
+
 function leftOutNotice(leftOut: McpTool[]): string | null {
   if (leftOut.length === 0) {
     return null;

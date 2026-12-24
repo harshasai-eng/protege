@@ -365,7 +365,7 @@ readiness keeps reporting it. It never overwrites an existing `.env`.
 
 `loadEnvValues` holds that rule for any names: the environment first, then
 `.env`, a blank value counting as unset, and `.env` read only when the
-environment lacks a name. The API key loader uses it, and so will MCP servers.
+environment lacks a name. The API key loader uses it, and so do MCP servers.
 
 MCP servers are listed by name under `mcp_servers`:
 
@@ -375,10 +375,20 @@ mcp_servers:
     command: npx
     args: ["-y", "@modelcontextprotocol/server-github"]
     env: [GITHUB_PERSONAL_ACCESS_TOKEN]
+  docs:
+    url: https://docs.example.com/mcp
+    bearer_token_env: DOCS_TOKEN
 ```
 
-`command` is required; `args` and `env` default to empty, and `env` lists
-variable names only, never values. Names are kept as written, with no rule on
+An entry with a `url` is a remote server; any other is local, and needs
+`command`. There is no `type`: the fields say which, as in Codex, while
+opencode and Claude Code ask for one. Each kind is strict, so a setting of
+the other kind (`env` beside `url`, `bearer_token_env` beside `command`) is
+a mistake like any misspelling. `args` and `env` default to empty, and `env`
+lists variable names only, never values, as `bearer_token_env` names the
+variable that holds the token. `url` must be a URL; its scheme isn't
+checked, since keeping a token off plain HTTP is the user's choice, as in
+opencode. Names are kept as written, with no rule on
 their characters or length; the MCP catalog cleans them. `loadConfig` reads
 the servers from the parsed document rather than a plain object, whose
 integer-like keys (`2`) would come first, so `Config.mcpServers` keeps the
@@ -770,23 +780,24 @@ the official TypeScript client (`@modelcontextprotocol/client`), which only
 it imports, and hands back plain data; policy stays in `tools`. It imports
 only `protocol`, and is the one module besides `workspace` that starts
 processes. `tools` and `api` may import it; session reaches MCP tools only
-through `tools`. Its tests run a real stdio server, `src/mcp/test-
-server.ts`, written with `@modelcontextprotocol/server` (a dev dependency)
-and left out of the build.
+through `tools`. Its tests run a real local server, `src/mcp/local-test-
+server.ts`, and a remote one inside the test process, `src/mcp/remote-test-
+server.ts`, both written with `@modelcontextprotocol/server` (a dev
+dependency) and left out of the build.
 
 **Configuration.** Servers are global and written by hand in protege.yaml,
-as "Configuration and validation" describes. A server's `env` values come
-from `loadServerEnv` before any server starts, looked up as the API key is.
+as "Configuration and validation" describes. A server's `env` values, or a
+remote server's token, come from `loadServerEnv` before any server starts,
+looked up as the API key is.
 A name that isn't set, or a `.env` that can't be read, leaves out that
 server with a notice saying where to set it, such as "MCP server github
 didn't start: GITHUB_TOKEN isn't set. Put it in ~/.protege/.env after
-GITHUB_TOKEN=, or set it in your environment." A server gets those variables
+GITHUB_TOKEN=, or set it in your environment." A local server gets its variables
 on top of the SDK's default inherited set (`HOME`, `LOGNAME`, `PATH`,
 `SHELL`, `TERM`, `USER`), so `PROTEGE_API_KEY` never reaches one. It runs in
 Protege's working folder, the project folder for the CLI, as Codex and
-opencode default; a per-server folder can come later. Servers are stdio
-only, and changes apply on the next start. There are no per-server tool
-lists and no `required` flag: the mode gates calls, and a failed server
+opencode default; a per-server folder can come later. Changes apply on the
+next start. There are no per-server tool lists and no `required` flag: the mode gates calls, and a failed server
 never stops Protege.
 
 **Lifecycle.** `createEngine` starts every server without waiting, so the
@@ -801,56 +812,99 @@ opencode does, would need tools and notices that arrive mid-session.
 each has connected or failed, the same promise every time. A server gets 30
 seconds to start, connect and list its tools, enough for `npx` to download a
 package on a cold cache. Connecting uses the 2025 `initialize` handshake,
-the SDK's default; the 2026 `server/discover` probe comes with HTTP servers.
-`listTools` follows the server's pages itself. A server that can't start (a
-bad command, a crash, the deadline) is stopped and skipped, and the rest
-carry on; `ready()` lists one problem for each, in config order. Every
-notice about one server reads `MCP server X didn't start: <why>`, whether
-the reason was its entry, a variable or the start itself. The two common
-causes are put in plain words: a command that doesn't exist is "foo wasn't
-found. Check that it's installed and on your PATH." rather than Node's
-`spawn foo ENOENT`, and a process that ended first is "it exited before
-answering" rather than the SDK's "Connection closed". Both are told from
-the transport's state, read before it's closed, not from the SDK's text.
-Then come the last 3 non-blank lines of the server's stderr, which is where
-a server says why; a line whose start was dropped from what's kept is left
-out. Codex and Claude Code send stderr to a log, and opencode keeps 1,000
-characters of it for an exit; Protege has neither a log nor an MCP status
-view, so the notice is the one place to see why. That holds only at
-startup: a server that stops mid-session shows its stderr to no one, since
-the model doesn't get it. A notice in the chat when a server stops can come
-later. Each Protege process runs its own servers, as child processes
-with the user's privileges and outside the sandbox: the one exception to
-workspace owning processes, made by the user configuring the server.
+the SDK's default, for both kinds; the 2026 `server/discover` probe is left
+out until servers need it. `listTools` follows the server's pages itself. A
+server that can't start (a bad command, a refused token, the deadline) is
+stopped and skipped, and the rest carry on; `ready()` lists one problem for
+each, in config order. Every notice about one server reads `MCP server X
+didn't start: <why>`, whether the reason was its entry, a variable or the
+start itself, with the reason in plain words rather than the SDK's.
+`close()` stops every server at once, connected or still starting, and
+never throws; a second call gets the first one's promise. `disconnect`
+releases the sessions, then closes the servers, then storage, so no call
+comes after `close()`. `call`'s answer for a name not in the catalog is only
+a guard, since `tools` checks names first; it uses the same sentence as
+`tools`' own, copied because `mcp` can't import `tools`.
 
-`mcp` speaks stdio through its own small transport rather than the SDK's,
-which can only signal the process it spawned. Like `run_command`'s commands,
-each server runs in a process group of its own, and stopping it sends
-SIGTERM to the group, then SIGKILL after 2 seconds, so a wrapper such as
-`npx` or `uvx` never leaves the real server behind. Its messages are read
-and written with the SDK's `ReadBuffer` and `serializeMessage`. Its stderr
-is read as it arrives, since a server blocks once a pipe nobody reads is
-full, and only the last 1,000 characters are kept. A message too big for the
-SDK's `ReadBuffer` (10 MB without a newline) would throw where nothing can
-catch it and end Protege, so the transport stops that server instead and
-says why, as the SDK's own transport does: once part of a message is lost,
-the rest of the stream can't be trusted, so nothing more is read from it
-while it stops (the SDK's keeps reading). pi drops the line and carries on,
-leaving its call to time out. `close()` stops every server at once,
-connected or still starting, waits until each group is gone or has been sent
-SIGKILL, and never throws; a second call gets the first one's promise. A
-server that dies mid-session isn't restarted, as Codex, opencode and pi
-don't restart a local one: the call in flight and every later call answer
-that it stopped and its tools aren't available until Protege restarts.
-That text goes to the model, so it carries no stderr: the model can't act on
-it, a server may print what it shouldn't there, and every later call would
-repeat it. A stream the transport stopped trusting adds that reason, since
-it's Protege's own. `call`'s answer for a name not in the catalog is only a
-guard, since `tools` checks names first; it uses the same sentence as
-`tools`' own, copied because `mcp` can't import `tools`. The transport knows: it is
-stopped once its process has exited or it has begun stopping it, so a later
-call never reaches the server. `disconnect` releases the sessions, then
-closes the servers, then storage.
+Config sets each server's `kind`, `local` or `remote`, from its fields, and
+`mcp` builds a `Link` for it: how Protege is linked to that server, made by
+`localLink` (`local.ts`) or `remoteLink` (`remote.ts`). It holds the
+transport, the words for why a start or a call failed, and for a local
+server the reason it stopped and its stderr, so `startServer` and `callTool`
+treat both kinds alike. Codex and opencode keep a per-server state in the
+same way, above the transport.
+
+**Local servers.** `mcp` speaks stdio through its own small transport rather
+than the SDK's, which can only signal the process it spawned. Like
+`run_command`'s commands, each server runs in a process group of its own,
+and stopping it sends SIGTERM to the group, then SIGKILL after 2 seconds, so
+a wrapper such as `npx` or `uvx` never leaves the real server behind;
+`close()` waits until each group is gone or has been sent SIGKILL. Messages
+are read and written with the SDK's `ReadBuffer` and `serializeMessage`.
+Each Protege process runs its own servers, as child processes with the
+user's privileges and outside the sandbox: the one exception to workspace
+owning processes, made by the user configuring the server.
+
+A failed start has two common causes, put in plain words: a command that
+doesn't exist is "foo wasn't found. Check that it's installed and on your
+PATH." rather than Node's `spawn foo ENOENT`, and a process that ended first
+is "it exited before answering" rather than the SDK's "Connection closed".
+Both are told from the transport's state, read before it's closed, not from
+the SDK's text. Then come the last 3 non-blank lines of the server's stderr,
+which is where a server says why. Its stderr is read as it arrives, since a
+server blocks once a pipe nobody reads is full, and only the last 1,000
+characters are kept, as opencode keeps them, so the first line shown may
+have lost its start. Codex and Claude Code send stderr to a log; Protege has
+neither a log nor an MCP status view, so the notice is the one place to see
+why. That holds only at startup: a server that stops mid-session shows its
+stderr to no one, since the model doesn't get it. A notice in the chat when
+a server stops can come later.
+
+A message too big for the `ReadBuffer` (10 MB without a newline, the SDK's
+default, set explicitly) would throw where nothing can catch it and end
+Protege, so the transport stops that server instead and says why, as the
+SDK's own transport does: once part of a message is lost, the rest of the
+stream can't be trusted, so nothing more is read from it while it stops
+(the SDK's keeps reading). Codex and opencode stop a server for the same,
+at 8 and 16 MB. A server that dies mid-session isn't restarted, as Codex,
+opencode and pi don't restart a local one. The transport is stopped once
+its process has exited or it has begun stopping it, and the SDK then fails
+every call at once, so the call in flight and every later call answer that
+it stopped and its tools aren't available until Protege restarts. That text
+goes to the model, so it carries no stderr: the model can't act on it, a
+server may print what it shouldn't there, and every later call would repeat
+it. A stream the transport stopped trusting adds that reason, since it's
+Protege's own.
+
+**Remote servers.** A remote server is reached with the SDK's
+`StreamableHTTPClientTransport`; the older SSE transport isn't offered. Its
+token goes in an `authProvider` whose `token()` returns it, so the SDK sends
+`Authorization: Bearer` on every request, and the SDK follows a redirect only
+to the same origin, so the token never reaches another site. The token
+appears in no notice, model text or catalog; only its variable's name does.
+A remote server has no stderr, so its notice is the reason alone. `close()`
+aborts what's in flight and sends no DELETE, which opencode sends: the
+session lapses on the server.
+
+A request fails in ways whose own text is no use, so `requestFailure` words
+them, for the user at startup and for the model on a call. A refused token
+is "it refused the token in GITHUB_TOKEN", or with no token "it needs
+authorization, and Protege supports only a token in bearer_token_env"; the
+SDK reports a refusal as its own `UnauthorizedError` or
+`InsufficientScopeError` when it holds a token and as a 401 or 403 when it
+doesn't, so all four count. A 404 once the server has given a session means
+it has forgotten it: "it no longer knows this session. Restart Protege to
+reconnect." Before that, a 404 means the url is wrong, and gets the next
+rule. Any other status is "it answered HTTP 502", never the reply, which may
+be a whole page. Anything else is the error's message with its cause, since
+`fetch` says only "fetch failed" and keeps the reason (`getaddrinfo ENOTFOUND
+…`) in `cause`. A remote server is never marked stopped: a call that fails
+leaves it up, and the next call tries again, since a 502 or a dropped
+connection may pass; the SDK retries no POST. After a forgotten session the
+SDK keeps sending it, so every later call gets the same answer. Codex and
+opencode reconnect instead, which can come later; opencode also notes that
+some servers answer an unknown method with a 404, which stopping the server
+would have punished.
 
 Every normal way out of the CLI disconnects, so servers are stopped. After an
 abnormal end (a crash, `kill -9`, the terminal closing) nothing stops them:
@@ -991,8 +1045,8 @@ session dependencies, which carry them to each session's info. They are
 never saved and never shown to the model; the CLI prints each in yellow
 under the header.
 
-**Later.** Real knowledge and tool search; HTTP servers, with the 2026 probe
-and failures that are per call rather than "stopped"; OAuth; restarting
+**Later.** Real knowledge and tool search; OAuth (`protege mcp login`),
+custom headers and reconnecting after a session ends, for remote servers; restarting
 servers; `protege mcp add`; the model adding servers with approval; server
 instructions beside the tools they describe; `list_changed`; and per-domain
 and organization layers.

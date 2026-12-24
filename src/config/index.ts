@@ -41,15 +41,30 @@ const ConfigSchema = z.strictObject({
   mcp_servers: z.unknown().optional(),
 });
 
-/** One MCP server's entry. Strict, so a misspelled setting is caught rather than ignored */
-const McpServerSchema = z.strictObject({
-  command: z.string().min(1),
-  args: z.array(z.string()).default([]),
-  env: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "Expected a variable name")).default([]),
-});
+const VariableName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "Expected a variable name");
 
-/** A server to start. env names the variables it gets; their values are looked up when it starts */
-export type McpServerConfig = { name: string } & z.infer<typeof McpServerSchema>;
+/** A local server: one Protege runs, spoken to over stdio. Strict, so a misspelled setting is caught rather than
+ *  ignored, as is a setting that belongs to the other kind */
+const LocalServerSchema = z
+  .strictObject({
+    command: z.string().min(1),
+    args: z.array(z.string()).default([]),
+    env: z.array(VariableName).default([]),
+  })
+  .transform((server) => ({ kind: "local" as const, ...server }));
+
+/** A remote server, reached over Streamable HTTP. bearer_token_env names the variable whose value is sent as its
+ *  token */
+const RemoteServerSchema = z
+  .strictObject({
+    url: z.url(),
+    bearer_token_env: VariableName.optional(),
+  })
+  .transform((server) => ({ kind: "remote" as const, ...server }));
+
+/** A server to start. kind comes from its fields, not from the file. Its variables' values are looked up when it
+ *  starts: env's for a local one, the token's for a remote one */
+export type McpServerConfig = { name: string } & z.infer<typeof LocalServerSchema | typeof RemoteServerSchema>;
 
 export type Config = {
   knowledge: "off" | "on";
@@ -132,7 +147,10 @@ function readMcpServers(document: Document): Pick<Config, "mcpServers" | "mcpPro
       continue;
     }
 
-    const entry = McpServerSchema.safeParse(isNode(pair.value) ? pair.value.toJS(document) : pair.value);
+    const raw: unknown = isNode(pair.value) ? pair.value.toJS(document) : pair.value;
+    // A url makes it remote, as in Codex; anything else is checked as local, which says command is missing.
+    const remote = typeof raw === "object" && raw !== null && "url" in raw;
+    const entry = remote ? RemoteServerSchema.safeParse(raw) : LocalServerSchema.safeParse(raw);
 
     if (!entry.success) {
       // A misspelled setting also leaves a required one missing; name the misspelling, the actual mistake.
@@ -200,14 +218,15 @@ export async function loadApiKey(home: string): Promise<LoadResult<string>> {
 /** The values of a server's variables, or, for the user, why it didn't start: a variable isn't set, or the
  *  .env can't be read. Looked up as the API key is */
 export async function loadServerEnv(home: string, server: McpServerConfig): Promise<LoadResult<Record<string, string>>> {
-  const values = await loadEnvValues(home, server.env);
+  const names = server.kind === "local" ? server.env : server.bearer_token_env ? [server.bearer_token_env] : [];
+  const values = await loadEnvValues(home, names);
 
   if (!values.ok) {
     return { ok: false, problem: `MCP server ${server.name} didn't start: ${values.problem}` };
   }
 
   // Naming the first is enough: setting it leads to the next.
-  const unset = server.env.find((name) => !values.value.has(name));
+  const unset = names.find((name) => !values.value.has(name));
 
   if (unset) {
     return {

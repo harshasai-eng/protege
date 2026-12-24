@@ -149,9 +149,9 @@ describe("loadConfig", () => {
       value: {
         ...defaults,
         mcpServers: [
-          { name: "github", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], env: ["GITHUB_PERSONAL_ACCESS_TOKEN"] },
-          { name: "2", command: "./two", args: [], env: [] },
-          { name: "my.server", command: "./serve", args: [], env: [] },
+          { name: "github", kind: "local", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], env: ["GITHUB_PERSONAL_ACCESS_TOKEN"] },
+          { name: "2", kind: "local", command: "./two", args: [], env: [] },
+          { name: "my.server", kind: "local", command: "./serve", args: [], env: [] },
         ],
       },
     });
@@ -190,7 +190,7 @@ describe("loadConfig", () => {
       ok: true,
       value: {
         ...defaults,
-        mcpServers: [{ name: "github", command: "npx", args: [], env: [] }],
+        mcpServers: [{ name: "github", kind: "local", command: "npx", args: [], env: [] }],
         mcpProblems: [
           expect.stringMatching(/^MCP server typo didn't start: .*comand/),
           expect.stringMatching(/^MCP server no_command didn't start: command: /),
@@ -198,6 +198,46 @@ describe("loadConfig", () => {
           "MCP server bad_env didn't start: env.0: Expected a variable name",
           expect.stringMatching(/^MCP server empty didn't start: /),
           "An MCP server needs a name, so one entry was left out",
+        ],
+      },
+    });
+  });
+
+  test("an entry with a url is a remote server, and a setting of the other kind is a mistake", async () => {
+    const yaml = [
+      "mcp_servers:",
+      "  docs:",
+      "    url: https://docs.example.com/mcp",
+      "  github:",
+      "    url: https://api.example.com/mcp/",
+      "    bearer_token_env: GITHUB_TOKEN",
+      "  remote_env:",
+      "    url: https://api.example.com/mcp/",
+      "    env: [GITHUB_TOKEN]",
+      "  local_token:",
+      "    command: serve",
+      "    bearer_token_env: GITHUB_TOKEN",
+      "  not_a_url:",
+      "    url: docs.example.com",
+      "  bad_token_name:",
+      "    url: https://api.example.com/mcp/",
+      "    bearer_token_env: MY-TOKEN",
+    ].join("\n");
+    await writeFile(join(home, "protege.yaml"), yaml);
+
+    expect(await loadConfig(home)).toEqual({
+      ok: true,
+      value: {
+        ...defaults,
+        mcpServers: [
+          { name: "docs", kind: "remote", url: "https://docs.example.com/mcp" },
+          { name: "github", kind: "remote", url: "https://api.example.com/mcp/", bearer_token_env: "GITHUB_TOKEN" },
+        ],
+        mcpProblems: [
+          expect.stringMatching(/^MCP server remote_env didn't start: .*"env"/),
+          expect.stringMatching(/^MCP server local_token didn't start: .*"bearer_token_env"/),
+          expect.stringMatching(/^MCP server not_a_url didn't start: url: /),
+          "MCP server bad_token_name didn't start: bearer_token_env: Expected a variable name",
         ],
       },
     });
@@ -362,7 +402,7 @@ describe("loadEnvValues", () => {
 
 describe("loadServerEnv", () => {
   let home: string;
-  const github = { name: "github", command: "github-mcp", args: [], env: ["GITHUB_TOKEN", "GITHUB_ORG"] };
+  const github = { name: "github", kind: "local" as const, command: "github-mcp", args: [], env: ["GITHUB_TOKEN", "GITHUB_ORG"] };
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "protege-"));
@@ -391,6 +431,19 @@ describe("loadServerEnv", () => {
       ok: false,
       problem: `MCP server github didn't start: GITHUB_TOKEN isn't set. Put it in ${join(home, ".env")} after GITHUB_TOKEN=, or set it in your environment.`,
     });
+  });
+
+  test("a remote server's token is looked up the same way, and one without a token needs nothing", async () => {
+    const remote = { name: "github", kind: "remote" as const, url: "https://api.example.com/mcp/", bearer_token_env: "GITHUB_TOKEN" };
+
+    expect(await loadServerEnv(home, remote)).toEqual({
+      ok: false,
+      problem: `MCP server github didn't start: GITHUB_TOKEN isn't set. Put it in ${join(home, ".env")} after GITHUB_TOKEN=, or set it in your environment.`,
+    });
+
+    vi.stubEnv("GITHUB_TOKEN", "token");
+    expect(await loadServerEnv(home, remote)).toEqual({ ok: true, value: { GITHUB_TOKEN: "token" } });
+    expect(await loadServerEnv(home, { name: "docs", kind: "remote", url: "https://docs.example.com/mcp" })).toEqual({ ok: true, value: {} });
   });
 
   test("an unreadable .env means the server isn't started", async () => {

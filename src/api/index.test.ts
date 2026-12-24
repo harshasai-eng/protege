@@ -139,7 +139,7 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
   });
 
   describe("with MCP servers", () => {
-    const fixture = join(import.meta.dirname, "../mcp/test-server.ts");
+    const fixture = join(import.meta.dirname, "../mcp/local-test-server.ts");
     const server = (name: string, behavior: string, env: string[] = []) =>
       [`  ${name}:`, `    command: '${process.execPath}'`, `    args: ['${fixture}', ${behavior}]`, `    env: [${env.join(", ")}]`];
 
