@@ -330,7 +330,7 @@ still in view already led to tools that stay in view until the compaction
 that drops both. With both on, knowledge goes first. Both are scaffolding for
 now: knowledge is `NO_LESSONS` unless the view already has it, and tool
 search finds nothing, so while it's on, MCP tools aren't offered until it's
-real. With tool search off, MCP tools will come from the slice (see MCP
+real. With tool search off, MCP tools come from the slice (see MCP
 servers); with both off there is no summary call. When knowledge is real,
 the instructions will say that a lesson may name tools this session doesn't
 have, and to use only the tools it was given.
