@@ -432,7 +432,7 @@ describe.runIf(process.platform === "darwin")("runSandboxed", () => {
   }, 10000);
 
   test("prevents network connections", async () => {
-    const server = createServer((request, response) => {
+    const server = createServer((_request, response) => {
       response.end("hello");
     });
 

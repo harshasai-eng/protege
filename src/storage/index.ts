@@ -340,10 +340,9 @@ export type ItemBody =
   | { kind: "tool_output"; callItemId: number; content: { output: string; artifact?: { name: string; mediaType: string }; image?: Image }; metadata: { error: ToolError } | null }
   | { kind: "web_search"; content: null; metadata: ResponseMetadata }
   | { kind: "stopped"; content: { text: string }; metadata: { endReason: RunStopReason } }
-  | { kind: "compaction"; content: { summary: string }; metadata: { keep: number[]; responseInfo: ModelResponseInfo; trigger: ContextShrinkTrigger; estimateBefore: number } }
+  | { kind: "compaction"; content: { summary: string }; metadata: { keep: number[]; responseInfo: ModelResponseInfo; estimateBefore: number } }
   | { kind: "reminder"; content: { text: string }; metadata: { mode: Mode; tasks: Task[] } }
   | { kind: "knowledge"; content: { text: string }; metadata: { summary: string } }
-  | { kind: "clear"; content: { text: string }; metadata: { cleared: number[]; trigger: ContextShrinkTrigger; estimateBefore: number } }
   /** summary: the task summary the tool search used; null for tools added without one, such as a sub-agent's */
   | { kind: "added_tools"; content: { tools: ToolDefinition[] }; metadata: { summary: string | null } }
   | { kind: "other"; content: null; metadata: ResponseMetadata };
@@ -374,11 +373,6 @@ export type ModelResponseInfo = {
     cached: number | null;
   } | null;
 };
-
-/** Why a clear or compaction ran */
-export type ContextShrinkTrigger =
-  | "near_limit"
-  | "cache_cold";
 
 class SqliteStorage implements Storage {
   private readonly sqlite: DatabaseSync;

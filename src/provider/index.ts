@@ -1,21 +1,13 @@
 import type { RunEndReason } from "../protocol/index.ts";
 import type { SessionPrompt, ProviderItem, ModelResponseInfo, StoredItem } from "../storage/index.ts";
-import { createOpenAIAttempt, OPENAI_CACHE_RETENTION_MS, OPENAI_COMPACT_ABOVE_TOKENS } from "./openai-responses.ts";
+import { createOpenAIAttempt, OPENAI_COMPACT_ABOVE_TOKENS } from "./openai-responses.ts";
 
-/** A model provider: how to call it, and the limits context works within for it */
-export type Provider = { callModel: CallModel } & ContextLimits;
-
-/** cacheRetentionMs: how long the provider keeps a request's prefix cached, after which the next request pays for all
- *  of it. compactAboveTokens: the estimated input tokens above which the conversation is compacted, which suits the
- *  model's context window and pricing */
-export type ContextLimits = { cacheRetentionMs: number; compactAboveTokens: number };
+/** A model provider: how to call it, and compactAboveTokens, the estimated input tokens above which the conversation
+ *  is compacted, which has to suit the model's context window and pricing */
+export type Provider = { callModel: CallModel; compactAboveTokens: number };
 
 export function createProvider(apiKey: string): Provider {
-  return {
-    callModel: withRetries(createOpenAIAttempt(apiKey)),
-    cacheRetentionMs: OPENAI_CACHE_RETENTION_MS,
-    compactAboveTokens: OPENAI_COMPACT_ABOVE_TOKENS,
-  };
+  return { callModel: withRetries(createOpenAIAttempt(apiKey)), compactAboveTokens: OPENAI_COMPACT_ABOVE_TOKENS };
 }
 
 /** A busy provider is tried this many more times before the run ends provider_unavailable. */
@@ -79,13 +71,10 @@ export type CallModel = (request: ModelRequest, signal: AbortSignal, onRetry: ()
 
 export type ModelRequest = {
   prompt: SessionPrompt;
-  items: ModelRequestItem[];
+  /** The session's live history: read it during the call; copy it to keep it, since it keeps growing after */
+  items: StoredItem[];
   cacheKey: string;
   summaryInstruction?: string;
-};
-
-export type ModelRequestItem = StoredItem & {
-  cleared: boolean;
 };
 
 export type ModelStopReason = "done" | Extract<RunEndReason, "output_limit" | "content_filtered">;

@@ -1,7 +1,5 @@
 import type { Mode, Task } from "../protocol/index.ts";
 import {
-  CLEAR_NOTE,
-  CLEARED,
   compactionText,
   cutNote,
   outputTooLargeText,
@@ -9,7 +7,7 @@ import {
   SUMMARY_INSTRUCTION,
   TASK_SUMMARY_INSTRUCTION,
 } from "../prompts/index.ts";
-import { ProviderError, type ContextLimits, type ModelResponse, type ModelRequest, type ModelRequestItem } from "../provider/index.ts";
+import { ProviderError, type ModelResponse, type ModelRequest } from "../provider/index.ts";
 import { artifactName, type ItemBody, type ModelResponseInfo, type StoredItem, type ToolDefinition } from "../storage/index.ts";
 
 /** What the model can still see: after the latest compaction, what it kept, then the compaction, then
@@ -26,42 +24,22 @@ export function sinceCompaction(items: StoredItem[]): StoredItem[] {
   return items.filter((item) => item.itemId >= compaction.itemId || kept.has(item.itemId));
 }
 
-/** Apply the latest compaction and clears. */
-export function buildModelRequestItems(items: StoredItem[]): ModelRequestItem[] {
-  const visible = sinceCompaction(items);
+type Compaction = Extract<ItemBody, { kind: "compaction" }>;
 
-  const cleared = new Set(visible.flatMap((item) => (item.kind === "clear" ? item.metadata.cleared : [])));
-
-  return visible.map((item) =>
-    item.kind === "tool_output" && cleared.has(item.itemId)
-      ? { ...item, content: { output: CLEARED }, cleared: true }
-      : { ...item, cleared: false },
-  );
-}
-
-/** The most recent outputs the model has read that a clear keeps. */
-const KEEP_READ_OUTPUTS = 3;
-
-/** Over the provider's budget, compacts: callModel is used only for the summary. Otherwise, once the cache
- *  has gone cold, clears old outputs. Returns null if nothing needs shrinking. */
-export async function shrinkContext(
+/** Over the provider's budget, compacts: callModel is used only for the summary. Returns null if the request is
+ *  within it. */
+export async function compactContext(
   request: ModelRequest,
   callModel: CallModelForRun,
-  now: number,
-  limits: ContextLimits,
-): Promise<ItemBody | null> {
+  compactAboveTokens: number,
+): Promise<Compaction | null> {
   const estimate = estimateRequestTokens(request);
-
-  if (estimate > limits.compactAboveTokens) {
-    return compact(request, callModel, estimate);
-  }
-
-  return clearIfCold(request.items, now, limits.cacheRetentionMs, estimate);
+  return estimate > compactAboveTokens ? compact(request, callModel, estimate) : null;
 }
 
-/** Replaces the view with a summary, keeping only the latest user message: the summary was written
+/** Replaces the conversation with a summary, keeping only the latest user message: the summary was written
  *  with everything else in view, including outputs the model hadn't read yet. */
-async function compact(request: ModelRequest, callModel: CallModelForRun, estimate: number): Promise<ItemBody> {
+async function compact(request: ModelRequest, callModel: CallModelForRun, estimate: number): Promise<Compaction> {
   const summary = await summarize(request, callModel, SUMMARY_INSTRUCTION);
   const lastUser = request.items.findLast((item) => item.kind === "user");
 
@@ -71,40 +49,9 @@ async function compact(request: ModelRequest, callModel: CallModelForRun, estima
     metadata: {
       keep: lastUser ? [lastUser.itemId] : [],
       responseInfo: summary.responseInfo,
-      trigger: "near_limit",
       estimateBefore: estimate,
     },
   };
-}
-
-/** Once the cache has gone cold, the next request pays for everything anyway, so clearing old
- *  outputs costs nothing extra. Keeps outputs the model hasn't read and the latest few it has. */
-function clearIfCold(items: ModelRequestItem[], now: number, cacheRetentionMs: number, estimate: number): ItemBody | null {
-  const lastResponse = items.findLast(isFromModel);
-
-  if (!lastResponse || now - Date.parse(lastResponse.createdAt) <= cacheRetentionMs) {
-    return null;
-  }
-
-  const read = items.filter(
-    (item) => item.kind === "tool_output" && !item.cleared && item.itemId < lastResponse.itemId,
-  );
-  const clear = read.slice(0, -KEEP_READ_OUTPUTS).map((item) => item.itemId);
-
-  if (clear.length === 0) {
-    return null;
-  }
-
-  return {
-    kind: "clear",
-    content: { text: CLEAR_NOTE },
-    metadata: { cleared: clear, trigger: "cache_cold", estimateBefore: estimate },
-  };
-}
-
-/** Items a model response produced. */
-function isFromModel(item: ModelRequestItem): boolean {
-  return ["assistant", "reasoning", "tool_call", "web_search", "other"].includes(item.kind);
 }
 
 /** A flat guess for an image, whose tokens depend on its pixels, not its bytes. */
@@ -128,14 +75,13 @@ export function estimateRequestTokens(request: ModelRequest): number {
 }
 
 /** The text the model reads for an item; provider markers count as none. */
-function readText(item: ModelRequestItem): string {
+function readText(item: StoredItem): string {
   switch (item.kind) {
     case "user":
     case "assistant":
     case "stopped":
     case "reminder":
     case "knowledge":
-    case "clear":
       return item.content.text;
     case "tool_call":
       return item.content.name + item.content.arguments;
@@ -176,7 +122,7 @@ export async function taskSummary(request: ModelRequest, callModel: CallModelFor
 
 /** What earlier searches put in the view, so a search adds only what's new. A compaction drops them from
  *  the view, so the next search starts afresh with what the task needs now. */
-export function searchedFor(view: ModelRequestItem[]): { knowledge: string[]; tools: string[] } {
+export function searchedFor(view: StoredItem[]): { knowledge: string[]; tools: string[] } {
   return {
     knowledge: view.flatMap((item) => (item.kind === "knowledge" ? [item.content.text] : [])),
     tools: view.flatMap((item) => (item.kind === "added_tools" ? item.content.tools.map((tool) => tool.name) : [])),
@@ -226,7 +172,7 @@ export type ContextSummary = {
 
 /** A reminder of the mode and tasks, when the view has none or its latest one shows another mode.
  *  Task changes alone add none: the model made them with update_tasks. */
-export function buildReminder(state: { mode: Mode; tasks: Task[]; view: ModelRequestItem[] }): ItemBody | null {
+export function buildReminder(state: { mode: Mode; tasks: Task[]; view: StoredItem[] }): ItemBody | null {
   const { mode, tasks, view } = state;
   const latest = view.findLast((item) => item.kind === "reminder");
 

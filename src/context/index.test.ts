@@ -1,12 +1,12 @@
 import { expect, test } from "vitest";
 import type { Mode } from "../protocol/index.ts";
 import { SUMMARY_INSTRUCTION, TASK_SUMMARY_INSTRUCTION } from "../prompts/index.ts";
-import { ProviderError, type ModelRequest, type ModelRequestItem, type ModelResponse } from "../provider/index.ts";
+import { ProviderError, type ModelRequest, type ModelResponse } from "../provider/index.ts";
 import type { ItemBody, StoredItem, ToolDefinition } from "../storage/index.ts";
 import {
-  buildModelRequestItems,
   buildReminder,
   capToolOutput,
+  compactContext,
   countToolsWithinLimit,
   estimateRequestTokens,
   latestToolsWithinLimit,
@@ -15,14 +15,13 @@ import {
   MAX_TOOL_OUTPUT_CHARS,
   overSearchLimit,
   searchedFor,
-  shrinkContext,
+  sinceCompaction,
   taskSummary,
 } from "./index.ts";
 
-/** The provider's limits in these tests: deliberately not OpenAI's 30 minutes and 200K tokens, so context can't be
- *  using figures of its own. */
-const RETENTION_MS = 10 * 60_000;
-const LIMITS = { cacheRetentionMs: RETENTION_MS, compactAboveTokens: 100_000 };
+/** The provider's compaction budget in these tests: deliberately not OpenAI's 200K, so context can't be using a
+ *  figure of its own. */
+const BUDGET = 100_000;
 
 test("an output within the limit passes through with a token estimate", () => {
   expect(capToolOutput("12345678", 7, "error")).toEqual({ output: "12345678", tokens: 2, cut: false });
@@ -48,13 +47,13 @@ test("an artifact-overflow output keeps its start and end, with a note naming th
   expect(capped.output).toContain("saved as 57.txt");
 });
 
-function user(itemId: number): ModelRequestItem {
-  const base = { itemId, runIndex: 1, turnIndex: 1, createdAt: "", providerItem: null, cleared: false };
+function user(itemId: number): StoredItem {
+  const base = { itemId, runIndex: 1, turnIndex: 1, createdAt: "", providerItem: null };
   return { ...base, kind: "user", content: { text: "Hi" }, metadata: null };
 }
 
-function reminder(itemId: number, mode: Mode): ModelRequestItem {
-  const base = { itemId, runIndex: 1, turnIndex: 1, createdAt: "", providerItem: null, cleared: false };
+function reminder(itemId: number, mode: Mode): StoredItem {
+  const base = { itemId, runIndex: 1, turnIndex: 1, createdAt: "", providerItem: null };
   return { ...base, kind: "reminder", content: { text: "" }, metadata: { mode, tasks: [] } };
 }
 
@@ -78,12 +77,10 @@ test("a reminder is added when the view has none, or its latest one shows anothe
   expect(buildReminder({ mode: "auto", tasks: [], view: [reminder(1, "ask"), reminder(2, "auto")] })).toBeNull();
 });
 
-const start = Date.parse("2026-12-01T09:00:00.000Z");
 const prompt = { protegeVersion: "0.0.0-test", instructions: "", tools: [] };
 
-function stored(itemId: number, body: ItemBody, minute = 0, turnIndex = 1): StoredItem {
-  const createdAt = new Date(start + minute * 60_000).toISOString();
-  return { ...body, itemId, runIndex: 1, turnIndex, createdAt, providerItem: null };
+function stored(itemId: number, body: ItemBody, turnIndex = 1): StoredItem {
+  return { ...body, itemId, runIndex: 1, turnIndex, createdAt: "", providerItem: null };
 }
 
 const call: ItemBody = { kind: "tool_call", content: { name: "grep", arguments: "{}" }, metadata: { title: "Search", responseInfo: null } };
@@ -94,31 +91,10 @@ function output(callItemId: number, text = "found"): Extract<ItemBody, { kind: "
 }
 
 function request(items: StoredItem[]): ModelRequest {
-  return { prompt, items: buildModelRequestItems(items), cacheKey: "s1" };
+  return { prompt, items, cacheKey: "s1" };
 }
 
 const callModel = () => Promise.reject(new Error("no model call expected"));
-
-/** Five calls the model has read the outputs of, then a sixth it hasn't. Its last response is at minute 1. */
-const history = [
-  stored(1, { kind: "user", content: { text: "Look around" }, metadata: null }),
-  ...[2, 4, 6, 8, 10].flatMap((id) => [stored(id, call), stored(id + 1, output(id))]),
-  stored(12, call, 1),
-  stored(13, output(12)),
-];
-
-test("a clear blanks the outputs it lists, and keeps their calls", () => {
-  const image = { mediaType: "image/png", data: "iVBORw0KGgo=" };
-  const items = buildModelRequestItems([
-    stored(1, call),
-    stored(2, { ...output(1), content: { output: "a logo", image } }),
-    stored(3, { kind: "clear", content: { text: "Cleared" }, metadata: { cleared: [2], trigger: "cache_cold", estimateBefore: 9 } }),
-  ]);
-
-  expect(items.map((item) => item.cleared)).toEqual([false, true, false]);
-  expect(items[1]).toMatchObject({ kind: "tool_output", callItemId: 1, content: { output: "Item cleared." } });
-  expect(items[1]?.content).not.toHaveProperty("image");
-});
 
 test("the estimate counts the prompt and what the model reads, at four characters a token, plus each image", () => {
   const image = { mediaType: "image/png", data: "x".repeat(1_000_000) };
@@ -126,43 +102,12 @@ test("the estimate counts the prompt and what the model reads, at four character
     stored(1, { kind: "user", content: { text: "b".repeat(100) }, metadata: null }),
     stored(2, call),
     stored(3, { ...output(2), content: { output: "c".repeat(200), image } }),
-    stored(4, output(2, "d".repeat(5_000))),
-    stored(5, { kind: "clear", content: { text: "" }, metadata: { cleared: [4], trigger: "cache_cold", estimateBefore: 0 } }),
+    stored(4, output(2, "d".repeat(5_001))),
   ];
 
-  // 400 + "[]" + 100 + "grep{}" + 200 + "Item cleared." = 721 characters, then one image.
+  // 400 + "[]" + 100 + "grep{}" + 200 + 5,001 = 5,709 characters, then one image.
   const estimate = estimateRequestTokens({ ...request(items), prompt: { ...prompt, instructions: "a".repeat(400) } });
-  expect(estimate).toBe(Math.ceil(721 / 4) + 1_500);
-});
-
-test("while the cache is warm nothing is cleared", async () => {
-  const lastResponse = start + 60_000;
-
-  expect(await shrinkContext(request(history), callModel, lastResponse + RETENTION_MS, LIMITS)).toBeNull();
-  expect(await shrinkContext(request(history.slice(0, 1)), callModel, lastResponse + 10 * RETENTION_MS, LIMITS)).toBeNull();
-});
-
-test("once the cache is cold, read outputs are cleared except the latest three; unread ones stay", async () => {
-  const cold = start + 60_000 + RETENTION_MS + 1;
-  const clear = await shrinkContext(request(history), callModel, cold, LIMITS);
-
-  expect(clear).toEqual({
-    kind: "clear",
-    content: { text: "Older tool outputs were cleared to save space; their calls remain. Run a tool again if you need its output." },
-    metadata: { cleared: [3, 5], trigger: "cache_cold", estimateBefore: estimateRequestTokens(request(history)) },
-  });
-});
-
-test("a later clear lists only outputs no earlier clear did, and nothing new means no clear", async () => {
-  const first = stored(14, { kind: "clear", content: { text: "" }, metadata: { cleared: [3, 5], trigger: "cache_cold", estimateBefore: 0 } });
-  const later = [...history, first, stored(15, answer, 40)];
-  const coldAgain = start + 40 * 60_000 + RETENTION_MS + 1;
-
-  expect(await shrinkContext(request(later), callModel, coldAgain, LIMITS)).toMatchObject({ metadata: { cleared: [7] } });
-
-  const second = stored(16, { kind: "clear", content: { text: "" }, metadata: { cleared: [7], trigger: "cache_cold", estimateBefore: 0 } });
-  const latest = [...later, second, stored(17, answer, 80)];
-  expect(await shrinkContext(request(latest), callModel, start + 80 * 60_000 + RETENTION_MS + 1, LIMITS)).toBeNull();
+  expect(estimate).toBe(Math.ceil(5_709 / 4) + 1_500);
 });
 
 const info = { model: "test-model", tokens: null };
@@ -184,42 +129,44 @@ const overBudget = [
   stored(1, { kind: "user", content: { text: "Find the bug" }, metadata: null }),
   stored(2, call),
   stored(3, output(2, "y".repeat(500_000))),
-  stored(4, { kind: "user", content: { text: "Fix it" }, metadata: null }, 1, 2),
-  stored(5, call, 1, 2),
-  stored(6, call, 1, 2),
-  stored(7, output(5), 1, 2),
-  stored(8, output(6), 1, 2),
+  stored(4, { kind: "user", content: { text: "Fix it" }, metadata: null }, 2),
+  stored(5, call, 2),
+  stored(6, call, 2),
+  stored(7, output(5), 2),
+  stored(8, output(6), 2),
 ];
 
 test("after a compaction the model sees what it kept, then the summary, then everything since", () => {
-  const items = buildModelRequestItems([
+  const items = sinceCompaction([
     stored(1, { kind: "user", content: { text: "Earlier" }, metadata: null }),
     stored(2, call),
     stored(3, output(2)),
-    stored(4, { kind: "clear", content: { text: "" }, metadata: { cleared: [3], trigger: "cache_cold", estimateBefore: 0 } }),
-    stored(5, { kind: "user", content: { text: "Now" }, metadata: null }),
-    stored(6, call),
-    stored(7, output(6)),
-    stored(8, { kind: "compaction", content: { summary: "So far" }, metadata: { keep: [5], responseInfo: info, trigger: "near_limit", estimateBefore: 0 } }),
-    stored(9, answer),
+    stored(4, { kind: "user", content: { text: "Now" }, metadata: null }),
+    stored(5, call),
+    stored(6, output(5)),
+    stored(7, { kind: "compaction", content: { summary: "So far" }, metadata: { keep: [4], responseInfo: info, estimateBefore: 0 } }),
+    stored(8, answer),
   ]);
 
-  expect(items.map((item) => item.itemId)).toEqual([5, 8, 9]);
-  expect(items.every((item) => !item.cleared)).toBe(true);
+  expect(items.map((item) => item.itemId)).toEqual([4, 7, 8]);
+});
+
+test("a request within the budget isn't compacted, and the same one over a lower budget is", async () => {
+  // About 125K tokens: within 130K, over 100K.
+  expect(await compactContext(request(overBudget), callModel, 130_000)).toBeNull();
+  expect(await compactContext(request(overBudget), summaryModel(summaryReply).call, 100_000)).toMatchObject({ kind: "compaction" });
 });
 
 test("over the budget, the model summarizes and the compaction keeps only the latest user message", async () => {
   const model = summaryModel(summaryReply);
   const over = request(overBudget);
-
-  // Compacting comes first, even with the cache cold.
-  const compaction = await shrinkContext(over, model.call, start + 10 * RETENTION_MS, LIMITS);
+  const compaction = await compactContext(over, model.call, BUDGET);
 
   expect(model.calls).toEqual([{ ...over, summaryInstruction: SUMMARY_INSTRUCTION }]);
   expect(compaction).toEqual({
     kind: "compaction",
     content: { summary: "Earlier work in this conversation was summarized to save space:\n\nGoal: fix the bug." },
-    metadata: { keep: [4], responseInfo: info, trigger: "near_limit", estimateBefore: estimateRequestTokens(over) },
+    metadata: { keep: [4], responseInfo: info, estimateBefore: estimateRequestTokens(over) },
   });
 });
 
@@ -228,7 +175,7 @@ test("an empty or cut-off summary is a provider error, and nothing is compacted"
   const cut = summaryModel({ ...summaryReply, stopReason: "output_limit" });
 
   for (const model of [empty, cut]) {
-    const failure = shrinkContext(request(overBudget), model.call, start, LIMITS);
+    const failure = compactContext(request(overBudget), model.call, BUDGET);
     await expect(failure).rejects.toBeInstanceOf(ProviderError);
     await expect(failure).rejects.toMatchObject({ endReason: "provider_error" });
   }
@@ -236,9 +183,9 @@ test("an empty or cut-off summary is a provider error, and nothing is compacted"
 
 test("what earlier searches added is read from the view: knowledge text and tool names", () => {
   const view = [
-    { ...stored(1, { kind: "knowledge", content: { text: "Check the bank feed date" }, metadata: { summary: "s" } }), cleared: false },
-    { ...stored(2, { kind: "added_tools", content: { tools: [{ name: "post_entry", description: "", parameters: {} }] }, metadata: { summary: "s" } }), cleared: false },
-  ] as ModelRequestItem[];
+    stored(1, { kind: "knowledge", content: { text: "Check the bank feed date" }, metadata: { summary: "s" } }),
+    stored(2, { kind: "added_tools", content: { tools: [{ name: "post_entry", description: "", parameters: {} }] }, metadata: { summary: "s" } }),
+  ];
 
   expect(searchedFor(view)).toEqual({ knowledge: ["Check the bank feed date"], tools: ["post_entry"] });
 });

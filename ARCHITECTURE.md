@@ -13,7 +13,7 @@ through that entry point. The same direction applies to types and values.
 | `cli` | Display the conversation and collect user input through the API |
 | `api` | Expose the complete public API, implement engine operations and assemble dependencies |
 | `session` | Implement the public session handle, coordinate runs and own the live conversation |
-| `context` | Decide what the model sees and when to shrink the conversation |
+| `context` | Decide what the model sees and when to compact the conversation |
 | `tools` | Validate, authorize and execute calls, and search for the ones a task needs |
 | `mcp` | Start MCP servers, list their tools and call them |
 | `prompts` | Supply text Protege adds to the conversation |
@@ -156,7 +156,7 @@ chooses what happens over the limit. `run_command` output may not be
 reproducible, so Session saves it as an artifact and the model gets a preview
 and a pointer. Reads, searches and images can be repeated more narrowly, so
 they return an error instead and never create artifacts. There is no per-turn
-budget: when parallel outputs overflow the context, shrinking handles it.
+budget: when parallel outputs overflow the context, compaction handles it.
 The limit is 50,000 characters, in line with other harnesses (Codex 10,000
 tokens, pi and OpenCode 50 KB), because outputs accumulate within a run.
 A cut `run_command` output keeps its first and last 25,000 characters around
@@ -337,7 +337,7 @@ have, and to use only the tools it was given.
 
 When to search is session's: once a run starts, after the message is saved
 and before its first model call, and again on the first call after a
-compaction, which drops what search added. It comes after shrinking, so
+compaction, which drops what search added. It comes after compaction, so
 results are never compacted straight away, and before the reminder. The
 step first asks the model for a task summary, one for both searches: the
 same request plus `TASK_SUMMARY_INSTRUCTION`, so its prefix is cached. The
@@ -349,7 +349,7 @@ new, so nothing is added twice within a compaction window, and each item is
 added only when there's something new. The view is the record of what was
 added, so a compaction resets it to what the task needs then; compaction
 never keeps search results, which could otherwise grow past what it can
-shrink. Each result is bounded like one tool output: a knowledge item to
+bring down. Each result is bounded like one tool output: a knowledge item to
 `MAX_KNOWLEDGE_CHARS` and added tools to `MAX_ADDED_TOOLS_CHARS` of
 definitions as the model reads them, both 50,000, so the view after a
 compaction stays near a quarter of the budget. A result over its limit is a
@@ -437,12 +437,12 @@ the assistant's answer. A follow-up starts a new run at turn one.
 3. Use the session's `SessionPrompt`: its instructions and tool definitions.
    A resumed session's prompt was refreshed on resume if another version of
    Protege saved it; within one process the version can't change.
-4. Build the model's view. If shrinking produces a clear or compaction, save it
-   and rebuild the view.
+4. If the estimate is over the provider's budget, compact: save the compaction
+   and drop what it replaced from memory.
 5. If it's time to search (a run's first call, or the first after a
    compaction), find the knowledge and tools the task needs, for the searches
    that are on, or a sub-agent's parent's tools. Add a reminder if needed.
-   Save new items together and refresh the view.
+   Save new items together.
 6. Call the model. Save the model response items, then
    execute any tool calls if generation finished normally. Save artifacts
    before the outputs that reference them. Repeat from step 4 after tools.
@@ -506,27 +506,26 @@ a tool belongs in that tool's description, which only sessions offered the
 tool see. Instructions name no tool their kind lacks, and reminders, which
 every kind gets, name none that any kind lacks.
 
-Context is stateless: from the history it builds the model's view and decides
-which items to add, and session saves them like any other item. Before each
+Context is stateless: it reads session's history, which is what the model
+sees, and decides which items to add, and session saves them like any other
+item. Before each
 model call, a `reminder` item states the mode and the current tasks when the
 view has no reminder or its latest one shows another mode. So the first call
 gets one, every mode change adds one, and so will a compaction that hides the
 last. A task change alone adds none, since the model made it. Reminders are
 appended, never inserted, so the cached prefix stays the same.
 
-Shrinking comes before the reminder and saves one item. A `clear` only happens
-once the cache is cold: more than the provider's retention (OpenAI's: an
-estimated 30 minutes) since the latest model response in the view, checked
-before every call, so a long wait mid-run counts too. A cold cache makes the
-next request pay for its whole prefix anyway, so clearing costs nothing extra. A clear lists the tool outputs
-it blanks: every output the model has read, except the three it read last and
-any already cleared. Outputs after its latest response stay. The view keeps
-each cleared output's call and swaps its content for `CLEARED`, so each call
-still has an output.
+Compaction comes before the reminder, and it is the only way the
+conversation shrinks. Protege doesn't clear old tool outputs once the
+provider's cache has gone cold, as Codex and opencode don't: a request after a
+long pause pays for its whole prefix once, the requests after it read the
+cache again, and old outputs cost only cache reads until the budget brings a
+compaction. Clearing would save little for what it costs, and every clear
+rewrites earlier history, which Anthropic's thinking blocks don't allow.
 
 A `compaction` happens when the estimate is over the provider's budget
 (OpenAI's: 200,000 tokens, under the 272K at which it bills a request at
-double the input rate), and takes precedence over a clear. The summary call is the same
+double the input rate). The summary call is the same
 request with `summaryInstruction` added and tools disabled, so it reuses the
 cached prefix; session reports it as `compacting`. An empty or cut-off summary
 is a `provider_error`, and any failure ends the run like a failed model call.
@@ -534,20 +533,20 @@ The compaction keeps only the latest user message, which `too_long` bounds.
 The summary was written with everything else in view, including outputs the
 model hadn't read yet, and keeping no calls means none loses its output. The
 view then shows that message, the compaction and everything after it, in saved
-order; older reminders and clears drop out, and a fresh reminder follows. The saved summary is the text
+order; older reminders drop out, and a fresh reminder follows. The saved summary is the text
 the model reads.
 
 That rule, `sinceCompaction` in context, is also all a live session needs:
-nothing older than the latest compaction is read again. Clears before it only
-touched outputs it already hides, and every call before it was answered before
-it, so repair finds any unanswered calls after it. So resume loads only that
+nothing older than the latest compaction is read again. Every call before it
+was answered before it, so repair finds any unanswered calls after it. So resume loads only that
 window, `listItemsSinceCompaction` in storage, the same rule in SQL, and after
 a live compaction session drops older items from memory. A compaction comes
 once the estimate passes the budget, so a session's memory stays bounded
 however long it runs. Older items stay saved; a client that wants them back,
 for scrollback, would need a call that lists items before a given one. The estimate counts the instructions, tool definitions and the text
 the model reads of each item at four characters a token, plus 1,500 per image.
-Shrink items record their trigger and the estimate before.
+A compaction records the estimate before it, to compare with the tokens the
+provider reported.
 
 ## Item ownership
 
@@ -565,7 +564,7 @@ Internal modules                 Provider
                  /         \
            via context      \
                 ↓            ↓
-       ModelRequestItem    ClientItem
+        ModelRequest       ClientItem
 ```
 
 The adapter translates native output into Protege's vocabulary and preserves
@@ -577,8 +576,11 @@ Session alone saves items and artifacts, changes mode and tasks, and owns
 the in-memory history. After each save it appends the returned items and
 publishes them. Storage keeps history append-only. Context is stateless.
 
-- **Model** — Starting from the full history, context applies compactions
-  and clears. The adapter sends only the fields its API needs.
+- **Model** — Session's history holds only what follows the latest
+  compaction, and a request carries it as its items, without a copy: nothing
+  is added to it while a call is in flight, so a request is read during its
+  call, and whatever keeps one, such as a test's fake model, copies it. The
+  adapter sends only the fields its API needs.
 - **Client** — Every saved item in that session has the same public ID and
   representation live and on resume, and on resume it gets the items since the
   latest compaction. Include the text Protege wrote: reminders, knowledge and
@@ -750,15 +752,11 @@ Only the adapter should know about the provider SDK. Each adapter is one file
 in `provider` named for its API, such as `openai-responses.ts`, and
 `provider/index.ts` holds what they share.
 
-`createProvider` gives `api` a `Provider`: its `callModel` and the
-`ContextLimits` context works within for it, `cacheRetentionMs` (how long it
-keeps a request's prefix cached) and `compactAboveTokens` (the estimate above
-which the conversation is compacted). Session dependencies carry it, and
-session passes it to `shrinkContext`. Both limits come from the adapter: how
-long a cache lasts is the provider's, and a compaction budget has to suit the
+`createProvider` gives `api` a `Provider`: its `callModel` and
+`compactAboveTokens`, the estimate above which the conversation is compacted.
+Session dependencies carry it, and session passes the budget to
+`compactContext`. The budget comes from the adapter, since it has to suit the
 model's context window and pricing, which a smaller model would need lower.
-OpenAI keeps a cache for minutes, at most about an hour, so its adapter's 30
-minutes is an estimate.
 
 The OpenAI adapter calls the Responses API through the official `openai` SDK,
 without streaming and with the SDK's own retries off. It is stateless:
@@ -767,7 +765,7 @@ it can be sent back, and the session ID as `prompt_cache_key`. Items the model
 produced are replayed exactly as saved in `providerItem`; the adapter refuses
 one from another API. A tool output answers its call by the `call_id` in that
 call's native item, with any image as an `input_image` data URL. User messages
-are user messages, and text Protege wrote (reminders, clear notes, summaries,
+are user messages, and text Protege wrote (reminders, summaries,
 stopped and knowledge items) goes as developer messages. Added tools go in
 an `additional_tools` input item where the `added_tools` item sits, not in
 `tools`: the provider caches the prefix, and `tools` comes before the

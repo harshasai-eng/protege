@@ -15,13 +15,12 @@ import {
 } from "../protocol/index.ts";
 import type { Config, ProtegePaths } from "../config/index.ts";
 import {
-  buildModelRequestItems,
   buildReminder,
   capToolOutput,
+  compactContext,
   latestToolsWithinLimit,
   overSearchLimit,
   searchedFor,
-  shrinkContext,
   sinceCompaction,
   taskSummary,
   type CallModelForRun,
@@ -37,7 +36,6 @@ import {
   ProviderError,
   type Provider,
   type ModelRequest,
-  type ModelRequestItem,
   type ModelResponseItem,
 } from "../provider/index.ts";
 import {
@@ -243,7 +241,7 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
             callItemId,
             mode: currentMode,
             waiting,
-            tools: latestToolsWithinLimit(addedTools(buildModelRequestItems(history))),
+            tools: latestToolsWithinLimit(addedTools(history)),
           },
         });
 
@@ -304,8 +302,9 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
         return callModel(request);
       };
 
-      function modelRequest(items: ModelRequestItem[]): ModelRequest {
-        return { prompt, items, cacheKey: id };
+      // history is everything since the latest compaction, which is what the model sees.
+      function modelRequest(): ModelRequest {
+        return { prompt, items: history, cacheKey: id };
       }
 
       async function save(items: NewItem[]): Promise<StoredItem[]> {
@@ -335,14 +334,14 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
        *  tool search, the tools are all those the engine offers beyond the built-ins. A task summary is made only
        *  when a search is on, and feeds each, knowledge first, since a lesson may name tools to look for.
        *  Each item is added only when there's something new, so a run that finds nothing adds nothing. */
-      async function search(view: ModelRequestItem[]): Promise<ItemBody[]> {
+      async function search(): Promise<ItemBody[]> {
         if (parent) {
           return parent.tools.length > 0 ? [{ kind: "added_tools", content: { tools: parent.tools }, metadata: { summary: null } }] : [];
         }
 
         const knowledgeOn = deps.config.knowledge === "on";
         const toolSearchOn = deps.config.tool_search === "on";
-        const inView = searchedFor(view);
+        const inView = searchedFor(history);
         const unseen = deps.tools.available.filter((tool) => !inView.tools.includes(tool.name));
 
         function addTools(tools: ToolDefinition[], summary: string | null): ItemBody[] {
@@ -355,7 +354,7 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
         }
 
         emit({ kind: "activity", activity: knowledgeOn ? "learning" : "searching" });
-        const summary = await taskSummary(modelRequest(view), callModel);
+        const summary = await taskSummary(modelRequest(), callModel);
         const found: ItemBody[] = [];
 
         const lesson = knowledgeOn ? await searchKnowledge({ summary, knowledgeInView: inView.knowledge }) : null;
@@ -378,38 +377,30 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
           // A checkpoint: a cancel that arrived between steps stops the run here.
           signal.throwIfAborted();
 
-          let view = buildModelRequestItems(history);
+          const compaction = await compactContext(modelRequest(), summarizing, deps.provider.compactAboveTokens);
 
-          // A shrink is saved like any item, so the view it leads to can always be rebuilt.
-          const shrink = await shrinkContext(modelRequest(view), summarizing, Date.now(), deps.provider);
-
-          if (shrink) {
-            await save([{ ...shrink, turnIndex: turn, providerItem: null }]);
-
-            // Nothing before a compaction is read again, so memory keeps only what the model can see.
-            if (shrink.kind === "compaction") {
-              history.splice(0, history.length, ...sinceCompaction(history));
-              needsSearch = true;
-            }
-
-            view = buildModelRequestItems(history);
+          // A compaction is saved like any item. Nothing before it is read again, so memory keeps only what the model
+          // can see, and what search added before it is gone.
+          if (compaction) {
+            await save([{ ...compaction, turnIndex: turn, providerItem: null }]);
+            history.splice(0, history.length, ...sinceCompaction(history));
+            needsSearch = true;
           }
 
-          const found = needsSearch ? await search(view) : [];
+          const found = needsSearch ? await search() : [];
           needsSearch = false;
 
-          // Shown before the call whenever the model's view lacks the current mode.
-          const reminder = buildReminder({ mode: currentMode(), tasks, view });
+          // Shown before the call whenever what the model sees lacks the current mode.
+          const reminder = buildReminder({ mode: currentMode(), tasks, view: history });
           const added = [...found, ...(reminder ? [reminder] : [])];
 
           if (added.length > 0) {
             await save(added.map((item) => ({ ...item, turnIndex: turn, providerItem: null })));
-            view = buildModelRequestItems(history);
           }
 
           // The client's word goes back to working for the loop's own call, after a search, compaction or retry.
           emit({ kind: "activity", activity: "working" });
-          const response = await callModel(modelRequest(view));
+          const response = await callModel(modelRequest());
 
           const reply = await save(
             response.items.map((item, index) => toNewItem(item, turn, index === 0 ? response.info : null, deps.tools.title)),
@@ -830,8 +821,6 @@ function toClientItem(item: StoredItem): ClientItem {
     case "added_tools":
       // Only the names: the definitions are for the model.
       return { id, kind: "added_tools", tools: item.content.tools.map((tool) => tool.name) };
-    case "clear":
-      return { id, kind: "clear" };
     case "compaction":
       return { id, kind: "compaction", text: item.content.summary };
     case "reasoning":
@@ -842,6 +831,6 @@ function toClientItem(item: StoredItem): ClientItem {
 }
 
 /** The tools added to a view, in the order they were added. */
-function addedTools(view: ModelRequestItem[]): ToolDefinition[] {
+function addedTools(view: StoredItem[]): ToolDefinition[] {
   return view.flatMap((item) => (item.kind === "added_tools" ? item.content.tools : []));
 }

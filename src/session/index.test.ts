@@ -75,7 +75,8 @@ type Step = ModelResponse | ((signal: AbortSignal) => Promise<ModelResponse>);
 function model(...steps: Step[]): CallModel {
   return async (request, signal) => {
     const step = steps[Math.min(requests.length, steps.length - 1)];
-    requests.push(request);
+    // A request's items are the session's live history, so a copy keeps what this call was sent.
+    requests.push({ ...request, items: [...request.items] });
     if (!step) throw new Error("no steps");
     return typeof step === "function" ? step(signal) : step;
   };
@@ -102,14 +103,13 @@ const ranTool: RunTool = async (call) => {
   return { output: `ran ${call.name}`, error: null, image: null };
 };
 
-/** The provider's limits in these tests: deliberately not OpenAI's 30 minutes and 200K tokens, so session can't be
- *  passing figures other than the provider's. */
-const RETENTION_MS = 20 * 60_000;
+/** The provider's compaction budget in these tests: deliberately not OpenAI's 200K, so session can't be passing a
+ *  figure other than the provider's. */
 const COMPACT_ABOVE_TOKENS = 150_000;
 
 /** What a session is built from, for these tests. */
 function deps(callModel: CallModel, runTool: RunTool = ranTool) {
-  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, provider: { callModel, cacheRetentionMs: RETENTION_MS, compactAboveTokens: COMPACT_ABOVE_TOKENS }, tools: toolsWith(runTool), config, notices: [] };
+  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, provider: { callModel, compactAboveTokens: COMPACT_ABOVE_TOKENS }, tools: toolsWith(runTool), config, notices: [] };
 }
 
 async function startSession(callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {
@@ -904,46 +904,6 @@ test("a reminder carries the current tasks, but a task change alone adds none", 
   ]);
 });
 
-test("once the cache has gone cold, the next call first clears old outputs", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-12-01T09:00:00.000Z"));
-
-  try {
-    const five = callTools("read_file", "read_file", "read_file", "read_file", "read_file");
-    const session = await startSession(model(five, text("Read them"), text("Still here")));
-    await runToEnd(session, "Read five files");
-
-    // Ten minutes later the cache is warm. The clock restarts at this run's response.
-    vi.setSystemTime(Date.now() + 10 * 60_000);
-    expect(shape(await runToEnd(session, "Still there?"))).not.toContainEqual(["clear"]);
-
-    // Past the provider's 20 minutes, though within OpenAI's 30, it's cold.
-    vi.setSystemTime(Date.now() + 25 * 60_000);
-    const events = await runToEnd(session, "Back after lunch");
-
-    expect(shape(events)).toEqual([["user"], ["clear"], ["assistant"], ["run_result", "completed"]]);
-
-    const saved = await storage.listItemsSinceCompaction(session.info.id);
-    const outputs = saved.filter((item) => item.kind === "tool_output").map((item) => item.itemId);
-    expect(saved.find((item) => item.kind === "clear")).toMatchObject({
-      runIndex: 3,
-      metadata: { cleared: outputs.slice(0, 2), trigger: "cache_cold" },
-    });
-
-    const sent = requests[3]?.items ?? [];
-    expect(sent.at(-1)?.kind).toBe("clear");
-    expect(sent.flatMap((item) => (item.kind === "tool_output" ? [item.content.output] : []))).toEqual([
-      "Item cleared.",
-      "Item cleared.",
-      "ran read_file",
-      "ran read_file",
-      "ran read_file",
-    ]);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 test("once the view is over the budget, the model summarizes it and carries on from the summary", async () => {
   const reads = (count: number) => callTools(...Array<string>(count).fill("read_file"));
   // 17 outputs of 40,000 characters come to about 170,000 tokens by the third call: over the provider's budget here,
@@ -972,7 +932,6 @@ test("once the view is over the budget, the model summarizes it and carries on f
   expect(requests[3]?.items.map((item) => item.kind)).toEqual(["user", "compaction", "reminder"]);
   expect(requests[3]?.items.at(-2)).toMatchObject({
     content: { summary: "Earlier work in this conversation was summarized to save space:\n\nRead 17 files so far." },
-    metadata: { trigger: "near_limit" },
   });
 
   // The client sees the summary too, as the start of what it can show.
@@ -1341,7 +1300,7 @@ let taskSummaries: ModelRequest[] = [];
 function summarizingTasks(callModel: CallModel): CallModel {
   return async (request, signal, onRetry) => {
     if (request.summaryInstruction !== TASK_SUMMARY_INSTRUCTION) return callModel(request, signal, onRetry);
-    taskSummaries.push(request);
+    taskSummaries.push({ ...request, items: [...request.items] });
     return text("Closing March");
   };
 }

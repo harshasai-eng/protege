@@ -45,7 +45,7 @@ test("New session is highlighted first; it leads to the domains, starting on the
 });
 
 test("Esc on the domains goes back to the sessions", async () => {
-  const { lastFrame, stdin, shows } = await welcome(fakeEngine());
+  const { stdin, shows } = await welcome(fakeEngine());
 
   await press(stdin, keys.enter);
   await shows("Choose a domain");
@@ -101,7 +101,7 @@ test("with no open sessions, it goes straight to the domains", async () => {
 
 test("New domain asks for a name, then creates the domain and a session in it", async () => {
   const engine = fakeEngine();
-  const { lastFrame, stdin, shows } = await welcome(engine);
+  const { stdin, shows } = await welcome(engine);
 
   await press(stdin, keys.enter);
   await shows("› Finance");
@@ -118,7 +118,7 @@ test("a name the engine refuses is explained, and you stay to fix it", async () 
   const createDomain = vi.fn(async () => {
     throw new ApiError("invalid_name", "A domain name is 1 to 50 characters");
   });
-  const { lastFrame, stdin, onOpen, shows } = await welcome(fakeEngine({ createDomain }));
+  const { stdin, onOpen, shows } = await welcome(fakeEngine({ createDomain }));
 
   await press(stdin, keys.enter);
   await shows("› Finance");
@@ -134,7 +134,7 @@ test("a session open elsewhere is explained, and the list is shown again", async
     throw new ApiError("in_use", "That session is open somewhere else");
   });
   const engine = fakeEngine({ resumeSession });
-  const { lastFrame, stdin, shows } = await welcome(engine);
+  const { stdin, shows } = await welcome(engine);
 
   await press(stdin, keys.down, keys.enter);
 

@@ -80,7 +80,6 @@ export type ClientItem =
   | { id: number; kind: "compaction"; text: string }
   | { id: number; kind: "reminder"; text: string }
   | { id: number; kind: "knowledge"; text: string }
-  | { id: number; kind: "clear" }
   | { id: number; kind: "added_tools"; tools: string[] }
   | { id: number; kind: "other" };
 

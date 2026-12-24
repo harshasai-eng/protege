@@ -8,8 +8,8 @@ import {
 } from "openai";
 import type { Response } from "openai/resources/responses/responses";
 import { describe, expect, test } from "vitest";
-import type { ItemBody, ProviderItem, SessionPrompt } from "../storage/index.ts";
-import { ProviderError, type ModelRequest, type ModelRequestItem, type ModelResponseItem } from "./index.ts";
+import type { ItemBody, ProviderItem, SessionPrompt, StoredItem } from "../storage/index.ts";
+import { ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
 import { buildRequestBody, classifyError, createOpenAIAttempt, readResponse } from "./openai-responses.ts";
 
 const prompt: SessionPrompt = {
@@ -18,8 +18,8 @@ const prompt: SessionPrompt = {
   tools: [{ name: "grep", description: "Search", parameters: { type: "object", properties: {}, required: [], additionalProperties: false } }],
 };
 
-function item(itemId: number, body: ItemBody, providerItem: ProviderItem | null = null, cleared = false): ModelRequestItem {
-  return { ...body, itemId, runIndex: 1, turnIndex: 1, createdAt: "", providerItem, cleared };
+function item(itemId: number, body: ItemBody, providerItem: ProviderItem | null = null): StoredItem {
+  return { ...body, itemId, runIndex: 1, turnIndex: 1, createdAt: "", providerItem };
 }
 
 const nativeCall = { type: "function_call", id: "fc_1", call_id: "call_1", name: "grep", arguments: "{}", status: "completed" };
@@ -27,7 +27,7 @@ const nativeReasoning = { type: "reasoning", id: "rs_1", summary: [], encrypted_
 const native = (data: object): ProviderItem => ({ api: "openai-responses", data });
 const call: ItemBody = { kind: "tool_call", content: { name: "grep", arguments: "{}" }, metadata: { title: "Search", responseInfo: null } };
 
-function request(items: ModelRequestItem[], summaryInstruction?: string): ModelRequest {
+function request(items: StoredItem[], summaryInstruction?: string): ModelRequest {
   return { prompt, items, cacheKey: "session-1", ...(summaryInstruction !== undefined && { summaryInstruction }) };
 }
 
@@ -57,8 +57,7 @@ describe("the request", () => {
         item(3, { kind: "reasoning", content: null, metadata: null }, native(nativeReasoning)),
         item(4, call, native(nativeCall)),
         item(5, { kind: "tool_output", callItemId: 4, content: { output: "logo.png", image }, metadata: null }),
-        item(6, { kind: "tool_output", callItemId: 4, content: { output: "Item cleared." }, metadata: null }, null, true),
-        item(7, { kind: "compaction", content: { summary: "So far…" }, metadata: { keep: [1], responseInfo: { model: "m", tokens: null }, trigger: "near_limit", estimateBefore: 0 } }),
+        item(6, { kind: "compaction", content: { summary: "So far…" }, metadata: { keep: [1], responseInfo: { model: "m", tokens: null }, estimateBefore: 0 } }),
       ]),
     );
 
@@ -75,7 +74,6 @@ describe("the request", () => {
           { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=", detail: "auto" },
         ],
       },
-      { type: "function_call_output", call_id: "call_1", output: "Item cleared." },
       { role: "developer", content: "So far…" },
     ]);
   });

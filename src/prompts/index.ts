@@ -18,9 +18,8 @@ How Protege works:
   was given, it tells you what to do instead.
 - Commands run in a sandbox, limited to the workspace and without network access. When the
   sandbox blocks something, say so rather than working around it.
-- Developer messages come from Protege: your current mode and tasks, a note that older tool
-  outputs were cleared, or a summary that replaced the earlier conversation. To see a cleared
-  output again, repeat its call.
+- Developer messages come from Protege: your current mode and tasks, or a summary that replaced
+  the earlier conversation.
 - Output too long to show is cut, and the full version is saved for you to read.
 
 How to work:
@@ -80,8 +79,6 @@ function modeText(mode: Mode): string {
   }
 }
 
-export const CLEARED = "Item cleared.";
-
 /** Asks the model to summarize the conversation so far, so it can continue from the summary. */
 export const SUMMARY_INSTRUCTION =
   "Summarize this conversation so you can continue from the summary alone; the earlier messages will " +
@@ -93,10 +90,6 @@ export const SUMMARY_INSTRUCTION =
 export function compactionText(summary: string): string {
   return `Earlier work in this conversation was summarized to save space:\n\n${summary}`;
 }
-
-/** A clear's own text, which the model reads after the outputs it cleared. */
-export const CLEAR_NOTE =
-  "Older tool outputs were cleared to save space; their calls remain. Run a tool again if you need its output.";
 
 export const NO_LESSONS = "No lessons from past sessions yet";
 

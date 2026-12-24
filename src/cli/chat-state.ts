@@ -99,7 +99,6 @@ function itemEntry(item: ClientItem, callTitle?: string): Entry | null {
     case "reasoning":
     case "web_search":
     case "reminder":
-    case "clear":
     case "other":
       return null;
   }

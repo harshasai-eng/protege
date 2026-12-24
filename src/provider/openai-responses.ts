@@ -7,12 +7,11 @@ import type {
   ResponseOutputItem,
 } from "openai/resources/responses/responses";
 import type { Json } from "../protocol/index.ts";
-import type { ToolDefinition } from "../storage/index.ts";
+import type { StoredItem, ToolDefinition } from "../storage/index.ts";
 import {
   ProviderError,
   type ModelAttempt,
   type ModelRequest,
-  type ModelRequestItem,
   type ModelResponse,
   type ModelResponseItem,
   type ModelStopReason,
@@ -26,10 +25,6 @@ const MAX_OUTPUT_TOKENS: number | undefined = undefined;
 
 /** Marks the native items this adapter saves in providerItem, and the only ones it replays. */
 const API = "openai-responses";
-
-/** How long OpenAI keeps a request's prefix cached. It keeps one for minutes, at most about an hour, so this is an
- *  estimate. */
-export const OPENAI_CACHE_RETENTION_MS = 30 * 60 * 1000;
 
 /** Above this many input tokens the conversation is compacted: well under the 272K at which the whole request is
  *  billed at double the input rate. */
@@ -78,7 +73,7 @@ export function buildRequestBody(request: ModelRequest): ResponseCreateParamsNon
 }
 
 /** The model's own items go back exactly as they came; Protege's become messages. */
-function toInput(items: ModelRequestItem[]): ResponseInputItem[] {
+function toInput(items: StoredItem[]): ResponseInputItem[] {
   // A tool output names its call by the call's call_id, which only the native call item has.
   const callIds = new Map<number, string>();
 
@@ -129,7 +124,6 @@ function toInput(items: ModelRequestItem[]): ResponseInputItem[] {
 
       // Text Protege wrote for the model to read as it is.
       case "reminder":
-      case "clear":
       case "stopped":
       case "knowledge":
         return [{ role: "developer", content: item.content.text }];
@@ -151,7 +145,7 @@ function functionTool(tool: ToolDefinition): FunctionTool {
 }
 
 /** A model item's native form, which only this adapter can have saved. */
-function replay(item: ModelRequestItem): ResponseInputItem {
+function replay(item: StoredItem): ResponseInputItem {
   if (item.providerItem?.api !== API) {
     throw new Error(`Item ${item.itemId} didn't come from this API`);
   }

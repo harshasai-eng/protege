@@ -471,7 +471,7 @@ function compaction(keep: number[]): NewItem {
   return {
     kind: "compaction",
     content: { summary: "So far…" },
-    metadata: { keep, responseInfo: { model: "m", tokens: null }, trigger: "near_limit", estimateBefore: 0 },
+    metadata: { keep, responseInfo: { model: "m", tokens: null }, estimateBefore: 0 },
     turnIndex: 1,
     providerItem: null,
   };
