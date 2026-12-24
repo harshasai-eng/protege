@@ -715,10 +715,10 @@ function answerFits(request: UserRequest, answer: UserAnswer): boolean {
   return answer.kind === request.kind;
 }
 
-/** The message's first line, short enough for a session list. */
+/** The message's first line, short enough for a session list; "…" says when it was cut. */
 function titleFrom(message: string): string {
   const firstLine = message.trim().split("\n")[0] ?? "";
-  return firstLine.slice(0, 60);
+  return firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine;
 }
 
 function isToolCall(item: StoredItem): item is ToolCallItem {

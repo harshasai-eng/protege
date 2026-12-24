@@ -1,7 +1,7 @@
 import { render } from "ink-testing-library";
 import { expect, test, vi } from "vitest";
 import { ApiError, type Engine, type Session } from "../api/index.ts";
-import { keys, settle } from "./keys.ts";
+import { keys, press, settle } from "./keys.ts";
 import { listSize, Welcome } from "./welcome.tsx";
 
 const opened = { info: { id: "s1" } } as Session;
@@ -31,11 +31,6 @@ async function welcome(engine: Engine) {
   return { ...screen, onOpen, shows };
 }
 
-async function press(stdin: { write: (data: string) => void }, ...sequence: string[]) {
-  for (const key of sequence) {
-    await settle(() => stdin.write(key));
-  }
-}
 
 test("New session is highlighted first; it leads to the domains, starting on the most recent", async () => {
   const { stdin, shows } = await welcome(fakeEngine());

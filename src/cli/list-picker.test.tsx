@@ -1,7 +1,7 @@
 import { Text } from "ink";
 import { render } from "ink-testing-library";
 import { expect, test, vi } from "vitest";
-import { keys, settle } from "./keys.ts";
+import { keys, press } from "./keys.ts";
 import { ListPicker } from "./list-picker.tsx";
 
 const names = ["Accruals", "Board pack", "Cash forecast", "Vendor payments", "Expenses", "Vendor onboarding"];
@@ -24,13 +24,7 @@ function list({ count = names.length, startOnList = false } = {}) {
     />,
   );
 
-  async function press(...sequence: string[]) {
-    for (const key of sequence) {
-      await settle(() => screen.stdin.write(key));
-    }
-  }
-
-  return { ...screen, onSelect, onBack, press, height: () => screen.lastFrame()?.split("\n").length };
+  return { ...screen, onSelect, onBack, press: (...sequence: string[]) => press(screen.stdin, ...sequence), height: () => screen.lastFrame()?.split("\n").length };
 }
 
 test("the pinned row stays while the list scrolls, and the height never changes", async () => {

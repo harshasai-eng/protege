@@ -20,6 +20,8 @@ import {
 } from "./file-operations.ts";
 import { runSandboxed } from "./sandbox.ts";
 
+export { MAX_OUTPUT_BYTES } from "./sandbox.ts";
+
 export { checkRuntime, runtimePaths, RUNTIME_VERSION } from "./runtime.ts";
 export type {
   EditFileOptions,

@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { ApiError, type RunEvent, type Session, type SessionInfo } from "../api/index.ts";
 import { Chat, EXIT_WARNING_MS, Footer } from "./chat.tsx";
 import { NAME, TAGLINE } from "./header.tsx";
-import { keys, settle } from "./keys.ts";
+import { keys, press, settle } from "./keys.ts";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -63,13 +63,7 @@ async function chat(fake: ReturnType<typeof fakeSession>, band?: string) {
     );
   });
 
-  async function press(...sequence: string[]) {
-    for (const key of sequence) {
-      await settle(() => screen.stdin.write(key));
-    }
-  }
-
-  return { ...screen, exited, press, screenText: () => screen.frames.join("\n") };
+  return { ...screen, exited, press: (...sequence: string[]) => press(screen.stdin, ...sequence), screenText: () => screen.frames.join("\n") };
 }
 
 test("a resumed session shows the header, its last run with the earlier count, and unfinished tasks", async () => {

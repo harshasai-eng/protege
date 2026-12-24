@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import type { Mode, UserAnswer } from "../protocol/index.ts";
 import type { SessionKind } from "../storage/index.ts";
-import type { Workspace } from "../workspace/index.ts";
+import { MAX_OUTPUT_BYTES, type Workspace } from "../workspace/index.ts";
 import { createTools, listBuiltInTools, type ToolCall, type ToolContext } from "./index.ts";
 
 const { run: runTool, title: buildToolTitle } = createTools();
@@ -232,6 +232,12 @@ test("run_command reports how the command ended, and a non-zero exit isn't an er
     output: "(no output)\nStopped: it ran past its 5-second timeout.",
     error: "timeout",
   });
+
+  // The model is told the limit the workspace actually keeps.
+  runCommand.mockResolvedValueOnce({ output: "start\nend\n", truncated: true, exitCode: 0, ended: "exited" });
+  expect((await runTool(call("run_command", { command: "cat big.log", timeoutSeconds: null }), context)).output).toBe(
+    `start\nend\n(The middle of the output was dropped: a command keeps at most ${MAX_OUTPUT_BYTES / 1024 / 1024} MiB.)\nExit code 0`,
+  );
 });
 
 test("run_command's timeout can't go over the maximum", async () => {

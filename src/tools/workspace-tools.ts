@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CommandResult, FileResult } from "../workspace/index.ts";
+import { MAX_OUTPUT_BYTES, type CommandResult, type FileResult } from "../workspace/index.ts";
 import { defineTool, type Tool } from "./define.ts";
 import type { ToolResult } from "./index.ts";
 
@@ -168,7 +168,7 @@ function describeCommand(result: CommandResult, seconds: number): string {
   const lines = [result.output.trimEnd() || "(no output)"];
 
   if (result.truncated) {
-    lines.push("(The middle of the output was dropped: a command keeps at most 10 MiB.)");
+    lines.push(`(The middle of the output was dropped: a command keeps at most ${MAX_OUTPUT_BYTES / 1024 / 1024} MiB.)`);
   }
 
   if (result.ended === "timeout") {

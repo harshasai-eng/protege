@@ -102,14 +102,16 @@ const ranTool: RunTool = async (call) => {
   return { output: `ran ${call.name}`, error: null, image: null };
 };
 
+/** What a session is built from, for these tests. */
+function deps(callModel: CallModel, runTool: RunTool = ranTool) {
+  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, tools: toolsWith(runTool), config, notices: [] };
+}
+
 async function startSession(callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {
   const domain = await storage.findDomain("Work");
   if (!domain) throw new Error("domain was not saved");
 
-  return createLiveSession(
-    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, tools: toolsWith(runTool), config, notices: [] },
-    { domain, workspaceId: home, kind: "interactive" },
-  );
+  return createLiveSession(deps(callModel, runTool), { domain, workspaceId: home, kind: "interactive" });
 }
 
 /** Every saved item except reminders, which have tests of their own. */
@@ -722,10 +724,7 @@ test("an approved plan changes the mode for the next tool batch", async () => {
 test("a worker's mode can't change", async () => {
   const domain = await storage.findDomain("Work");
   if (!domain) throw new Error("domain was not saved");
-  const worker = createLiveSession(
-    { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel: model(text("Hi")), tools: toolsWith(ranTool), config, notices: [] },
-    { domain, workspaceId: home, kind: "worker" },
-  );
+  const worker = createLiveSession(deps(model(text("Hi"))), { domain, workspaceId: home, kind: "worker" });
 
   await expect(worker.setMode("ask")).rejects.toMatchObject({ code: "invalid_request" });
 });
@@ -861,9 +860,8 @@ test("a sub-agent that stops early is a failed call that says why", async () => 
 test("only an interactive session's mode can change", async () => {
   const domain = await storage.findDomain("Work");
   if (!domain) throw new Error("domain was not saved");
-  const deps = { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel: model(text("Hi")), tools: toolsWith(ranTool), config, notices: [] };
   const parent = { sessionId: "p", callItemId: 1, mode: () => "ask" as const, waiting: new Map(), tools: [] };
-  const subagent = createLiveSession(deps, { domain, workspaceId: home, kind: "subagent", parent });
+  const subagent = createLiveSession(deps(model(text("Hi"))), { domain, workspaceId: home, kind: "subagent", parent });
 
   await expect(subagent.setMode("auto")).rejects.toMatchObject({ code: "invalid_request" });
 });
@@ -985,10 +983,6 @@ test("once the view is over the budget, the model summarizes it and carries on f
   await runToEnd(resumed, "And the rest");
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "compaction", "reminder", "assistant", "user"]);
 });
-
-function deps(callModel: CallModel) {
-  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, callModel, tools: toolsWith(ranTool), config, notices: [] };
-}
 
 /** Every hold, by session. */
 function heldSessions(): string[] {
@@ -1308,6 +1302,15 @@ test("a run whose end can't be saved logs why", async () => {
 
   expect(shape(await runToEnd(session, "Hello")).at(-1)).toEqual(["run_result", "internal_error"]);
   await expectLogged(`endRun ${session.info.id}\n  Error: disk full`);
+});
+
+test("a session is titled by its first message's first line, with … when it's cut to 60 characters", async () => {
+  const session = await startSession(model(text("Hi")));
+  const long = "Find out why the nightly export to the data warehouse keeps failing";
+
+  await runToEnd(session, `${long}\nIt started on Monday.`);
+
+  expect((await storage.listOpenSessions(home)).map((row) => row.title)).toEqual([`${long.slice(0, 60)}…`]);
 });
 
 test("a busy database refuses the run before it starts, saving and sending nothing", async () => {

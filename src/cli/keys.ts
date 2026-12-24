@@ -21,3 +21,10 @@ export async function settle(action: () => void): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 30));
   });
 }
+
+/** Types each key in turn, as a person would, settling after each. */
+export async function press(stdin: { write: (data: string) => void }, ...sequence: string[]): Promise<void> {
+  for (const key of sequence) {
+    await settle(() => stdin.write(key));
+  }
+}

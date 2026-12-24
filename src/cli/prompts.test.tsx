@@ -1,7 +1,7 @@
 import { render } from "ink-testing-library";
 import { expect, test, vi } from "vitest";
 import type { UserRequest } from "../api/index.ts";
-import { keys, settle } from "./keys.ts";
+import { keys, press, settle } from "./keys.ts";
 import { FinishPrompt, RequestPrompt } from "./prompts.tsx";
 
 async function prompt(request: UserRequest) {
@@ -11,13 +11,7 @@ async function prompt(request: UserRequest) {
     screen = render(<RequestPrompt request={request} onAnswer={onAnswer} />);
   });
 
-  async function press(...sequence: string[]) {
-    for (const key of sequence) {
-      await settle(() => screen.stdin.write(key));
-    }
-  }
-
-  return { ...screen, onAnswer, press };
+  return { ...screen, onAnswer, press: (...sequence: string[]) => press(screen.stdin, ...sequence) };
 }
 
 const approval: UserRequest = { kind: "approval", title: "Edit close/checklist.md", detail: "- a\n+ b\n+ c\n+ d\n+ e" };
@@ -117,20 +111,14 @@ test("a plan is carried out in Ask or Auto mode, or sent back with what to chang
 test("finishing asks how it went, then for an optional note; Esc goes back", async () => {
   const onFinish = vi.fn();
   const { lastFrame, stdin } = render(<FinishPrompt onFinish={onFinish} onCancel={vi.fn()} />);
-  const press = async (...sequence: string[]) => {
-    for (const key of sequence) {
-      await settle(() => stdin.write(key));
-    }
-  };
-
-  await press(keys.enter);
+  await press(stdin, keys.enter);
   expect(lastFrame()).toContain("Finish this session? · It worked");
   expect(lastFrame()).toContain("Anything to note for next time?");
 
-  await press(keys.escape);
+  await press(stdin, keys.escape);
   expect(lastFrame()).toContain("It didn't work");
 
-  await press(keys.down, keys.enter, keys.enter);
+  await press(stdin, keys.down, keys.enter, keys.enter);
   expect(onFinish).toHaveBeenCalledWith("failure", "");
 });
 

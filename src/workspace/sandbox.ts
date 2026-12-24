@@ -10,7 +10,8 @@ import type { CommandOptions, WorkspaceAccess } from "./index.ts";
 import { OutputBuffer } from "./output-buffer.ts";
 import { runtimePaths } from "./runtime.ts";
 
-const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
+/** The most of a command's output that's kept; past it, the middle is dropped. */
+export const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 const sandboxCli = fileURLToPath(
   import.meta.resolve("@anthropic-ai/sandbox-runtime/dist/cli.js")
 );
