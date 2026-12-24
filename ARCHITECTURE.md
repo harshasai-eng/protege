@@ -871,11 +871,15 @@ the SDK's text. Then come the last 3 non-blank lines of the server's stderr,
 which is where a server says why. Its stderr is read as it arrives, since a
 server blocks once a pipe nobody reads is full, and only the last 1,000
 characters are kept, as opencode keeps them, so the first line shown may
-have lost its start. Codex and Claude Code send stderr to a log; Protege has
-neither a log nor an MCP status view, so the notice is the one place to see
-why. That holds only at startup: a server that stops mid-session shows its
-stderr to no one, since the model doesn't get it. A notice in the chat when
-a server stops can come later.
+have lost its start. Codex and Claude Code send stderr to a log, and
+opencode shows a server's status in a sidebar; Protege has no MCP status
+view, so the notice is the one place to see why. That holds only at
+startup. A server that stops mid-session gets no notice of its own: a call
+to it tells the model, and the user under that call, that it stopped and
+that restarting Protege brings it back, and a server that fails again on
+restart says why in its startup notice. Its stderr from the first stop is
+shown to no one, since the model doesn't get it; logging it to
+`logs/error.log` with `logError` is the fix if that's ever missed.
 
 A message too big for the `ReadBuffer` (10 MB without a newline, the SDK's
 default, set explicitly) would throw where nothing can catch it and end
@@ -1065,7 +1069,8 @@ under the header.
 **Later.** Real knowledge and tool search; OAuth (`protege mcp login`),
 custom headers and reconnecting after a session ends, for remote servers; stopping
 local servers on Windows, which has no process groups (`taskkill /T /F`, as in
-opencode and pi), without `detached`; restarting
+opencode and pi), without `detached`; logging the stderr of a server that
+stops mid-session; restarting
 servers; `protege mcp add`; the model adding servers with approval; server
 instructions beside the tools they describe; `list_changed`; and per-domain
 and organization layers.
