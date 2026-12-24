@@ -804,9 +804,11 @@ are a `provider_error`. The live smoke tests run only with
 tools, and a test run shouldn't spend money unasked.
 
 The Anthropic adapter calls the Messages API through the official
-`@anthropic-ai/sdk`, on Claude Opus 5.5 with adaptive thinking at medium
-effort, streaming and reading the final message whole, since the SDK won't send
-a request that may run this long without streaming. `max_tokens` is 128K, the
+`@anthropic-ai/sdk`, on Claude Sonnet 5.5 with adaptive thinking at medium
+effort: the middle tier, priced as the OpenAI adapter's `gpt-6.2-sol`, where
+Opus and Fable cost two to four times as much. It streams, reading the final
+message whole, since the SDK won't send a request that may run this long
+without streaming. `max_tokens` is 128K, the
 most the model can write, so no reply is cut short; output is billed as made
 and rate limits count only what's generated. Strict mode takes only part of
 JSON Schema, so a strict tool's schema goes through the SDK's own
@@ -818,7 +820,7 @@ conversation, kept for an hour: a write then costs 2× rather than 1.25×, which
 pays off because a chat often pauses for longer than the default 5 minutes.
 A reply is one assistant message of blocks, each saved as its own item, and
 consecutive model items are sent back as one message, in order, so the
-thinking blocks' signatures stay valid; Opus 5.5 refuses a thinking block if
+thinking blocks' signatures stay valid; Sonnet 5.5 refuses a thinking block if
 anything before it has changed (by default for accounts created on or after
 August 31, 2026), which is also why Protege doesn't clear old outputs. The one
 edit Protege makes is an upgrade refreshing a resumed session's prompt and

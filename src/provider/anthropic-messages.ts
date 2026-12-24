@@ -25,7 +25,8 @@ import {
 } from "./index.ts";
 
 const BASE_URL = "https://api.anthropic.com";
-const MODEL = "claude-opus-5-5";
+/** The middle tier, priced as the OpenAI adapter's gpt-6.2-sol: Opus and Fable cost two to four times as much. */
+const MODEL = "claude-sonnet-5-5";
 const EFFORT = "medium";
 
 /** The most the model can write, so no reply is cut short. Output is billed as it's made, and rate limits count only
@@ -42,8 +43,8 @@ const API = "anthropic-messages";
 /** Stands in for a tool result with no text and no image. */
 const NO_OUTPUT = "(no output)";
 
-/** Above this many input tokens the conversation is compacted. Opus 5.5's window is 1M with no known price step, so
- *  this is a choice, for each request's cost and the model's focus. */
+/** Above this many input tokens the conversation is compacted. Sonnet 5.5's window is 1M at one price, so this is a
+ *  choice, for each request's cost and the model's focus. */
 export const ANTHROPIC_COMPACT_ABOVE_TOKENS = 200_000;
 
 type SystemBlock = BetaTextBlockParam | BetaRequestToolAdditionBlock;

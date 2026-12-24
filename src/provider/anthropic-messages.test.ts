@@ -47,7 +47,7 @@ describe("the request", () => {
     const body = buildRequestBody(request([user(1, "Hi")]));
 
     expect(body).toEqual({
-      model: "claude-opus-5-5",
+      model: "claude-sonnet-5-5",
       max_tokens: 128_000,
       system: "Be helpful.",
       tools: [{ name: "grep", description: "Search", input_schema: grep.parameters, strict: true }],
@@ -204,7 +204,7 @@ function message(overrides: Partial<BetaMessage>): BetaMessage {
     id: "msg_1",
     type: "message",
     role: "assistant",
-    model: "claude-opus-5-5-20261101",
+    model: "claude-sonnet-5-5-20261101",
     content: [],
     stop_reason: "end_turn",
     usage: { input_tokens: 100, output_tokens: 80, cache_read_input_tokens: 1000, cache_creation_input_tokens: 100 },
@@ -223,7 +223,7 @@ describe("the response", () => {
         { kind: "tool_call", content: { name: "grep", arguments: "{}" }, providerItem: native(toolUse) },
       ],
       stopReason: "done",
-      info: { model: "claude-opus-5-5-20261101", tokens: { input: 1200, output: 80, cached: 1000 } },
+      info: { model: "claude-sonnet-5-5-20261101", tokens: { input: 1200, output: 80, cached: 1000 } },
     });
   });
 
