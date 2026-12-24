@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { startServers, type McpServers, type McpServerStart, type Timing } from "./index.ts";
 
 const fixture = join(import.meta.dirname, "local-test-server.ts");
@@ -109,6 +109,20 @@ test("a server that fails is left out with why and its last 3 lines of stderr, i
     "MCP server broken didn't start: it exited before answering\nReading settings\nMissing TEST_TOKEN\nExiting",
     "MCP server missing didn't start: protege-no-such-command wasn't found. Check that it's installed and on your PATH.",
   ]);
+});
+
+test("a server that has exited is sent no signal when it's closed, since its group id may now be another's", async () => {
+  const kill = vi.spyOn(process, "kill");
+
+  try {
+    const servers = start([local("broken", "fail")]);
+    await servers.ready();
+    await servers.close();
+
+    expect(kill.mock.calls.filter(([pid]) => pid < 0)).toEqual([]);
+  } finally {
+    kill.mockRestore();
+  }
 });
 
 test("a server that's still running when it fails is reported with its error, not as having exited", async () => {

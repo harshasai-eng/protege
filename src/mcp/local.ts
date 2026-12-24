@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { setTimeout as sleep } from "node:timers/promises";
 import { ReadBuffer, serializeMessage, type JSONRPCMessage, type Transport } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
+import { stopGroup } from "../utils/index.ts";
 import type { Link } from "./link.ts";
 
 /** How much of a server's stderr is kept, and how many of its last lines the user is shown: the end is where a
@@ -11,9 +11,6 @@ const STDERR_TAIL_LINES = 3;
 
 /** The most of one message the ReadBuffer holds before it throws, as the SDK allows by default. */
 const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
-
-/** After SIGTERM, how long a server's process group gets before SIGKILL. */
-const STOP_GRACE_MS = 2_000;
 
 /** A local server. env holds the values of its variables, already looked up; it gets them on top of the SDK's
  *  safe defaults (HOME, LOGNAME, PATH, SHELL, TERM, USER), so nothing else of Protege's reaches it */
@@ -64,6 +61,8 @@ class StdioTransport implements Transport {
   readonly #command: Command;
   readonly #buffer = new ReadBuffer({ maxBufferSize: MAX_MESSAGE_BYTES });
   #child: ChildProcess | undefined;
+  /** Settles on the child's close: it has exited and nothing holds its output any more */
+  #closed: Promise<void> = Promise.resolve();
   #stderr = "";
   #stopping: Promise<void> | undefined;
   #broken: Error | undefined;
@@ -111,6 +110,7 @@ class StdioTransport implements Transport {
         stdio: ["pipe", "pipe", "pipe"],
       });
       this.#child = child;
+      this.#closed = new Promise((resolve) => child.once("close", () => resolve()));
 
       child.once("spawn", () => resolve());
       child.once("close", () => {
@@ -163,11 +163,12 @@ class StdioTransport implements Transport {
     });
   }
 
-  /** Stops the server's whole process group: waits until it's gone, or until it has been sent SIGKILL. Safe to
-   *  call more than once. */
+  /** Stops the server's whole process group, as run_command's are stopped: waits until it has closed, or until
+   *  it has been sent SIGKILL. Safe to call more than once. */
   close(): Promise<void> {
     const pid = this.#child?.pid;
-    this.#stopping ??= pid === undefined ? Promise.resolve() : terminateGroup(pid);
+    // A server that has already closed has nothing left to stop, and its group id may belong to someone else.
+    this.#stopping ??= pid === undefined || this.#exited ? Promise.resolve() : stopGroup(pid, this.#closed);
     return this.#stopping;
   }
 
@@ -187,35 +188,5 @@ class StdioTransport implements Transport {
         this.onerror?.(error instanceof Error ? error : new Error(String(error)));
       }
     }
-  }
-}
-
-/** Copied from workspace's sandbox, which stops run_command's process groups the same way. */
-async function terminateGroup(pid: number): Promise<void> {
-  signalGroup(pid, "SIGTERM");
-
-  const deadline = performance.now() + STOP_GRACE_MS;
-
-  while (signalGroup(pid, 0)) {
-    if (performance.now() >= deadline) {
-      signalGroup(pid, "SIGKILL");
-      return;
-    }
-
-    await sleep(100);
-  }
-}
-
-/** Returns false if the process group no longer exists. */
-function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
-  try {
-    process.kill(-pid, signal);
-    return true;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ESRCH") {
-      return false;
-    }
-
-    throw error;
   }
 }

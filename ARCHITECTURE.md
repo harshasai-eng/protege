@@ -23,6 +23,7 @@ through that entry point. The same direction applies to types and values.
 | `workspace` | Manage the runtime and access to the user's files and execution environment |
 | `config` | Locate the home folder and load settings and credentials |
 | `protocol` | Define public contracts and shared vocabulary |
+| `utils` | Hold small helpers that import nothing, one topic per file |
 
 The CLI imports only `api`, which re-exports `protocol`. Internal modules
 import `protocol` directly. It has no external module dependencies.
@@ -33,7 +34,9 @@ the tool runner, mcp to start the servers and context to size the tools it
 offers. Tools can use prompts, storage types, workspace and
 mcp. Context and knowledge can use prompts.
 Provider uses storage's item types. Storage has no dependency on provider.
-Workspace imports the `ProtegePaths` type from config.
+Workspace imports the `ProtegePaths` type from config. Workspace and mcp
+both stop the processes they start with `stopGroup` from `utils`, which
+neither owns, as Codex shares its process-group code in `codex-utils-pty`.
 
 Pass callbacks down when a lower module needs help from session. For example,
 a tool asks for approval through `ToolContext.ask`. Session queues the request
@@ -164,6 +167,19 @@ smaller one. Token counts are estimated at four characters per token.
 after 120 seconds unless the model sets `timeoutSeconds`, at most 600. The
 output ends with how the command ended. A non-zero exit code is information
 for the model, not a tool error; only a timeout or cancellation is.
+
+A command runs in a process group of its own. Stopping it, on a timeout or
+cancellation, sends SIGTERM to the group, waits up to 2 seconds for the
+command's output to close (the child's `close` event, which waits for every
+process still holding it), and sends SIGKILL to the group only if it hasn't.
+Nothing asks whether the group still exists: on macOS that question can
+fail with EPERM while its processes are dying. As in opencode, a descendant
+that ignores SIGTERM and doesn't hold the output is left running; one that
+holds it is killed. Killing the rest as soon as the main process closes
+would cut short programs still cleaning up after a wrapper such as `sh` has
+gone. `stopGroup` in `utils` does this for workspace and for mcp's local
+servers; only ESRCH and EPERM from a signal are ignored, so a platform where
+`process.kill(-pid)` means something else fails loudly.
 
 Each tool has one Zod schema. It generates the definition the model sees and
 checks the arguments the model sends back. Every field is required, with
@@ -837,9 +853,10 @@ same way, above the transport.
 **Local servers.** `mcp` speaks stdio through its own small transport rather
 than the SDK's, which can only signal the process it spawned. Like
 `run_command`'s commands, each server runs in a process group of its own,
-and stopping it sends SIGTERM to the group, then SIGKILL after 2 seconds, so
-a wrapper such as `npx` or `uvx` never leaves the real server behind;
-`close()` waits until each group is gone or has been sent SIGKILL. Messages
+and is stopped the same way, with `stopGroup`, so a wrapper such as `npx` or
+`uvx` never leaves the real server behind; `close()` waits until each has
+closed or been sent SIGKILL, and sends nothing to a server that has already
+closed, whose group id may since belong to another process. Messages
 are read and written with the SDK's `ReadBuffer` and `serializeMessage`.
 Each Protege process runs its own servers, as child processes with the
 user's privileges and outside the sandbox: the one exception to workspace
@@ -1046,7 +1063,9 @@ never saved and never shown to the model; the CLI prints each in yellow
 under the header.
 
 **Later.** Real knowledge and tool search; OAuth (`protege mcp login`),
-custom headers and reconnecting after a session ends, for remote servers; restarting
+custom headers and reconnecting after a session ends, for remote servers; stopping
+local servers on Windows, which has no process groups (`taskkill /T /F`, as in
+opencode and pi), without `detached`; restarting
 servers; `protege mcp add`; the model adding servers with approval; server
 instructions beside the tools they describe; `list_changed`; and per-domain
 and organization layers.

@@ -180,9 +180,16 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
         await withServers.disconnect();
       }
 
-      // Disconnect stops the servers.
+      // Disconnect stops the servers. A killed process can take a moment for the OS to clear away.
       const pid = Number(await readFile(pidFile, "utf8"));
-      expect(() => process.kill(pid, 0)).toThrow();
+      await expect.poll(() => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      }).toBe(false);
     });
 
     test("with tool search on, every tool is available, so none is left out", async () => {

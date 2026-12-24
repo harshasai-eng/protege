@@ -2,10 +2,10 @@ import { spawn } from "node:child_process";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import type { ProtegePaths } from "../config/index.ts";
+import { stopGroup } from "../utils/index.ts";
 import type { CommandOptions, WorkspaceAccess } from "./index.ts";
 import { OutputBuffer } from "./output-buffer.ts";
 import { runtimePaths } from "./runtime.ts";
@@ -102,6 +102,7 @@ function executeSandbox(
       }
     );
 
+    const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
     const output = new OutputBuffer(MAX_OUTPUT_BYTES);
 
     let ended: SandboxResult["ended"] = "exited";
@@ -111,7 +112,7 @@ function executeSandbox(
       if (ended !== "exited" || child.pid === undefined) return;
 
       ended = reason;
-      termination = terminateGroup(child.pid).catch(reject);
+      termination = stopGroup(child.pid, closed).catch(reject);
     }
 
     const timeout = setTimeout(() => {
@@ -155,42 +156,6 @@ function executeSandbox(
 
     child.stdin.end(request.stdin);
   });
-}
-
-async function terminateGroup(pid: number): Promise<void> {
-  signalGroup(pid, "SIGTERM");
-
-  const deadline = performance.now() + 2000;
-
-  while (signalGroup(pid, 0)) {
-    if (performance.now() >= deadline) {
-      signalGroup(pid, "SIGKILL");
-      return;
-    }
-
-    await sleep(100);
-  }
-}
-
-/** Returns false if the process group no longer exists. */
-function signalGroup(
-  pid: number,
-  signal: NodeJS.Signals | 0,
-): boolean {
-  try {
-    process.kill(-pid, signal);
-    return true;
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      "code" in error &&
-      error.code === "ESRCH"
-    ) {
-      return false;
-    }
-
-    throw error;
-  }
 }
 
 function buildProtectedPaths(root: string): string[] {

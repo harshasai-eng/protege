@@ -5,13 +5,14 @@ import { expect, test } from "vitest";
 
 const allowedImports: Record<string, string[]> = {
   protocol: [],
+  utils: [],
 
   config: [],
-  workspace: ["config"],
+  workspace: ["config", "utils"],
   storage: ["protocol"],
   provider: ["protocol", "storage"],
 
-  mcp: ["protocol"],
+  mcp: ["protocol", "utils"],
   prompts: ["protocol"],
   knowledge: ["protocol", "storage", "prompts"],
   context: ["protocol", "storage", "provider", "prompts"],

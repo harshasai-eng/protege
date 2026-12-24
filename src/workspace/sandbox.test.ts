@@ -198,7 +198,7 @@ describe.runIf(process.platform === "darwin")("runSandboxed", () => {
     expect(result.output.stdout().length).toBe(0);
   }, 10000);
 
-  test("force kills descendants that ignore termination", async () => {
+  test("force kills descendants that ignore termination and still hold the output", async () => {
     const controller = new AbortController();
     const pidFile = join(options.root, "child.pid");
 
@@ -206,8 +206,7 @@ describe.runIf(process.platform === "darwin")("runSandboxed", () => {
       { ...options, access: "read_write" },
       {
         command: `
-          /bin/sh -c 'trap "" TERM; echo $$ > child.pid; exec /bin/sleep 15' \
-            </dev/null >/dev/null 2>&1 &
+          /bin/sh -c 'trap "" TERM; echo $$ > child.pid; exec /bin/sleep 15' </dev/null &
           wait
         `,
         timeoutMs: 20000,
@@ -221,10 +220,13 @@ describe.runIf(process.platform === "darwin")("runSandboxed", () => {
 
     const pid = Number(await readFile(pidFile, "utf8"));
 
+    const cancelled = performance.now();
     controller.abort();
 
     const result = await running;
 
+    // It would end by itself after 15 s; SIGKILL comes after 2.
+    expect(performance.now() - cancelled).toBeLessThan(5000);
     expect(result.ended).toBe("cancelled");
 
     await expect.poll(() => {
