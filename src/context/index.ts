@@ -98,14 +98,20 @@ function readText(item: StoredItem): string {
   }
 }
 
-/** The same request with the instruction added, so it reuses the cached prefix; tool calls are disabled.
- *  An empty or cut-off summary is a provider error. */
+/** The same request with the instruction added, so it reuses the cached prefix. An empty or cut-off summary, or a
+ *  reply that calls a tool, is a provider error. */
 export async function summarize(request: ModelRequest, callModel: CallModelForRun, instruction: string): Promise<ContextSummary> {
   const response = await callModel({ ...request, summaryInstruction: instruction });
   const text = response.items
     .flatMap((item) => (item.kind === "assistant" ? [item.content.text] : []))
     .join("\n\n")
     .trim();
+
+  // Tools stay callable so the request matches the cache. A reply that calls one anyway isn't a summary, even with
+  // text: that text is likely a preamble ("Let me check…"), which nothing here can tell from a real summary.
+  if (response.items.some((item) => item.kind === "tool_call")) {
+    throw new ProviderError("provider_error", "The model called a tool instead of summarizing");
+  }
 
   if (response.stopReason !== "done" || text === "") {
     throw new ProviderError("provider_error", "The model gave no usable summary");

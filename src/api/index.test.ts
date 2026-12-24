@@ -16,7 +16,7 @@ beforeEach(async () => {
   folder = await mkdtemp(join(tmpdir(), "protege-api-"));
   paths = { app: join(folder, "app"), runtime: join(folder, "runtime"), home: join(folder, "home") };
   // Only the home's .env may supply the key, so a key in the shell can't hide the problem.
-  vi.stubEnv("PROTEGE_API_KEY", "");
+  vi.stubEnv("OPENAI_API_KEY", "");
 });
 
 afterEach(async () => {
@@ -28,7 +28,7 @@ afterEach(async () => {
 async function readyPaths(): Promise<ProtegePaths> {
   await prepareHome(paths.home);
   await prepareDatabase(paths.home);
-  await writeFile(join(paths.home, ".env"), "PROTEGE_API_KEY=sk-test\n");
+  await writeFile(join(paths.home, ".env"), "OPENAI_API_KEY=sk-test\n");
   return { ...paths, runtime: installedRuntime };
 }
 
@@ -41,7 +41,7 @@ test("readiness reports every problem at once, each saying how to fix it", async
       expect.stringContaining("home folder"),
       expect.stringContaining("database is missing"),
       expect.stringContaining("Runtime"),
-      expect.stringContaining("PROTEGE_API_KEY"),
+      expect.stringContaining("OPENAI_API_KEY"),
     ],
   });
 });

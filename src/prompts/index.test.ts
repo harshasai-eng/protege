@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { SessionKind } from "../storage/index.ts";
 import { listBuiltInTools } from "../tools/index.ts";
-import { instructionsFor, reminderText } from "./index.ts";
+import { instructionsFor, reminderText, SUMMARY_INSTRUCTION, TASK_SUMMARY_INSTRUCTION } from "./index.ts";
 
 const kinds: SessionKind[] = ["interactive", "worker", "subagent"];
 const allTools = listBuiltInTools("interactive").map((tool) => tool.name);
@@ -33,4 +33,10 @@ test("each kind shares the same start, so they differ only in who the session wo
   expect(worker?.startsWith(`${base}\n\n`)).toBe(true);
   expect(subagent?.startsWith(`${base}\n\n`)).toBe(true);
   expect(new Set([interactive, worker, subagent]).size).toBe(3);
+});
+
+test("both summary instructions say to answer in text, since the summary call can still call tools", () => {
+  for (const instruction of [SUMMARY_INSTRUCTION, TASK_SUMMARY_INSTRUCTION]) {
+    expect(instruction).toContain("Answer in text only; don't call any tools.");
+  }
 });

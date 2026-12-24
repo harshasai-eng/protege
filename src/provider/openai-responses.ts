@@ -52,7 +52,8 @@ export function buildRequestBody(request: ModelRequest): ResponseCreateParamsNon
   const { prompt, items, cacheKey, summaryInstruction } = request;
   const input = toInput(items);
 
-  // The summary call keeps the same tools, so its prefix matches the cache, but may not call them.
+  // A summary call is the same request with the instruction last, tool_choice included, so its prefix matches the
+  // cache. The instruction says not to call tools, and summarize rejects a reply that does.
   if (summaryInstruction !== undefined) {
     input.push({ role: "developer", content: summaryInstruction });
   }
@@ -63,7 +64,7 @@ export function buildRequestBody(request: ModelRequest): ResponseCreateParamsNon
     input,
     // The session's own tools, the same on every request, so they stay in the cached prefix.
     tools: prompt.tools.map(functionTool),
-    tool_choice: summaryInstruction === undefined ? "auto" : "none",
+    tool_choice: "auto",
     store: false,
     include: ["reasoning.encrypted_content"],
     prompt_cache_key: cacheKey,
@@ -127,8 +128,11 @@ function toInput(items: StoredItem[]): ResponseInputItem[] {
       case "stopped":
       case "knowledge":
         return [{ role: "developer", content: item.content.text }];
+
+      // The model's own summary, partly from tool outputs, so it carries no more authority than the conversation it
+      // replaced.
       case "compaction":
-        return [{ role: "developer", content: item.content.summary }];
+        return [{ role: "user", content: item.content.summary }];
 
       // Tools a search added: placed where they were added, not in tools, so everything before stays
       // cached. They're usable from this point on. A search that added none sends nothing.

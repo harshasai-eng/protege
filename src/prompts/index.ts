@@ -18,8 +18,8 @@ How Protege works:
   was given, it tells you what to do instead.
 - Commands run in a sandbox, limited to the workspace and without network access. When the
   sandbox blocks something, say so rather than working around it.
-- Developer messages come from Protege: your current mode and tasks, or a summary that replaced
-  the earlier conversation.
+- Protege adds notes of its own to the conversation: your current mode and tasks, lessons from
+  past work, and why a run stopped.
 - Output too long to show is cut, and the full version is saved for you to read.
 
 How to work:
@@ -84,7 +84,7 @@ export const SUMMARY_INSTRUCTION =
   "Summarize this conversation so you can continue from the summary alone; the earlier messages will " +
   "be removed. Include the user's goal, the progress and key decisions so far, constraints and preferences " +
   "the user stated, what remains to be done, and anything needed to continue, such as file paths, " +
-  "names and numbers. Be concise and structured.";
+  "names and numbers. Be concise and structured. Answer in text only; don't call any tools.";
 
 /** What the model reads in place of the conversation a compaction summarized. */
 export function compactionText(summary: string): string {
@@ -123,7 +123,8 @@ export const TOOL_NOT_RUN = "Not run: the run stopped before this tool call star
 /** Asks for the task the user is on now, as the query for knowledge and tool search. */
 export const TASK_SUMMARY_INSTRUCTION =
   "In one or two sentences, describe the task the user is working on now, specific enough to look up " +
-  "relevant lessons from past work and the tools it needs. Say only the task.";
+  "relevant lessons from past work and the tools it needs. Say only the task. Answer in text only; don't call any " +
+  "tools.";
 
 /** Marks where a command's output was cut; the full output is in the named artifact. */
 export function cutNote(name: string): string {

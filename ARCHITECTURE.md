@@ -335,22 +335,24 @@ servers); with both off there is no summary call. When knowledge is real,
 the instructions will say that a lesson may name tools this session doesn't
 have, and to use only the tools it was given.
 
-When to search is session's: once a run starts, after the message is saved
-and before its first model call, and again on the first call after a
-compaction, which drops what search added. It comes after compaction, so
-results are never compacted straight away, and before the reminder. The
-step first asks the model for a task summary, one for both searches: the
-same request plus `TASK_SUMMARY_INSTRUCTION`, so its prefix is cached. The
-client sees `activity: "learning"` for the knowledge search and
-`"searching"` for tool search, then `"working"`, which session sends before
-each of the loop's own model calls. Each search gets what the view already
-holds (`searchedFor`: knowledge text and tool names) and returns only what's
-new, so nothing is added twice within a compaction window, and each item is
-added only when there's something new. The view is the record of what was
-added, so a compaction resets it to what the task needs then; compaction
-never keeps search results, which could otherwise grow past what it can
-bring down. Each result is bounded like one tool output: a knowledge item to
-`MAX_KNOWLEDGE_CHARS` and added tools to `MAX_ADDED_TOOLS_CHARS` of
+When to search is session's: once a run starts, after the message is saved and
+before its first model call, and again on the first call after a compaction,
+which drops what search added. It comes after compaction, so results are never
+compacted straight away, and before the reminder. The step first asks the
+model for a task summary, one for both searches: the same request plus
+`TASK_SUMMARY_INSTRUCTION`, so its prefix is cached. A task summary fails like
+a compaction's (no text, cut off, or a tool call) and ends the run before its
+first model call; falling back to the user's message as the query can come
+with real search. The client sees `activity: "learning"` for the knowledge
+search and `"searching"` for tool search, then `"working"`, which session
+sends before each of the loop's own model calls. Each search gets what the
+view already holds (`searchedFor`: knowledge text and tool names) and returns
+only what's new, so nothing is added twice within a compaction window, and
+each item is added only when there's something new. The view is the record of
+what was added, so a compaction resets it to what the task needs then;
+compaction never keeps search results, which could otherwise grow past what it
+can bring down. Each result is bounded like one tool output: a knowledge item
+to `MAX_KNOWLEDGE_CHARS` and added tools to `MAX_ADDED_TOOLS_CHARS` of
 definitions as the model reads them, both 50,000, so the view after a
 compaction stays near a quarter of the budget. A result over its limit is a
 bug in a search: it's logged and left out, and tool search never sees such a
@@ -372,12 +374,14 @@ supplies the inferred `Config` type. The planned tool validators will use
 Zod for incoming arguments. The existing JSON checks verify compatibility
 of declared types at compile time.
 
-Keep secrets out of YAML. The API key loader checks `PROTEGE_API_KEY` in the
-environment first, then the home folder's `.env`. Readiness checks for
-presence without contacting the provider. The installer creates that `.env`
-if it's missing, private to the user (`0600`), with a comment and an empty
-`PROTEGE_API_KEY=` for them to fill in; an empty value reads as no key, so
-readiness keeps reporting it. It never overwrites an existing `.env`.
+Keep secrets out of YAML. The API key loader checks `OPENAI_API_KEY`, the
+provider's usual name, in the environment first, then the home folder's
+`.env`. A key exported in the shell for other tools therefore wins over the one
+in `.env`. Readiness checks for presence without contacting the provider. The
+installer creates that `.env` if it's missing, private to the user (`0600`),
+with a comment and an empty `OPENAI_API_KEY=` for them to fill in; an empty
+value reads as no key, so readiness keeps reporting it. It never overwrites an
+existing `.env`.
 
 `loadEnvValues` holds that rule for any names: the environment first, then
 `.env`, a blank value counting as unset, and `.env` read only when the
@@ -497,7 +501,7 @@ The instructions in a session's `SessionPrompt` don't change within a Protege
 version, so they stay in the cached prefix; nothing that varies between runs,
 such as the date, goes there. They are a shared base plus a section for the
 session's kind. The base says what Protege is, how runs, modes, declined calls,
-the sandbox and Protege's developer messages work, and how to work. The kind's
+the sandbox and Protege's own messages work, and how to work. The kind's
 section says who the session works for. An interactive session can ask the
 user and submits plans for approval. A worker runs unattended, and its final
 reply is the record of the run. A sub-agent's task comes from another agent,
@@ -525,10 +529,15 @@ rewrites earlier history, which Anthropic's thinking blocks don't allow.
 
 A `compaction` happens when the estimate is over the provider's budget
 (OpenAI's: 200,000 tokens, under the 272K at which it bills a request at
-double the input rate). The summary call is the same
-request with `summaryInstruction` added and tools disabled, so it reuses the
-cached prefix; session reports it as `compacting`. An empty or cut-off summary
-is a `provider_error`, and any failure ends the run like a failed model call.
+double the input rate). The summary call is the same request with
+`summaryInstruction` added, tools and `tool_choice` unchanged, so it reuses the
+cached prefix; session reports it as `compacting`. Like Claude Code, opencode
+and Codex's remote compaction, it relies on the instruction ("Answer in text
+only; don't call any tools") rather than forbidding tools, which on Anthropic
+would miss the cache for the whole conversation. An empty or cut-off summary is
+a `provider_error`, and so, as in pi, is a reply that calls a tool, even with
+text: that text is likely a preamble, which nothing tells from a summary. Any
+failure ends the run like a failed model call.
 The compaction keeps only the latest user message, which `too_long` bounds.
 The summary was written with everything else in view, including outputs the
 model hadn't read yet, and keeping no calls means none loses its output. The
@@ -765,20 +774,26 @@ it can be sent back, and the session ID as `prompt_cache_key`. Items the model
 produced are replayed exactly as saved in `providerItem`; the adapter refuses
 one from another API. A tool output answers its call by the `call_id` in that
 call's native item, with any image as an `input_image` data URL. User messages
-are user messages, and text Protege wrote (reminders, summaries,
-stopped and knowledge items) goes as developer messages. Added tools go in
+are user messages, and text Protege wrote (reminders, stopped and knowledge
+items) goes as developer messages. A compaction's summary goes as a user
+message: the model wrote it, partly from tool outputs, so it gets no more
+authority than the conversation it replaced. Added tools go in
 an `additional_tools` input item where the `added_tools` item sits, not in
 `tools`: the provider caches the prefix, and `tools` comes before the
 conversation, so changing it would miss the cache for everything; tools in
 `additional_tools` are usable from that point on and everything before stays
 cached. `tools` is the session's own list, the same on every request. An
-`added_tools` item with no tools sends nothing. A summary call keeps
-the same tools, so its prefix stays cached, with `tool_choice: "none"` and the
-instruction last. A response maps `incomplete` to `output_limit` or
-`content_filtered`. Failures become `provider_unavailable` (429, 5xx, no
-connection, timeout, or a failed response the server blamed on itself),
+`added_tools` item with no tools sends nothing. A summary call is the same
+request with the instruction added last, so its prefix stays cached. It keeps
+`tool_choice: "auto"` like Anthropic's, which needs it for its cache; whether
+OpenAI's cache would notice `"none"` is undocumented and unverified. A response
+maps `incomplete` to `output_limit` or `content_filtered`. Failures become
+`provider_unavailable` (429, 5xx, no connection, timeout, or a failed response
+the server blamed on itself),
 `context_limit` (a 400 for context length) or `provider_error`; a cancel stays
-a cancel. The live smoke test runs only when `PROTEGE_API_KEY` is set.
+a cancel. The live smoke tests run only with `PROTEGE_SMOKE=1` and a key:
+many shells export `OPENAI_API_KEY` for other tools, and a test run shouldn't
+spend money unasked.
 
 `added_tools` is Protege's own item, not OpenAI's: each adapter renders it
 with its provider's append-only way of adding tools mid-conversation
@@ -820,7 +835,7 @@ server with a notice saying where to set it, such as "MCP server github
 didn't start: GITHUB_TOKEN isn't set. Put it in ~/.protege/.env after
 GITHUB_TOKEN=, or set it in your environment." A local server gets its variables
 on top of the SDK's default inherited set (`HOME`, `LOGNAME`, `PATH`,
-`SHELL`, `TERM`, `USER`), so `PROTEGE_API_KEY` never reaches one. It runs in
+`SHELL`, `TERM`, `USER`), so the API key never reaches one. It runs in
 Protege's working folder, the project folder for the CLI, as Codex and
 opencode default; a per-server folder can come later. Changes apply on the
 next start. There are no per-server tool lists and no `required` flag: the mode gates calls, and a failed server

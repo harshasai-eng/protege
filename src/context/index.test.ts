@@ -170,6 +170,15 @@ test("over the budget, the model summarizes and the compaction keeps only the la
   });
 });
 
+test("a summary reply that calls a tool is a provider error, even with text", async () => {
+  const toolCall = { kind: "tool_call" as const, content: { name: "read_file", arguments: "{}" }, providerItem: { api: "test", data: "" } };
+  const preamble = summaryModel({ items: [{ ...summaryReply.items[0]!, content: { text: "Let me check the files first." } }, toolCall], stopReason: "done" });
+
+  const failure = compactContext(request(overBudget), preamble.call, BUDGET);
+  await expect(failure).rejects.toBeInstanceOf(ProviderError);
+  await expect(failure).rejects.toMatchObject({ endReason: "provider_error" });
+});
+
 test("an empty or cut-off summary is a provider error, and nothing is compacted", async () => {
   const empty = summaryModel({ items: [], stopReason: "done" });
   const cut = summaryModel({ ...summaryReply, stopReason: "output_limit" });

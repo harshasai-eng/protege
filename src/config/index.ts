@@ -167,7 +167,7 @@ function readMcpServers(document: Document): Pick<Config, "mcpServers" | "mcpPro
 }
 
 /** The .env the installer leaves for the user's key. The value is empty, so it reads as no key until filled in. */
-const API_KEY_TEMPLATE = "# Your OpenAI API key, from platform.openai.com → API keys\nPROTEGE_API_KEY=\n";
+const API_KEY_TEMPLATE = "# Your OpenAI API key, from platform.openai.com → API keys\nOPENAI_API_KEY=\n";
 
 /** Creates the home's .env with an empty key, private to the user. Never touches one that exists */
 export async function prepareApiKeyFile(home: string): Promise<void> {
@@ -197,13 +197,13 @@ async function writeIfMissing(path: string, contents: string, mode: number): Pro
 
 /** Environment takes precedence over .env. Checks presence only. */
 export async function loadApiKey(home: string): Promise<LoadResult<string>> {
-  const values = await loadEnvValues(home, ["PROTEGE_API_KEY"]);
+  const values = await loadEnvValues(home, ["OPENAI_API_KEY"]);
 
   if (!values.ok) {
     return values;
   }
 
-  const key = values.value.get("PROTEGE_API_KEY");
+  const key = values.value.get("OPENAI_API_KEY");
 
   if (key) {
     return { ok: true, value: key };
@@ -211,7 +211,7 @@ export async function loadApiKey(home: string): Promise<LoadResult<string>> {
 
   return {
     ok: false,
-    problem: `No API key yet. Put yours in ${join(home, ".env")} after PROTEGE_API_KEY=, or set PROTEGE_API_KEY in your environment.`,
+    problem: `No API key yet. Put yours in ${join(home, ".env")} after OPENAI_API_KEY=, or set OPENAI_API_KEY in your environment.`,
   };
 }
 

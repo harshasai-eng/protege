@@ -48,7 +48,7 @@ describe("the request", () => {
     });
   });
 
-  test("replays the model's items, answers calls by call_id, and sends Protege's text as developer messages", () => {
+  test("replays the model's items, answers calls by call_id, sends Protege's text as developer messages and a summary as the user's", () => {
     const image = { mediaType: "image/png", data: "iVBORw0KGgo=" };
     const body = buildRequestBody(
       request([
@@ -74,15 +74,16 @@ describe("the request", () => {
           { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=", detail: "auto" },
         ],
       },
-      { role: "developer", content: "So far…" },
+      { role: "user", content: "So far…" },
     ]);
   });
 
-  test("for a summary, keeps the same tools but forbids calling them, and asks last", () => {
-    const body = buildRequestBody(request([item(1, { kind: "user", content: { text: "Hi" }, metadata: null })], "Summarize."));
+  test("for a summary, sends the same request, tool choice included, and asks last", () => {
+    const view = [item(1, { kind: "user", content: { text: "Hi" }, metadata: null })];
+    const body = buildRequestBody(request(view, "Summarize."));
 
     expect(body.tools).toHaveLength(1);
-    expect(body.tool_choice).toBe("none");
+    expect(body.tool_choice).toBe(buildRequestBody(request(view)).tool_choice);
     expect(body.input).toEqual([
       { role: "user", content: "Hi" },
       { role: "developer", content: "Summarize." },
@@ -233,8 +234,9 @@ function saved(reply: ModelResponseItem): ItemBody {
   }
 }
 
-// Real calls cost tokens, so these run only when a key is set: PROTEGE_API_KEY=… npx vitest run src/provider
-const apiKey = process.env["PROTEGE_API_KEY"];
+// Real calls cost tokens, so these run only when asked for, with a key: PROTEGE_SMOKE=1 OPENAI_API_KEY=… npx vitest
+// run src/provider. A key alone isn't enough, since many shells export OPENAI_API_KEY for other tools.
+const apiKey = process.env["PROTEGE_SMOKE"] === "1" ? process.env["OPENAI_API_KEY"] : undefined;
 
 test.skipIf(!apiKey)("smoke: a tool call round trip works statelessly against the real API", { timeout: 300_000 }, async () => {
   const attempt = createOpenAIAttempt(apiKey ?? "");

@@ -269,7 +269,7 @@ describe("loadApiKey", () => {
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "protege-"));
-    vi.stubEnv("PROTEGE_API_KEY", undefined);
+    vi.stubEnv("OPENAI_API_KEY", undefined);
   });
 
   afterEach(async () => {
@@ -278,7 +278,7 @@ describe("loadApiKey", () => {
   });
 
   test("loads the key from the environment", async () => {
-    vi.stubEnv("PROTEGE_API_KEY", "environment-key");
+    vi.stubEnv("OPENAI_API_KEY", "environment-key");
 
     const result = await loadApiKey(home);
 
@@ -286,7 +286,7 @@ describe("loadApiKey", () => {
   });
 
   test("loads the key from .env", async () => {
-    await writeFile(join(home, ".env"), "PROTEGE_API_KEY=file-key");
+    await writeFile(join(home, ".env"), "OPENAI_API_KEY=file-key");
 
     const result = await loadApiKey(home);
 
@@ -294,8 +294,8 @@ describe("loadApiKey", () => {
   });
 
   test("prefers the environment over .env", async () => {
-    vi.stubEnv("PROTEGE_API_KEY", "environment-key");
-    await writeFile(join(home, ".env"), "PROTEGE_API_KEY=file-key");
+    vi.stubEnv("OPENAI_API_KEY", "environment-key");
+    await writeFile(join(home, ".env"), "OPENAI_API_KEY=file-key");
 
     const result = await loadApiKey(home);
 
@@ -303,8 +303,8 @@ describe("loadApiKey", () => {
   });
 
   test("falls back to .env when the environment key is blank", async () => {
-    vi.stubEnv("PROTEGE_API_KEY", "   ");
-    await writeFile(join(home, ".env"), "PROTEGE_API_KEY=file-key");
+    vi.stubEnv("OPENAI_API_KEY", "   ");
+    await writeFile(join(home, ".env"), "OPENAI_API_KEY=file-key");
 
     const result = await loadApiKey(home);
 
@@ -316,7 +316,7 @@ describe("loadApiKey", () => {
 
     expect(result).toMatchObject({
       ok: false,
-      problem: expect.stringContaining("PROTEGE_API_KEY"),
+      problem: expect.stringContaining("OPENAI_API_KEY"),
     });
   });
 
@@ -327,13 +327,13 @@ describe("loadApiKey", () => {
     expect((await stat(path)).mode & 0o777).toBe(0o600);
     expect(await loadApiKey(home)).toEqual({
       ok: false,
-      problem: `No API key yet. Put yours in ${path} after PROTEGE_API_KEY=, or set PROTEGE_API_KEY in your environment.`,
+      problem: `No API key yet. Put yours in ${path} after OPENAI_API_KEY=, or set OPENAI_API_KEY in your environment.`,
     });
 
-    await writeFile(path, "PROTEGE_API_KEY=file-key\n");
+    await writeFile(path, "OPENAI_API_KEY=file-key\n");
     await prepareApiKeyFile(home);
 
-    expect(await readFile(path, "utf8")).toBe("PROTEGE_API_KEY=file-key\n");
+    expect(await readFile(path, "utf8")).toBe("OPENAI_API_KEY=file-key\n");
     expect(await loadApiKey(home)).toEqual({ ok: true, value: "file-key" });
   });
 
@@ -344,7 +344,7 @@ describe("loadApiKey", () => {
 
     expect(result).toMatchObject({
       ok: false,
-      problem: expect.stringContaining("PROTEGE_API_KEY"),
+      problem: expect.stringContaining("OPENAI_API_KEY"),
     });
   });
 });
