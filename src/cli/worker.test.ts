@@ -88,17 +88,13 @@ test("a run that stops says why and exits 1, still passing on what it replied", 
   expect(out.replies).toEqual(["Partway."]);
 });
 
-test("a domain that doesn't exist names the ones that do, and starts nothing", async () => {
+test("a domain that doesn't exist points to where the domains are, without listing them, and starts nothing", async () => {
   const engine = fakeEngine({ createSession: noDomain() });
   const out = output();
 
   expect(await runWorker(engine, { ...args, domain: "Finanse" }, "/books", out, new AbortController().signal)).toBe(1);
-  expect(out.lines).toEqual(["There's no domain named Finanse. The domains are: Finance, Hiring."]);
-
-  const empty = fakeEngine({ createSession: noDomain(), listDomains: vi.fn(async () => []) });
-  const first = output();
-  expect(await runWorker(empty, args, "/books", first, new AbortController().signal)).toBe(1);
-  expect(first.lines).toEqual(["There's no domain named Finance, and none yet: create one by running protege."]);
+  expect(out.lines).toEqual(["There's no domain named Finanse. Run protege to see your domains or create one."]);
+  expect(engine.listDomains).not.toHaveBeenCalled();
 });
 
 test("another refusal while starting, such as a busy database, isn't taken for a missing domain", async () => {

@@ -436,11 +436,11 @@ describe.runIf(existsSync(paths.runtime))(
         });
       }, 20000);
 
-      test("returns at most 200 matches and marks the rest", async () => {
+      test("returns at most 100 matches and marks the rest", async () => {
         await makeFiles({ "log.txt": "match\n".repeat(250) });
         const result = await search("match");
 
-        expect(result.ok && result.value.matches.length).toBe(200);
+        expect(result.ok && result.value.matches.length).toBe(100);
         expect(result).toMatchObject({ ok: true, value: { truncated: true, warning: null } });
       }, 10000);
 
@@ -448,7 +448,7 @@ describe.runIf(existsSync(paths.runtime))(
         await makeFiles({ "data.min.js": `x${"a".repeat(2000)}` });
         const result = await search("x");
 
-        expect(result.ok && result.value.matches[0]?.text).toBe(`x${"a".repeat(499)}…`);
+        expect(result.ok && result.value.matches[0]?.text).toBe(`x${"a".repeat(199)}…`);
       }, 10000);
 
       test("reports bad patterns and paths", async () => {
@@ -529,13 +529,13 @@ describe.runIf(existsSync(paths.runtime))(
         expect(await find("*")).toMatchObject({ ok: true, value: { paths: ["app.log", "report.txt"] } });
       }, 20000);
 
-      test("returns at most 1000 paths and marks the rest", async () => {
+      test("returns at most 300 paths and marks the rest", async () => {
         await makeFiles(
-          Object.fromEntries(Array.from({ length: 1001 }, (_, index) => [`f${index}.txt`, ""])),
+          Object.fromEntries(Array.from({ length: 301 }, (_, index) => [`f${index}.txt`, ""])),
         );
         const result = await find("*.txt");
 
-        expect(result.ok && result.value.paths.length).toBe(1000);
+        expect(result.ok && result.value.paths.length).toBe(300);
         expect(result).toMatchObject({ ok: true, value: { truncated: true, warning: null } });
       }, 20000);
 

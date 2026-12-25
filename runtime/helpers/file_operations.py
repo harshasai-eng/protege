@@ -21,9 +21,11 @@ PNG_MODES = {"RGB", "RGBA", "L", "LA", "P"}
 
 # The helper ships in the same runtime as ripgrep.
 RIPGREP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "rg")
-MAX_MATCHES = 200
-MAX_FILES = 1000
-MAX_LINE_CHARS = 500
+# Small enough that a full result, with its truncation note, stays under capToolOutput's limit, which refuses
+# a search output whole rather than cutting it.
+MAX_MATCHES = 100
+MAX_FILES = 300
+MAX_LINE_CHARS = 200
 MAX_WARNING_BYTES = 4096
 # A resource guard, not a context limit: capToolOutput decides what the model sees.
 MAX_READ_BYTES = 1024 * 1024

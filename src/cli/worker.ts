@@ -37,12 +37,8 @@ export async function runWorker(
     session = await engine.createSession({ domain: args.domain, workspaceId, kind: "worker" });
   } catch (error) {
     if (!(error instanceof ApiError && error.code === "not_found")) throw error;
-    const names = (await engine.listDomains()).map((domain) => domain.name);
-    output.progress(
-      names.length > 0
-        ? `There's no domain named ${args.domain}. The domains are: ${names.join(", ")}.`
-        : `There's no domain named ${args.domain}, and none yet: create one by running protege.`,
-    );
+    // Not the list itself, which can run to hundreds: protege shows it, filterable.
+    output.progress(`There's no domain named ${args.domain}. Run protege to see your domains or create one.`);
     return 1;
   }
 

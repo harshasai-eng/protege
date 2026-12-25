@@ -181,8 +181,13 @@ referenced by hash; only storage and context would change.
 skip hidden files and anything in `.gitignore` or `.ignore`, even outside a
 git repository. A glob is an rg override: it can include an ignored file it
 matches. A trailing `!.*` glob keeps hidden files out regardless. Every
-protected name is hidden, so searches avoid sandbox denials. `grep` returns at most 200 matching lines, each trimmed to 500
-characters, and `glob` at most 1,000 paths. Both tools set `truncated` when they reach their result cap and find another match.
+protected name is hidden, so searches avoid sandbox denials. `grep` returns
+at most 100 matching lines, each trimmed to 200 characters, and `glob` at most
+300 paths: small enough that a full result and its truncation note fit under
+`capToolOutput`'s limit, which refuses a search output whole. With 200 lines
+of 500 characters and 1,000 paths, a large project got only "over the limit".
+Both tools set `truncated` when they reach their result cap and find another
+match.
 They keep the results found so far and return the first 4 KiB of ripgrep's
 diagnostic in `warning`, or null on a clean search. A silent failure reports
 the exit code. Invalid patterns return an error.
@@ -1325,8 +1330,9 @@ handed over before exiting, since exiting drops what's still queued for a
 pipe, which cut Claude Code's piped output at 64 KB. It exits 0 when the run
 completed and 1 for anything else: a stopped run, saying why, a refusal, with
 its message, or no such domain. The domain must exist, since a typo shouldn't
-make a new one and knowledge is kept by domain; a wrong one lists those that
-do. Ctrl-C and SIGTERM, which schedulers send to stop a job, both cancel the
+make a new one and knowledge is kept by domain; a wrong one says to run
+`protege`, whose welcome screen lists them filterably, rather than listing
+what could be hundreds. Ctrl-C and SIGTERM, which schedulers send to stop a job, both cancel the
 run, as opencode and Codex treat them, so it saves its end as any cancelled
 run does, and a second signal quits. A stop while the session starts runs
 nothing. The task is one argument for now;

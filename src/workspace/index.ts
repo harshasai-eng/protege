@@ -50,9 +50,9 @@ export interface Workspace {
   editFile(options: EditFileOptions): Promise<FileResult<null>>;
   /** Returns the image upright, at most 2048 px on its long edge, as PNG or JPEG without metadata. */
   viewImage(options: ViewImageOptions): Promise<FileResult<ImageContent>>;
-  /** Up to 200 lines matching a regex, sorted by path. Skips hidden and .gitignore'd files. */
+  /** Up to 100 lines matching a regex, sorted by path. Skips hidden and .gitignore'd files. */
   searchFiles(options: SearchFilesOptions): Promise<FileResult<SearchMatches>>;
-  /** Up to 1000 paths matching a glob, sorted. Skips hidden and .gitignore'd files. */
+  /** Up to 300 paths matching a glob, sorted. Skips hidden and .gitignore'd files. */
   findFiles(options: FindFilesOptions): Promise<FileResult<FoundFiles>>;
   /** Cancel the entire process group. Refuse to start if required restrictions are unavailable. */
   runCommand(options: CommandOptions): Promise<CommandResult>;
