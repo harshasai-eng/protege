@@ -3,7 +3,7 @@ import { Box, Text, useApp, useInput, useWindowSize } from "ink";
 import { useEffect, useState } from "react";
 import { ApiError, type Domain, type Engine, type Session, type SessionSummary } from "../api/index.ts";
 import { homeRelative, sessionRows } from "./format.ts";
-import { Header } from "./header.tsx";
+import { Header, HEADER_GAP } from "./header.tsx";
 import { ListPicker } from "./list-picker.tsx";
 
 type Step =
@@ -18,13 +18,17 @@ type Step =
 const NEW = "new";
 
 const LIST_ROWS = 8;
-/** Rows for everything but the list: the header, heading, "New", more lines, hint, an error, the gaps, and one spare. */
-const OTHER_ROWS = 15;
+/** Rows for everything but the list and the gap under the header: the header, heading, "New", more lines, hint, an
+ *  error, and one spare. */
+const OTHER_ROWS = 12;
 
-/** How many list rows fit: up to 8. Ink clears the whole window when the live area fills it, so this screen
- *  always stays at least a row shorter. */
-export function listSize(rows: number): number {
-  return Math.max(1, Math.min(LIST_ROWS, rows - OTHER_ROWS));
+/** The gap under the header and how many list rows fit: up to 8. A short window gives up the gap first, down to one
+ *  line, then list rows. Ink clears the whole window when the live area fills it, so this screen always stays at
+ *  least a row shorter. */
+export function fitWelcome(rows: number): { gap: number; size: number } {
+  const room = rows - OTHER_ROWS;
+  const gap = Math.max(1, Math.min(HEADER_GAP, room - LIST_ROWS));
+  return { gap, size: Math.max(1, Math.min(LIST_ROWS, room - gap)) };
 }
 
 type WelcomeProps = {
@@ -41,7 +45,7 @@ export function Welcome({ engine, workspaceId, animate, onOpen }: WelcomeProps) 
   const [step, setStep] = useState<Step>({ kind: "loading" });
   const [error, setError] = useState<string | null>(null);
 
-  const size = listSize(rows);
+  const { gap, size } = fitWelcome(rows);
 
   // Anything this screen can't explain ends Protege; main prints it.
   function fail(cause: unknown) {
@@ -108,10 +112,10 @@ export function Welcome({ engine, workspaceId, animate, onOpen }: WelcomeProps) 
   });
 
   return (
-    <Box flexDirection="column" marginTop={1}>
-      <Header columns={columns} animate={animate} />
+    <Box flexDirection="column">
+      <Header folder={homeRelative(workspaceId)} columns={columns} animate={animate} />
       {step.kind !== "loading" && (
-        <Box flexDirection="column" marginTop={2}>
+        <Box flexDirection="column" marginTop={gap}>
           {stepView(step)}
           {error !== null && <Text color="yellow">{error}</Text>}
         </Box>
@@ -125,12 +129,7 @@ export function Welcome({ engine, workspaceId, animate, onOpen }: WelcomeProps) 
         return (
           <ListPicker
             key="sessions"
-            heading={
-              <>
-                <Text dimColor>Open sessions in </Text>
-                {homeRelative(workspaceId)}
-              </>
-            }
+            heading={<Text dimColor>Open sessions</Text>}
             pinned={{ key: NEW, label: "New session" }}
             rows={sessionRows(step.sessions, columns)}
             noun="sessions"

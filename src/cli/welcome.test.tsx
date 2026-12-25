@@ -2,7 +2,7 @@ import { render } from "ink-testing-library";
 import { expect, test, vi } from "vitest";
 import { ApiError, type Engine, type Session } from "../api/index.ts";
 import { keys, press, settle } from "./keys.ts";
-import { listSize, Welcome } from "./welcome.tsx";
+import { fitWelcome, Welcome } from "./welcome.tsx";
 
 const opened = { info: { id: "s1" } } as Session;
 const summary = { id: "s0", title: "Close the March books", domain: "Finance", lastActiveAt: "2026-12-19T17:39:00" };
@@ -51,7 +51,7 @@ test("Esc on the domains goes back to the sessions", async () => {
   await shows("Choose a domain");
   await press(stdin, keys.escape);
 
-  await shows("Open sessions in /work");
+  await shows("Open sessions");
 });
 
 test("choosing a domain starts an interactive session there", async () => {
@@ -139,7 +139,7 @@ test("a session open elsewhere is explained, and the list is shown again", async
   await press(stdin, keys.down, keys.enter);
 
   await shows("That session is open somewhere else");
-  await shows("Open sessions in /work");
+  await shows("Open sessions");
   await vi.waitFor(() => expect(engine.listSessions).toHaveBeenCalledTimes(2));
 });
 
@@ -157,9 +157,10 @@ test("on first launch it explains domains and asks for one, with nowhere to go b
   await vi.waitFor(() => expect(engine.createDomain).toHaveBeenCalledWith("Tax"));
 });
 
-test("the list shrinks to fit a short window, and never disappears", () => {
-  expect(listSize(50)).toBe(8);
-  expect(listSize(24)).toBe(8);
-  expect(listSize(20)).toBe(5);
-  expect(listSize(5)).toBe(1);
+test("a short window gives up the gap under the header, then list rows, and never the whole list", () => {
+  expect(fitWelcome(50)).toEqual({ gap: 2, size: 8 });
+  expect(fitWelcome(24)).toEqual({ gap: 2, size: 8 });
+  expect(fitWelcome(21)).toEqual({ gap: 1, size: 8 });
+  expect(fitWelcome(18)).toEqual({ gap: 1, size: 5 });
+  expect(fitWelcome(5)).toEqual({ gap: 1, size: 1 });
 });

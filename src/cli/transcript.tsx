@@ -1,21 +1,23 @@
 import { Box, Text } from "ink";
 import type { Entry } from "./chat-state.ts";
 import { nameLines, OUTPUT_LINES, preview } from "./format.ts";
-import { Header } from "./header.tsx";
+import { Header, HEADER_GAP } from "./header.tsx";
 import { toTerminal } from "./markdown.ts";
 
 /** One finished entry. `spaced` puts a blank line before it; consecutive tool calls stay together. */
-export function EntryView({ entry, spaced, columns, band }: { entry: Entry; spaced: boolean; columns: number; band?: string }) {
-  return <Box marginTop={spaced ? 1 : 0}>{content(entry, columns, band)}</Box>;
+export function EntryView(props: { entry: Entry; spaced: boolean; folder: string; columns: number; band?: string }) {
+  const { entry, spaced, folder, columns, band } = props;
+  return <Box marginTop={spaced ? 1 : 0}>{content(entry, folder, columns, band)}</Box>;
 }
 
-function content(entry: Entry, columns: number, band?: string) {
+function content(entry: Entry, folder: string, columns: number, band?: string) {
   switch (entry.kind) {
     case "header":
       // The welcome screen's, in the same place, so opening a session moves nothing.
       return (
-        <Box marginTop={1}>
-          <Header columns={columns} animate={false} />
+        // Whatever comes next, an entry or the input, adds the gap's last line.
+        <Box marginBottom={HEADER_GAP - 1}>
+          <Header folder={folder} columns={columns} animate={false} />
         </Box>
       );
     case "earlier":

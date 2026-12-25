@@ -135,7 +135,9 @@ export function Chat({ session, folder, band }: { session: Session; folder: stri
   return (
     <>
       <Static items={state.entries}>
-        {(entry, index) => <EntryView key={entry.key} entry={entry} spaced={isSpaced(state.entries, index)} columns={columns} band={band} />}
+        {(entry, index) => (
+          <EntryView key={entry.key} entry={entry} spaced={isSpaced(state.entries, index)} folder={folder} columns={columns} band={band} />
+        )}
       </Static>
       <Box flexDirection="column" marginTop={1} marginBottom={aboveInput ? 1 : 0} rowGap={1}>
         {state.calls.length > 0 && (

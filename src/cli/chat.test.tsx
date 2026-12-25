@@ -3,7 +3,7 @@ import { useEffect, type ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { ApiError, type RunEvent, type Session, type SessionInfo } from "../api/index.ts";
 import { Chat, EXIT_WARNING_MS, Footer } from "./chat.tsx";
-import { NAME, TAGLINE } from "./header.tsx";
+import { TAGLINE } from "./header.tsx";
 import { keys, press, settle } from "./keys.ts";
 
 afterEach(() => {
@@ -80,8 +80,9 @@ test("a resumed session shows the header, its last run with the earlier count, a
   });
   const { screenText, lastFrame } = await chat(fake);
 
-  expect(screenText()).toContain(NAME[0]);
   expect(screenText()).toContain(TAGLINE);
+  // The folder ends the header; then the same two blank lines as on the welcome screen.
+  expect(screenText()).toMatch(/~\/books\n\s*\n\s*\n\(1 earlier message\)/);
   expect(lastFrame()).toContain("Finance · ~/books");
   expect(screenText()).toContain("(1 earlier message)");
   expect(screenText()).toContain("› Draft the entries");

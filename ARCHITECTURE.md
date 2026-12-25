@@ -1272,10 +1272,15 @@ Nothing takes over the window: everything prints below the shell prompt and
 scrolls with the terminal. Ink clears the window when its live area fills it,
 so the welcome screen always stays at least a row shorter.
 
-- **Welcome.** The header, then a list. The header (`header.tsx`) is a pair
-  of wings, PROTEGE and the tagline, drawn in braille and saved as text. The
-  wings open once on launch, a feather at a time. A narrow window loses the
-  wings, then the drawn name. You always choose the session and, for a new
+- **Welcome.** The header, then a list. The header (`header.tsx`) is a small
+  bird beside three lines: the name, the tagline and the folder. The bird
+  (`bird.tsx`) is drawn in pixels, two to a character, in the terminal's own
+  colors. A solid character has its color behind it too, which fills the gap
+  some terminals leave between rows. On launch it opens its wings, lifts off
+  for two beats, lands and blinks, once; it lifts into the header's blank
+  first line, so nothing else moves. A narrow window loses the bird. Two
+  blank lines follow the header, here and in the chat; a short window gives
+  those up before list rows. You always choose the session and, for a new
   one, the domain. Sessions start on "New session"; with none open it goes
   straight to domains. Domains start on the most recent, so reusing a domain
   is the easy path. A new domain is named in place, which is also where a
@@ -1300,7 +1305,7 @@ so the welcome screen always stays at least a row shorter.
   tool calls still running (`●`), unfinished tasks, then the spinner (braille
   wings, the activity's word shimmering in cyan, elapsed time) or a request,
   then the input and a footer with the mode (Auto in yellow, Plan in cyan),
-  the domain and the folder, since the header scrolls away and names neither;
+  the domain and the folder, since the header scrolls away;
   short of room, the folder goes first. `chat-state.ts` turns each run event
   into state, a pure reducer that is tested on its own. Enter during a run
   waits and keeps the draft. Esc or Ctrl-C stops a run; Ctrl-C again while it
