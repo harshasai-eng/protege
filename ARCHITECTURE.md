@@ -1313,6 +1313,28 @@ welcome screen until a session opens, then the chat. The welcome screen is in
 Ink's live area, so the switch erases it, and the chat prints the same header
 in the same place.
 
+`protege setup` and `protege worker` run before any of that, without Ink.
+`protege worker --domain <name> "<task>"` (`worker.ts`) runs one worker
+session in this folder and ends, so it can run from a script or a scheduled
+job: `cron`, `launchd` or a systemd timer, which stay outside Protege until a
+scheduler of its own is needed. It needs no terminal. Each finished tool call
+(`✓` or `✗` and its title), the notices and anything that holds the run up,
+such as compacting, go to stderr; the run's last reply goes to stdout, so
+`protege worker … > report.md` keeps only the result; it waits for that to be
+handed over before exiting, since exiting drops what's still queued for a
+pipe, which cut Claude Code's piped output at 64 KB. It exits 0 when the run
+completed and 1 for anything else: a stopped run, saying why, a refusal, with
+its message, or no such domain. The domain must exist, since a typo shouldn't
+make a new one and knowledge is kept by domain; a wrong one lists those that
+do. Ctrl-C and SIGTERM, which schedulers send to stop a job, both cancel the
+run, as opencode and Codex treat them, so it saves its end as any cancelled
+run does, and a second signal quits. A stop while the session starts runs
+nothing. The task is one argument for now;
+reading a longer one from a file or stdin can come when a recurring task
+outgrows a line. It's the shape of `codex exec` and `claude -p`. It needs no
+change to the API: a worker is `createSession({ kind: "worker" })` and one
+`run`.
+
 Nothing takes over the window: everything prints below the shell prompt and
 scrolls with the terminal. Ink clears the window when its live area fills it,
 so the welcome screen always stays at least a row shorter.

@@ -3,6 +3,7 @@ import { styleText } from "node:util";
 import { ApiError, createEngine, setUp, type Engine } from "../api/index.ts";
 import { App } from "./app.tsx";
 import { messageBand } from "./background.ts";
+import { parseWorkerArgs, runWorker, WORKER_USAGE } from "./worker.ts";
 
 const [command, ...rest] = process.argv.slice(2);
 
@@ -14,8 +15,39 @@ if (command === "setup" && rest.length === 0) {
   process.exit(readiness.ready ? 0 : 3);
 }
 
+if (command === "worker") {
+  const args = parseWorkerArgs(rest);
+  if (!args) {
+    console.error(WORKER_USAGE);
+    process.exit(2);
+  }
+
+  const worker = await startEngine();
+  // Ctrl-C and a scheduler's SIGTERM both cancel the run, which then saves its end; a second signal quits.
+  const stop = new AbortController();
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => stop.abort());
+  const output = { progress: (line: string) => console.error(line), reply: (text: string) => console.log(text) };
+  let code = 1;
+
+  try {
+    code = await runWorker(worker, args, process.cwd(), output, stop.signal);
+  } catch (error) {
+    // As in the chat: a refusal the engine explains ends the worker with its message.
+    if (!(error instanceof ApiError)) {
+      await worker.disconnect();
+      throw error;
+    }
+    console.error(styleText("yellow", error.message));
+  }
+
+  await worker.disconnect();
+  // Exiting drops what's still queued for a pipe, so wait until the reply has been handed over.
+  await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+  process.exit(code);
+}
+
 if (command !== undefined) {
-  console.error("Usage: protege [setup]");
+  console.error(`Usage: protege [setup]\n       ${WORKER_USAGE.replace("Usage: ", "")}`);
   process.exit(2);
 }
 

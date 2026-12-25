@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import type { Mode, RunStopReason, SessionSummary } from "../api/index.ts";
+import type { Mode, RunActivity, RunStopReason, SessionSummary } from "../api/index.ts";
 import type { ListRow } from "./list-picker.tsx";
 
 /** Where a list's visible window starts once `selected` moves: it scrolls only as far as needed to keep
@@ -97,6 +97,15 @@ export function modeName(mode: Mode): string {
 export function modeColor(mode: Mode): "yellow" | "cyan" | undefined {
   return mode === "auto" ? "yellow" : mode === "plan" ? "cyan" : undefined;
 }
+
+/** What Protege is doing, as the spinner and a worker's progress say it. */
+export const ACTIVITY_WORDS: Record<RunActivity, string> = {
+  working: "Working…",
+  learning: "Learning…",
+  searching: "Searching…",
+  compacting: "Compacting…",
+  retrying: "Retrying…",
+};
 
 export const STOP_REASONS: Record<RunStopReason, string> = {
   cancelled: "you cancelled the run",

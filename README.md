@@ -19,6 +19,15 @@ new version needs it. To uninstall, delete `~/.local/share/protege` and `~/.loca
 
 Run `protege` in the folder you want it to work in.
 
+To run a task unattended, such as from a script or a scheduled job, name the domain it belongs to:
+
+```
+protege worker --domain Finance "Reconcile the March bank feed and list anything that doesn't match"
+```
+
+It works in the current folder, prints its progress to stderr and its final reply to stdout, and exits 0 when the
+task completed.
+
 ## Develop
 
 ```
