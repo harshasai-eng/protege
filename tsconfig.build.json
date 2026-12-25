@@ -7,5 +7,5 @@
     "sourceMap": true
   },
   "include": ["src"],
-  "exclude": ["**/*.test.ts", "**/*.test.tsx", "src/mcp/local-test-server.ts", "src/mcp/remote-test-server.ts", "src/cli/keys.ts"]
+  "exclude": ["**/*.test.ts", "**/*.test.tsx", "src/mcp/local-test-server.ts", "src/mcp/remote-test-server.ts", "src/cli/keys.ts", "src/cli/index.ts"]
 }

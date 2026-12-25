@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   developmentPaths,
   homeFolder,
+  installPaths,
   loadApiKey,
   loadConfig,
   loadEnvValues,
@@ -24,6 +25,22 @@ test("development keeps the app and runtime in the repo, and the home where home
     });
   } finally {
     vi.unstubAllEnvs();
+  }
+});
+
+test("a bundle, marked by bundle.json, is the app with the runtime beside it; the repo uses .local/", async () => {
+  const bundle = await mkdtemp(join(tmpdir(), "protege-bundle-"));
+  vi.stubEnv("PROTEGE_HOME", "/other-home");
+  try {
+    // The repo has runtime/ and dist/ too, so only the marker may decide.
+    expect(installPaths()).toEqual(developmentPaths());
+    expect(installPaths(bundle)).toEqual(developmentPaths());
+
+    await writeFile(join(bundle, "bundle.json"), "{}");
+    expect(installPaths(bundle)).toEqual({ app: bundle, runtime: resolve(bundle, "../runtime"), home: "/other-home" });
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(bundle, { recursive: true, force: true });
   }
 });
 

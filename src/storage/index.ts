@@ -21,7 +21,7 @@ const MIGRATIONS_TABLE = "__drizzle_migrations";
 
 const NEWER_DATABASE = "The database was made by a newer Protege. Update Protege.";
 
-const RUN_INSTALLER = "Run npm run installer.";
+const RUN_SETUP = "Run protege setup.";
 
 /** A problem line if the home folder is missing or not private (Mac and Linux); none = fine */
 export async function checkHome(home: string): Promise<string | null> {
@@ -31,17 +31,17 @@ export async function checkHome(home: string): Promise<string | null> {
     const info = await stat(home);
 
     if (!info.isDirectory()) {
-      return `${home} isn't a folder. Move it aside, then ${RUN_INSTALLER.toLowerCase()}`;
+      return `${home} isn't a folder. Move it aside, then ${RUN_SETUP.toLowerCase()}`;
     }
 
     mode = info.mode;
   } catch {
-    return `The home folder ${home} is missing. ${RUN_INSTALLER}`;
+    return `The home folder ${home} is missing. ${RUN_SETUP}`;
   }
 
   // Sessions and the API key live here, so only the owner may read it. Windows has no such bits.
   if (process.platform !== "win32" && (mode & 0o077) !== 0) {
-    return `The home folder ${home} can be read by other users. ${RUN_INSTALLER}`;
+    return `The home folder ${home} can be read by other users. ${RUN_SETUP}`;
   }
 
   return null;
@@ -63,7 +63,7 @@ export async function checkDatabase(home: string): Promise<string | null> {
   const path = join(home, DATABASE_FILE);
 
   if (!existsSync(path)) {
-    return `The database is missing. ${RUN_INSTALLER}`;
+    return `The database is missing. ${RUN_SETUP}`;
   }
 
   let counts: MigrationCounts;
@@ -86,7 +86,7 @@ export async function checkDatabase(home: string): Promise<string | null> {
   }
 
   if (counts.applied < counts.known) {
-    return `The database needs updating. ${RUN_INSTALLER}`;
+    return `The database needs updating. ${RUN_SETUP}`;
   }
 
   return null;

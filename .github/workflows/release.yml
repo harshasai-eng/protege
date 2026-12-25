@@ -1,0 +1,70 @@
+name: Release
+# A v* tag builds a bundle per platform, tests each by installing it, then publishes them with install.sh. Running
+# it by hand (workflow_dispatch) builds and tests without publishing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+# Only the publish job writes.
+permissions:
+  contents: read
+jobs:
+  bundle:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.11.2"
+      # As in CI: the Linux sandbox needs bubblewrap and socat, and Ubuntu 24.04 stops bubblewrap until this is off.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: npm ci
+      - run: npm run build:runtime
+      - run: npm run bundle
+      # Installs the bundle as a user would, into a fresh home, and runs its setup, which ends with one real
+      # sandboxed command on Linux. The key only has to be there: readiness makes no network call.
+      - name: Install the bundle and run its setup
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+          PROTEGE_BUNDLE="$(ls dist/protege-*.tar.gz)" sh install.sh
+          OPENAI_API_KEY=smoke "$HOME/.local/bin/protege" setup
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundle-${{ matrix.os }}
+          path: dist/protege-*.tar.gz
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: bundle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check the tag matches package.json
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME isn't v$version"; exit 1; }
+      - uses: actions/download-artifact@v8
+        with:
+          path: bundles
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd bundles
+          sha256sum protege-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Protege ${GITHUB_REF_NAME#v}" \
+            protege-*.tar.gz SHA256SUMS ../install.sh

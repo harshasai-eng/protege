@@ -1,8 +1,23 @@
 import { render } from "ink";
 import { styleText } from "node:util";
-import { ApiError, createEngine, type Engine } from "../api/index.ts";
+import { ApiError, createEngine, setUp, type Engine } from "../api/index.ts";
 import { App } from "./app.tsx";
 import { messageBand } from "./background.ts";
+
+const [command, ...rest] = process.argv.slice(2);
+
+if (command === "setup" && rest.length === 0) {
+  const readiness = await setUp();
+  const problems = readiness.ready ? [] : readiness.problems.map((problem) => `- ${problem}`);
+  console.log(readiness.ready ? "Protege is ready." : ["Protege isn't ready yet:", ...problems].join("\n"));
+  // 1 is Node's own code for a crash, so install.sh can tell "not ready" from "didn't run".
+  process.exit(readiness.ready ? 0 : 3);
+}
+
+if (command !== undefined) {
+  console.error("Usage: protege [setup]");
+  process.exit(2);
+}
 
 // Readiness comes first, as plain text, so its problems print even without a terminal.
 const engine = await startEngine();

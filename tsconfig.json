@@ -23,5 +23,5 @@
     "forceConsistentCasingInFileNames": true,
     "noEmit": true
   },
-  "include": ["src", "installer", "runtime", "drizzle.config.ts"]
+  "include": ["src", "installer", "runtime", "bundle", "drizzle.config.ts"]
 }

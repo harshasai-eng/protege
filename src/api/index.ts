@@ -1,12 +1,22 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { developmentPaths, loadApiKey, loadConfig, loadServerEnv, type Config, type McpServerConfig, type ProtegePaths } from "../config/index.ts";
+import {
+  installPaths,
+  loadApiKey,
+  loadConfig,
+  loadServerEnv,
+  prepareApiKeyFile,
+  prepareConfigFile,
+  type Config,
+  type McpServerConfig,
+  type ProtegePaths,
+} from "../config/index.ts";
 import { countToolsWithinLimit } from "../context/index.ts";
 import { startServers, type McpServerStart, type McpTool } from "../mcp/index.ts";
 import { ApiError, type Engine, type Session } from "../protocol/index.ts";
 import { createProvider } from "../provider/index.ts";
 import { createLiveSession, resumeLiveSession, type SessionDependencies } from "../session/index.ts";
-import { checkDatabase, checkHome, openStorage } from "../storage/index.ts";
+import { checkDatabase, checkHome, openStorage, prepareDatabase, prepareHome } from "../storage/index.ts";
 import { createTools, mcpTools } from "../tools/index.ts";
 import { checkRuntime, checkSandbox, localWorkspaceId } from "../workspace/index.ts";
 
@@ -16,7 +26,7 @@ const MAX_DOMAIN_NAME_CHARS = 50;
 
 /** Reports not_ready with guidance. Never installs software or migrates data.
  *  paths: where Protege is installed and keeps its data; tests pass their own */
-export async function createEngine(paths: ProtegePaths = developmentPaths()): Promise<Engine> {
+export async function createEngine(paths: ProtegePaths = installPaths()): Promise<Engine> {
   const readiness = await checkReadiness(paths);
 
   if (!readiness.ready) {
@@ -168,12 +178,23 @@ function leftOutNotice(leftOut: McpTool[]): string | null {
     : `${leftOut.length} MCP tools didn't fit and aren't available: ${servers}.`;
 }
 
+/** Prepares the home, the key file, the config and the database, each kept if it's there, then says what's left.
+ *  The development installer runs it after installing the runtime; a bundle, which carries one, runs it as
+ *  `protege setup`. */
+export async function setUp(paths: ProtegePaths = installPaths()): Promise<Readiness> {
+  await prepareHome(paths.home);
+  await prepareApiKeyFile(paths.home);
+  await prepareConfigFile(paths.home);
+  await prepareDatabase(paths.home);
+  return checkReadiness(paths);
+}
+
 export type Readiness =
   | { ready: true; config: Config; apiKey: string }
   | { ready: false; problems: string[] };
 
 /** Checks everything Protege needs, and reports every problem at once, each with how to fix it.
- *  Shared by the installer and createEngine, which reuses the config and key it loaded */
+ *  Shared by setUp and createEngine, which reuses the config and key it loaded */
 export async function checkReadiness(paths: ProtegePaths): Promise<Readiness> {
   const config = await loadConfig(paths.home);
   // Which key to look for depends on the provider, so an invalid config is reported alone.

@@ -280,11 +280,17 @@ the previous runtime in `.local/runtime.old/` until activation succeeds.
 If activation fails it restores that copy. If interrupted between renames,
 the next install restores it first. Run one installer at a time.
 
-Config defines `ProtegePaths` (app, runtime and home). `developmentPaths()`
-puts the app and runtime under the repo's `.local/` and the home where
-`homeFolder()` says: `~/.protege`, or `PROTEGE_HOME`. Development and
-production share that one home. The installer and `createEngine()` both use
-these paths; tests pass their own, so they never touch the real home.
+Config defines `ProtegePaths` (app, runtime and home). `installPaths()` says
+where this copy runs from: in a bundle, marked by `bundle.json` beside its
+`dist/`, the app is that folder and the runtime sits beside it; anywhere else
+`developmentPaths()`, the repo's `.local/`. The repo has `runtime/` and `dist/`
+too, so only the marker decides. The home is where `homeFolder()` says:
+`~/.protege`, or `PROTEGE_HOME`, one home for both. The runtime is never
+inside the app: macOS's sandbox keeps a folder denied within one that's
+allowed, as the workspace is when it holds the install, such as a home folder,
+so a runtime inside the app would then be unreadable. `createEngine()` and
+`setUp()` use these paths; tests pass their own, so they never touch the real
+home.
 Callers pass individual paths to operations that need only one.
 The installed runtime tests run on macOS and Linux when `.local/runtime/`
 exists. CI runs on macOS and Ubuntu 24.04, building the runtime first; on
@@ -301,17 +307,52 @@ The builder removes the old version file before rebuilding. It writes a new
 one only after checking the Python and ripgrep versions and creating a small
 image with Pillow.
 
-### Planned distribution
+### Distribution
 
-A separate installer handles first installation, upgrades and repairs. It
-manages Protege, Node.js, sandbox dependencies, ripgrep and Python with its
-packages separately from user data. It prepares the user's home and creates
-or migrates the database. It then checks readiness. Running the installer again is safe.
+A release is a bundle per platform (`protege-linux-x64.tar.gz`,
+`linux-arm64`, `darwin-arm64`) that brings everything Protege needs except the
+Linux sandbox's system packages, as pi's releases bring their own Node and
+Hermes's installer its own tools:
 
-The installer and `createEngine()` share an internal `checkReadiness()`.
-Both respect `PROTEGE_HOME` and check the home, configuration, database,
-runtime, sandbox and API key. The check collects all problems and explains
-which need the installer and which require manual action. The sandbox is
+```
+protege/
+  bin/protege   the launcher: the bundle's Node on app/dist/cli/main.js
+  app/          dist/ (compiled), node_modules/ (production), node/ (Node
+                26.15.0, pinned with its SHA-256s), package.json, bundle.json
+  runtime/      Python, Pillow, ripgrep and the helpers
+```
+
+It runs compiled JavaScript, so it needs neither `tsx` nor TypeScript; the
+repo keeps running the sources through `tsx` (`src/cli/index.ts`, left out of
+the build). `npm run bundle` (`bundle/build.ts`) assembles one for the machine
+it runs on, after `npm run build:runtime`: it compiles the code into the bundle
+itself, so nothing stale in `dist/` can ship. A `v*` tag runs
+`.github/workflows/release.yml`: each platform's runner builds its bundle,
+installs it with `install.sh` into a fresh home and runs its `protege setup`
+with a placeholder key, which must pass, sandbox included; then one job checks
+the tag is `v` plus `package.json`'s version, writes `SHA256SUMS` and
+publishes the bundles, the sums and `install.sh` as a GitHub Release. Run by
+hand, the workflow builds and tests without publishing.
+
+`curl -fsSL https://github.com/harshasai-eng/protege/releases/latest/download/install.sh | sh`
+installs or upgrades. It picks the platform, downloads and checks the bundle
+(`PROTEGE_BUNDLE=<file>` installs a local one instead, for testing), unpacks
+it to `~/.local/share/protege/<version>/` and runs that folder's
+`protege setup` before anything points at it, so a bundle that can't run
+leaves the installed version in use. Then it points `current` at the version,
+links `~/.local/bin/protege` to `current`, and deletes all but this version
+and the one before, which a session still running may use: the launcher
+follows its links, so a session runs from its own version folder whatever
+`current` points to later. Claude Code's installer keeps every version, and
+its users report gigabytes of them. The script never installs system
+packages: readiness names bubblewrap and socat and the command for them, as
+Claude Code's docs do. Nor does it touch `~/.protege` beyond what setup
+prepares.
+
+`setUp()` and `createEngine()` share an internal `checkReadiness()`. Both
+respect `PROTEGE_HOME` and check the home, configuration, database, runtime,
+sandbox and API key. The check collects all problems and explains which
+`protege setup` fixes and which need the user. The sandbox is
 checked once the runtime passes, since it uses the runtime's ripgrep:
 `checkSandbox()` runs the library's own check of what it needs, on both
 platforms so a later requirement is picked up (today it checks only Linux,
@@ -321,8 +362,8 @@ bubblewrap passed on Ubuntu 26.04 while every command failed. Each problem
 says how to fix it. On Ubuntu 24.04 that is turning off its restriction on
 unprivileged namespaces, which applies to every program on the machine and
 across restarts; an AppArmor profile for bubblewrap alone would be narrower.
-The installer installs no system packages: readiness names them, and
-installing them belongs to the planned distribution installer.
+Neither installer installs system packages: readiness names them and the
+command for them.
 
 Ubuntu 25.04 and later aren't supported yet. They load an AppArmor profile,
 `bwrap-userns-restrict`, that lets bubblewrap make its namespaces but denies
@@ -345,11 +386,15 @@ engine. Failed readiness checks produce an `ApiError` with code `not_ready`
 and instructions for fixing each problem. Startup never installs software
 or migrates databases.
 
-Today the development installer prepares the home (created if missing and
-made private, `0700`) and the database, installs the runtime, then runs
-`checkReadiness` and prints what's left, such as a missing API key. Readiness
+`setUp()` in `api` prepares the home (created if missing and made private,
+`0700`), the key file, the config and the database, each kept if it's there,
+then runs `checkReadiness` and returns what's left, such as a missing API key.
+The development installer installs the runtime, then calls it; a bundle runs
+it as `protege setup`, which prints the result and exits 0 when ready and 3
+when not, 1 being Node's own code for a crash; any other argument prints the
+usage and exits 2. Readiness
 checks the home, configuration, database, runtime and API key in turn and
-reports every problem at once, one line each; a problem the installer fixes
+reports every problem at once, one line each; a problem setup fixes
 says to run it. The database check opens the file read-only, so it never
 creates or changes one. `createEngine` reuses the configuration and key that
 readiness loaded, opens storage, and builds the session dependencies once:
@@ -761,21 +806,21 @@ Drizzle records applied migrations in `__drizzle_migrations` inside
 database has applied with how many this Protege knows says whether it's
 behind, current or ahead.
 
-Only `prepareDatabase` creates or changes the database, and only the
-installer calls it. It refuses a database that's ahead (made by a newer
+Only `prepareDatabase` creates or changes the database, and only `setUp()`
+calls it. It refuses a database that's ahead (made by a newer
 Protege), changing nothing. A database that's behind and has migrations
 applied is first copied with `VACUUM INTO` to `protege.db.<applied>.bak`,
 which replaces a leftover from a failed attempt and is never deleted
 automatically; it can't run inside a transaction, so it comes first. Then
 Drizzle's migrator applies every missing migration in one transaction, so a
-failure leaves the database as it was. Run one installer at a time. A
+failure leaves the database as it was. Run one setup at a time. A
 running Protege keeps working through an additive migration; a destructive
 one would need Protege stopped first. `checkDatabase` opens the file
 read-only and compares the counts. `openStorage` opens an existing database
-and never creates one. A build for distribution must copy
-`storage/migrations/`, since `tsc` copies only TypeScript. A database made
-before Drizzle has no migrations table, and one made before the baseline
-looks ahead of it; delete it and run the installer. With one migration there
+and never creates one. The bundle copies `storage/migrations/` beside the
+compiled code, since `tsc` copies only TypeScript. A database made before
+Drizzle has no migrations table, and one made before the baseline looks ahead
+of it; delete it and run `protege setup`. With one migration there
 is nothing to upgrade from, so the upgrade and backup path has no test until
 the first migration after release adds one. Storage enforces integrity, not product limits: session rejects a
 message over 100,000 characters with `too_long` before anything is saved.

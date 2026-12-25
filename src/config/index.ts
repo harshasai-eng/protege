@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,6 +11,18 @@ export type ProtegePaths = {
   runtime: string;
   home: string;
 };
+
+/** Where this copy of Protege runs from. In a bundle, marked by bundle.json beside its dist/, the app is that folder
+ *  and the runtime sits beside it; anywhere else it's the repo, with both in .local/. The home is the user's either
+ *  way. The runtime is never inside the app: macOS keeps a folder denied within one that's allowed, as the workspace
+ *  is when it holds the install. */
+export function installPaths(root = resolve(import.meta.dirname, "../..")): ProtegePaths {
+  if (!existsSync(join(root, "bundle.json"))) {
+    return developmentPaths();
+  }
+
+  return { app: root, runtime: resolve(root, "../runtime"), home: homeFolder() };
+}
 
 /** Development installs keep the app and runtime in the repo's .local directory; the home is the user's. */
 export function developmentPaths(): ProtegePaths {

@@ -55,7 +55,7 @@ export async function checkSandbox(paths: ProtegePaths): Promise<string | null> 
   const { errors } = await SandboxManager.checkDependenciesAsync({ command: runtimePaths(paths.runtime).ripgrep });
 
   if (errors.length > 0) {
-    return `Commands can't be sandboxed: ${errors.join("; ")}. Install what's missing, such as with: sudo apt-get install bubblewrap socat`;
+    return `Sandbox: ${errors.join(", ")}. Install with: sudo apt-get install bubblewrap socat`;
   }
 
   if (process.platform !== "linux") {

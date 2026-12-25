@@ -233,7 +233,7 @@ test("updates only the session fields it's given", async () => {
 
 test("a missing or shared home is a problem until prepareHome fixes it", async () => {
   const missing = join(home, "protege-home");
-  expect(await checkHome(missing)).toContain("is missing. Run npm run installer.");
+  expect(await checkHome(missing)).toContain("is missing. Run protege setup.");
 
   await prepareHome(missing);
   expect(await checkHome(missing)).toBeNull();
@@ -254,12 +254,12 @@ test("a database is a problem when missing, behind or ahead, and fine when curre
   const empty = await mkdtemp(join(tmpdir(), "protege-storage-"));
 
   try {
-    expect(await checkDatabase(empty)).toBe("The database is missing. Run npm run installer.");
+    expect(await checkDatabase(empty)).toBe("The database is missing. Run protege setup.");
     // The check opens read-only, so it creates nothing.
     expect(await readdir(empty)).toEqual([]);
 
     await writeFile(join(empty, "protege.db"), "");
-    expect(await checkDatabase(empty)).toBe("The database needs updating. Run npm run installer.");
+    expect(await checkDatabase(empty)).toBe("The database needs updating. Run protege setup.");
   } finally {
     await rm(empty, { recursive: true, force: true });
   }

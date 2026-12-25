@@ -454,6 +454,30 @@ describe.runIf(canSandbox)("runSandboxed", () => {
     expect(await readFile(file, "utf8")).toBe("1");
   }, 10000);
 
+  test("reads the runtime but nothing of the app when the workspace holds the install, as a home folder does", async () => {
+    const install = join(options.root, ".local", "share", "protege", "0.1.0");
+    const app = join(install, "app");
+    const runtime = join(install, "runtime");
+    await mkdir(app, { recursive: true });
+    await mkdir(runtime, { recursive: true });
+    await linkRipgrep(runtime);
+    await writeFile(join(runtime, "version"), "1");
+    await writeFile(join(app, "bundle.json"), "{}");
+    const home: SandboxOptions = { ...options, paths: { ...options.paths, app, runtime }, access: "read_write" };
+    const run = (command: string) => runSandboxed(home, { command, timeoutMs: 5000, signal: new AbortController().signal });
+
+    const read = await run(`/bin/cat ${join(runtime, "version")}`);
+    expect(read.output.stdout().toString()).toBe("1");
+
+    const hidden = await run(`/bin/cat ${join(app, "bundle.json")}`);
+    expect(hidden.exitCode).not.toBe(0);
+    expect(hidden.output.stdout().length).toBe(0);
+
+    const write = await run(`echo changed > ${join(runtime, "version")}`);
+    expect(write.exitCode).not.toBe(0);
+    expect(await readFile(join(runtime, "version"), "utf8")).toBe("1");
+  }, 20000);
+
   test("prevents network connections", async () => {
     const server = createServer((_request, response) => {
       response.end("hello");

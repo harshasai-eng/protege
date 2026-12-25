@@ -15,7 +15,7 @@ export function runtimePaths(runtime: string) {
 /** Checks runtime compatibility without starting any subprocesses. */
 export async function checkRuntime(runtimeDir: string): Promise<string | null> {
   const { python, ripgrep, fileOperations } = runtimePaths(runtimeDir);
-  const repair = "Run the Protege installer to repair it.";
+  const repair = "Reinstall Protege to repair it.";
   let version: string;
 
   try {

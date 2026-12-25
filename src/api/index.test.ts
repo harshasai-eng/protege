@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { developmentPaths, type ProtegePaths } from "../config/index.ts";
 import { openStorage, prepareDatabase, prepareHome } from "../storage/index.ts";
-import { checkReadiness, createEngine, type Engine } from "./index.ts";
+import { checkReadiness, createEngine, setUp, type Engine } from "./index.ts";
 
 const installedRuntime = developmentPaths().runtime;
 
@@ -32,6 +32,20 @@ async function readyPaths(): Promise<ProtegePaths> {
   await writeFile(join(paths.home, ".env"), "OPENAI_API_KEY=sk-test\n");
   return { ...paths, runtime: installedRuntime };
 }
+
+test("setup prepares the home, key file, config and database, keeps what's there, and says what's left", async () => {
+  const first = await setUp(paths);
+  expect(first).toEqual({
+    ready: false,
+    problems: [expect.stringContaining("Runtime"), expect.stringContaining("OPENAI_API_KEY")],
+  });
+  for (const file of [".env", "protege.yaml", "protege.db"]) expect(existsSync(join(paths.home, file))).toBe(true);
+
+  // A second run, as an upgrade does, keeps the user's key.
+  await writeFile(join(paths.home, ".env"), "OPENAI_API_KEY=sk-test\n");
+  expect(await setUp(paths)).toEqual({ ready: false, problems: [expect.stringContaining("Runtime")] });
+  expect(await readFile(join(paths.home, ".env"), "utf8")).toBe("OPENAI_API_KEY=sk-test\n");
+});
 
 test("readiness reports every problem at once, each saying how to fix it", async () => {
   const readiness = await checkReadiness(paths);

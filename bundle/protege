@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs this bundle's own Node on its compiled CLI. It follows the links that lead here, such as
+# ~/.local/bin/protege, so it runs from the version folder it lives in, whatever `current` points to later.
+file=$0
+while [ -L "$file" ]; do
+  link=$(readlink "$file")
+  case $link in
+    /*) file=$link ;;
+    *) file=$(dirname "$file")/$link ;;
+  esac
+done
+root=$(CDPATH= cd -P "$(dirname "$file")/.." && pwd)
+exec "$root/app/node/bin/node" "$root/app/dist/cli/main.js" "$@"
