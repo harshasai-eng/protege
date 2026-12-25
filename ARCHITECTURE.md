@@ -287,8 +287,9 @@ production share that one home. The installer and `createEngine()` both use
 these paths; tests pass their own, so they never touch the real home.
 Callers pass individual paths to operations that need only one.
 The installed runtime tests run on macOS and Linux when `.local/runtime/`
-exists. CI runs on macOS and Ubuntu, building the runtime first; on Ubuntu it
-installs bubblewrap and socat and turns off the namespace restriction.
+exists. CI runs on macOS and Ubuntu 24.04, building the runtime first; on
+Ubuntu it installs bubblewrap and socat and turns off the namespace
+restriction.
 Typechecking includes the installer and runtime builder. The application
 build compiles only `src/`.
 
@@ -314,13 +315,29 @@ which need the installer and which require manual action. The sandbox is
 checked once the runtime passes, since it uses the runtime's ripgrep:
 `checkSandbox()` runs the library's own check of what it needs, on both
 platforms so a later requirement is picked up (today it checks only Linux,
-for bubblewrap, socat and ripgrep), and on Linux starts bubblewrap once, which
-catches Ubuntu's restriction on unprivileged namespaces, on since 24.04, and
-a container that refuses namespaces. Each problem says how to fix it. The fix
-for Ubuntu's restriction turns it off for every program on the machine and
-keeps it off across restarts; an AppArmor profile for bubblewrap alone would
-be narrower. The installer installs no system packages: readiness names
-them, and installing them belongs to the planned distribution installer.
+for bubblewrap, socat and ripgrep), and on Linux runs one real sandboxed
+command, which goes through everything a command does: a hand-written trial of
+bubblewrap passed on Ubuntu 26.04 while every command failed. Each problem
+says how to fix it. On Ubuntu 24.04 that is turning off its restriction on
+unprivileged namespaces, which applies to every program on the machine and
+across restarts; an AppArmor profile for bubblewrap alone would be narrower.
+The installer installs no system packages: readiness names them, and
+installing them belongs to the planned distribution installer.
+
+Ubuntu 25.04 and later aren't supported yet. They load an AppArmor profile,
+`bwrap-userns-restrict`, that lets bubblewrap make its namespaces but denies
+its children any capability, and the library's seccomp helper needs one to set
+up the nested namespace it runs the command in, so every command fails
+(sandbox-runtime issue #429). The namespace setting doesn't affect it. Codex
+has no such problem: its helper installs its seccomp filter without nesting.
+The machine-level ways round it are removing that profile and turning off the
+restriction, or a root-owned copy of bubblewrap with a profile of its own,
+chosen with the library's `bwrapPath`. Running without the seccomp helper
+(`allowAllUnixSockets`) also works, and our hidden filesystem and lack of
+network cover most of what it guards, but it then relies on bubblewrap's
+`--disable-userns`, absent before bubblewrap 0.8, so it would need a version
+check. The library's fix, a `seccomp.bwrapPid1` mode in which bubblewrap makes
+every namespace, is to be adopted when it ships.
 
 Interactive clients and workers start through `createEngine()`. It resolves
 the home once and uses validated settings and credentials to assemble the

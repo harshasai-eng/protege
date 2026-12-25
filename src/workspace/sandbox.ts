@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -47,12 +47,12 @@ const systemReadPaths: Partial<Record<NodeJS.Platform, string[]>> = {
 };
 
 /** Whether commands can be sandboxed here, and how to fix it if not: the library's own check of what it needs, then on
- *  Linux one try of bubblewrap, which a kernel setting, such as Ubuntu's since 24.04, or a container can stop even
- *  when it's installed. */
-export async function checkSandbox(runtime: string): Promise<string | null> {
+ *  Linux one real command, since a kernel setting or Ubuntu's own bubblewrap profile can stop the sandbox even when
+ *  everything is installed. */
+export async function checkSandbox(paths: ProtegePaths): Promise<string | null> {
   // The library looks for ripgrep on Linux; it's ours, from the runtime. Its warnings are left out: the one that
   // weakens the sandbox, no seccomp helper, can't happen on the platforms the runtime is built for.
-  const { errors } = await SandboxManager.checkDependenciesAsync({ command: runtimePaths(runtime).ripgrep });
+  const { errors } = await SandboxManager.checkDependenciesAsync({ command: runtimePaths(paths.runtime).ripgrep });
 
   if (errors.length > 0) {
     return `Commands can't be sandboxed: ${errors.join("; ")}. Install what's missing, such as with: sudo apt-get install bubblewrap socat`;
@@ -62,17 +62,27 @@ export async function checkSandbox(runtime: string): Promise<string | null> {
     return null;
   }
 
-  // The namespaces the library uses, and its own /proc, which a container may refuse.
-  const failure = await new Promise<string | null>((resolve) => {
-    execFile("bwrap", ["--ro-bind", "/", "/", "--unshare-user", "--unshare-pid", "--unshare-net", "--proc", "/proc", "true"], { timeout: 5000 }, (error, _stdout, stderr) =>
-      resolve(error ? (stderr.trim() || error.message).replace(/\.$/, "") : null),
-    );
-  });
+  const root = await realpath(await mkdtemp(join(tmpdir(), "protege-check-")));
 
-  return failure === null
-    ? null
-    : `The sandbox can't start: ${failure}. On Ubuntu 24.04 and later, allow it with: ` +
-        "echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-protege.conf && sudo sysctl --system";
+  try {
+    const result = await runSandboxed(
+      { root, paths, access: "read_only" },
+      { command: "true", timeoutMs: 10_000, signal: new AbortController().signal },
+    );
+
+    if (result.exitCode === 0) {
+      return null;
+    }
+
+    const failure = result.output.combined().toString().trim().replace(/\.$/, "");
+    return (
+      `The sandbox can't start: ${failure}. On Ubuntu 24.04, allow it with: ` +
+      "echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-protege.conf && sudo sysctl --system. " +
+      "On Ubuntu 25.04 and later this is a known issue in the sandbox library; see ARCHITECTURE.md."
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 }
 
 /** Runs one subprocess with the workspace's filesystem and network restrictions. */

@@ -516,14 +516,14 @@ describe.runIf(canSandbox)("runSandboxed", () => {
 
 describe("checkSandbox", () => {
   test.runIf(canSandbox)("passes where commands can be sandboxed", async () => {
-    expect(await checkSandbox(developmentPaths().runtime)).toBeNull();
+    expect(await checkSandbox(developmentPaths())).toBeNull();
   }, 10000);
 
   test.runIf(process.platform === "linux")("names what's missing on Linux, and how to install it", async () => {
     const runtime = await mkdtemp(join(tmpdir(), "protege-no-runtime-"));
 
     try {
-      const problem = await checkSandbox(runtime);
+      const problem = await checkSandbox({ ...developmentPaths(), runtime });
       expect(problem).toContain("ripgrep");
       expect(problem).toContain("sudo apt-get install bubblewrap socat");
     } finally {

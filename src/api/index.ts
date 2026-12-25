@@ -184,7 +184,7 @@ export async function checkReadiness(paths: ProtegePaths): Promise<Readiness> {
     config.ok ? null : config.problem,
     await checkDatabase(paths.home),
     // The sandbox runs the runtime's ripgrep, so it's checked once the runtime is.
-    (await checkRuntime(paths.runtime)) ?? (await checkSandbox(paths.runtime)),
+    (await checkRuntime(paths.runtime)) ?? (await checkSandbox(paths)),
     apiKey === null || apiKey.ok ? null : apiKey.problem,
   ].filter((problem) => problem !== null);
 
