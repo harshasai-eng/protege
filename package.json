@@ -1,6 +1,6 @@
 {
   "name": "protege",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "An agent harness that learns a business user's recurring work",
   "license": "MIT",
   "author": "Harsha Sai",
