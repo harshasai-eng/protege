@@ -10,7 +10,7 @@ const paths = developmentPaths();
 const { python, ripgrep } = runtimePaths(paths.runtime);
 
 // A fresh checkout can run the rest of the suite before installing the runtime.
-describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
+describe.runIf(existsSync(paths.runtime))(
   "installed runtime",
   () => {
     let workspace: Workspace;

@@ -81,12 +81,48 @@ restriction cannot be enforced, the operation must fail closed. For example,
 a Plan command must never start without read-only enforcement. Path
 normalization alone provides no containment.
 
-The macOS sandbox grants read access to the managed runtime and denies
-writes to it, even inside a writable workspace. It denies reads and writes
-to the configured app and home directories. Each invocation gets a separate
-temporary directory for settings and `HOME`. Its `PATH` puts managed Python
-and ripgrep ahead of system commands. Workspace owns `runtimePaths()`, which
-locates the executables for the builder, readiness checks and sandbox.
+Protege runs on macOS and Linux, both sandboxed through
+`@anthropic-ai/sandbox-runtime`: Seatbelt on macOS, bubblewrap with a seccomp
+filter on Linux. The policy is the same on both and is data in
+`buildSandboxConfig`: hide the whole filesystem, then allow back the
+workspace, the managed runtime and what every command needs from the system
+to start. Only that last list differs by platform (`systemReadPaths`): Linux's
+is Codex's (`/bin`, `/sbin`, `/usr`, `/etc`, `/lib`, `/lib64`), a path that
+doesn't exist being ignored, plus the library's seccomp helper, which runs
+inside the sandbox. The runtime is readable and never writable, even inside a
+writable workspace. Reads and writes to the configured app and home
+directories are denied. Each invocation gets a separate temporary directory
+for settings and `HOME`. Its `PATH` puts managed Python and ripgrep ahead of
+system commands; on Linux the library also runs that ripgrep before each
+command to find the protected files, since bubblewrap takes only concrete
+paths, not patterns. Workspace owns `runtimePaths()`, which locates the
+executables for the builder, readiness checks and sandbox.
+
+On Linux the same policy holds in three different ways, accepted rather than
+worked around. A protected name below the workspace's top is protected only if
+it exists when the command starts, so a command can create a new `sub/.env` or
+`sub/.git`; the names at the top are blocked even when absent, and the
+library always blocks the hooks and config of the repositories it finds.
+Claude Code, on the same library, has the same gap. A hidden path looks
+missing: `not_found` and "No such file", where macOS reports
+`permission_denied`, so the model can't tell blocked from missing. And a
+hidden path is an empty private folder, so a write there, outside the
+workspace or into an existing protected folder, succeeds and is lost when the
+command ends: no host file changes, but the model may be told it worked. That
+is accepted because its instructions keep it in the workspace, and because no
+check in the file tools could change it for `run_command`. The file helper
+reports the two errors only
+Linux's sandbox raises, EROFS in a read-only workspace and EBUSY for replacing
+a protected file, as `permission_denied`.
+
+Inside a container, bubblewrap needs the namespaces the container's own
+defaults forbid: Docker needs `--security-opt seccomp=unconfined`,
+`apparmor=unconfined` and `systempaths=unconfined`, not `--privileged`, and
+`--init` to clean up stopped processes. The sandbox runs bubblewrap and socat
+from `/usr/bin` or `/bin`, where every major distribution installs them. A
+cloud server would more likely make
+the container the sandbox, one per workspace, behind the same `Workspace`
+interface, which is the client-server design's decision.
 
 The planned workspace tools are `read_file` (text with optional line offset and
 limit), `write_file` (create text), `edit_file` (targeted text changes),
@@ -233,7 +269,10 @@ Type imports and runtime imports follow the same rules across folders.
 Run `npm run build:runtime` before `npm run installer`. The build script in
 `runtime/build.ts` uses uv to assemble Python under `dist/runtime/python/`
 for the build machine's OS and architecture and copies `runtime/helpers/`
-to `dist/runtime/helpers/`. Each target needs its own build.
+to `dist/runtime/helpers/`. It downloads ripgrep's release for the platform
+(macOS arm64, Linux arm64 or x64), checked against its SHA-256. Each target
+needs its own build, with a uv recent enough to know the Python version (0.11.2
+is; 0.9.5 isn't).
 
 The development installer checks a staged copy in `.local/runtime.tmp/`
 before replacing `.local/runtime/`, even for same-version repairs. It keeps
@@ -247,7 +286,9 @@ puts the app and runtime under the repo's `.local/` and the home where
 production share that one home. The installer and `createEngine()` both use
 these paths; tests pass their own, so they never touch the real home.
 Callers pass individual paths to operations that need only one.
-The installed runtime tests run on macOS when `.local/runtime/` exists.
+The installed runtime tests run on macOS and Linux when `.local/runtime/`
+exists. CI runs on macOS and Ubuntu, building the runtime first; on Ubuntu it
+installs bubblewrap and socat and turns off the namespace restriction.
 Typechecking includes the installer and runtime builder. The application
 build compiles only `src/`.
 
@@ -268,8 +309,18 @@ or migrates the database. It then checks readiness. Running the installer again 
 
 The installer and `createEngine()` share an internal `checkReadiness()`.
 Both respect `PROTEGE_HOME` and check the home, configuration, database,
-runtime and API key. The check collects all problems and explains which
-need the installer and which require manual action.
+runtime, sandbox and API key. The check collects all problems and explains
+which need the installer and which require manual action. The sandbox is
+checked once the runtime passes, since it uses the runtime's ripgrep:
+`checkSandbox()` runs the library's own check of what it needs, on both
+platforms so a later requirement is picked up (today it checks only Linux,
+for bubblewrap, socat and ripgrep), and on Linux starts bubblewrap once, which
+catches Ubuntu's restriction on unprivileged namespaces, on since 24.04, and
+a container that refuses namespaces. Each problem says how to fix it. The fix
+for Ubuntu's restriction turns it off for every program on the machine and
+keeps it off across restarts; an AppArmor profile for bubblewrap alone would
+be narrower. The installer installs no system packages: readiness names
+them, and installing them belongs to the planned distribution installer.
 
 Interactive clients and workers start through `createEngine()`. It resolves
 the home once and uses validated settings and credentials to assemble the

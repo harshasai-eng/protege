@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
+import { SandboxManager, type SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import type { ProtegePaths } from "../config/index.ts";
 import { stopGroup } from "../utils/index.ts";
 import type { CommandOptions, WorkspaceAccess } from "./index.ts";
@@ -39,22 +39,49 @@ const protectedNames = [
   ".config/gcloud",
 ];
 
-const macosReadPaths = [
-  "/bin",
-  "/usr/bin",
-  "/usr/lib",
-  "/System",
-  "/dev",
-  "/private/etc",
-];
+/** What every command needs from the system to start: programs, libraries and settings. Linux's is Codex's list, a
+ *  path that doesn't exist being ignored, plus the library's helper that filters system calls, which runs inside. */
+const systemReadPaths: Partial<Record<NodeJS.Platform, string[]>> = {
+  darwin: ["/bin", "/usr/bin", "/usr/lib", "/System", "/dev", "/private/etc"],
+  linux: ["/bin", "/sbin", "/usr", "/etc", "/lib", "/lib64", join(dirname(sandboxCli), "..", "vendor", "seccomp")],
+};
+
+/** Whether commands can be sandboxed here, and how to fix it if not: the library's own check of what it needs, then on
+ *  Linux one try of bubblewrap, which a kernel setting, such as Ubuntu's since 24.04, or a container can stop even
+ *  when it's installed. */
+export async function checkSandbox(runtime: string): Promise<string | null> {
+  // The library looks for ripgrep on Linux; it's ours, from the runtime. Its warnings are left out: the one that
+  // weakens the sandbox, no seccomp helper, can't happen on the platforms the runtime is built for.
+  const { errors } = await SandboxManager.checkDependenciesAsync({ command: runtimePaths(runtime).ripgrep });
+
+  if (errors.length > 0) {
+    return `Commands can't be sandboxed: ${errors.join("; ")}. Install what's missing, such as with: sudo apt-get install bubblewrap socat`;
+  }
+
+  if (process.platform !== "linux") {
+    return null;
+  }
+
+  // The namespaces the library uses, and its own /proc, which a container may refuse.
+  const failure = await new Promise<string | null>((resolve) => {
+    execFile("bwrap", ["--ro-bind", "/", "/", "--unshare-user", "--unshare-pid", "--unshare-net", "--proc", "/proc", "true"], { timeout: 5000 }, (error, _stdout, stderr) =>
+      resolve(error ? (stderr.trim() || error.message).replace(/\.$/, "") : null),
+    );
+  });
+
+  return failure === null
+    ? null
+    : `The sandbox can't start: ${failure}. On Ubuntu 24.04 and later, allow it with: ` +
+        "echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-protege.conf && sudo sysctl --system";
+}
 
 /** Runs one subprocess with the workspace's filesystem and network restrictions. */
 export async function runSandboxed(
   options: SandboxOptions,
   request: CommandOptions,
 ): Promise<SandboxResult> {
-  if (process.platform !== "darwin") {
-    throw new Error("Sandboxing is currently supported only on macOS");
+  if (systemReadPaths[process.platform] === undefined) {
+    throw new Error("Sandboxing is supported only on macOS and Linux");
   }
 
   const directory = await realpath(
@@ -176,11 +203,12 @@ export function buildSandboxConfig(
   const app = { path: paths.app, literal: true } as const;
   const home = { path: paths.home, literal: true } as const;
   const runtime = { path: paths.runtime, literal: true } as const;
+  const system = systemReadPaths[process.platform] ?? [];
 
   return {
     filesystem: {
       denyRead: ["/", app, home, ...protectedPaths],
-      allowRead: [workspace, runtime, ...macosReadPaths],
+      allowRead: [workspace, runtime, ...system],
       allowWrite: access === "read_write" ? [workspace] : [],
       denyWrite: [app, home, runtime, ...protectedPaths],
     },

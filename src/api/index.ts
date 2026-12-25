@@ -8,7 +8,7 @@ import { createProvider } from "../provider/index.ts";
 import { createLiveSession, resumeLiveSession, type SessionDependencies } from "../session/index.ts";
 import { checkDatabase, checkHome, openStorage } from "../storage/index.ts";
 import { createTools, mcpTools } from "../tools/index.ts";
-import { checkRuntime, localWorkspaceId } from "../workspace/index.ts";
+import { checkRuntime, checkSandbox, localWorkspaceId } from "../workspace/index.ts";
 
 export * from "../protocol/index.ts";
 
@@ -183,7 +183,8 @@ export async function checkReadiness(paths: ProtegePaths): Promise<Readiness> {
     await checkHome(paths.home),
     config.ok ? null : config.problem,
     await checkDatabase(paths.home),
-    await checkRuntime(paths.runtime),
+    // The sandbox runs the runtime's ripgrep, so it's checked once the runtime is.
+    (await checkRuntime(paths.runtime)) ?? (await checkSandbox(paths.runtime)),
     apiKey === null || apiKey.ok ? null : apiKey.problem,
   ].filter((problem) => problem !== null);
 

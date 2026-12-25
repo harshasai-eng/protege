@@ -1,11 +1,14 @@
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { SandboxRuntimeConfigSchema } from "@anthropic-ai/sandbox-runtime";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { buildSandboxConfig, runSandboxed } from "./sandbox.ts";
+import { developmentPaths } from "../config/index.ts";
+import { runtimePaths } from "./runtime.ts";
+import { buildSandboxConfig, checkSandbox, runSandboxed } from "./sandbox.ts";
 import type { SandboxOptions } from "./sandbox.ts";
 
 describe("buildSandboxConfig", () => {
@@ -92,7 +95,22 @@ describe("buildSandboxConfig", () => {
   });
 });
 
-describe.runIf(process.platform === "darwin")("runSandboxed", () => {
+// On Linux the sandbox runs the runtime's ripgrep, so each test's runtime links the installed one's; a fresh checkout
+// skips these there until it's installed.
+const installedRipgrep = runtimePaths(developmentPaths().runtime).ripgrep;
+const canSandbox = process.platform === "darwin" || (process.platform === "linux" && existsSync(installedRipgrep));
+
+// On Linux a write to a hidden path succeeds into a private folder and is lost; macOS refuses it.
+const refusesHiddenWrites = process.platform === "darwin";
+
+async function linkRipgrep(runtime: string) {
+  if (process.platform !== "linux") return;
+  const { ripgrep } = runtimePaths(runtime);
+  await mkdir(dirname(ripgrep), { recursive: true });
+  await symlink(installedRipgrep, ripgrep);
+}
+
+describe.runIf(canSandbox)("runSandboxed", () => {
   let directory: string;
   let options: SandboxOptions;
 
@@ -113,6 +131,7 @@ describe.runIf(process.platform === "darwin")("runSandboxed", () => {
 
     await mkdir(options.root);
     for (const path of Object.values(options.paths)) await mkdir(path);
+    await linkRipgrep(options.paths.runtime);
   });
 
   afterEach(async () => {
@@ -312,7 +331,7 @@ describe.runIf(process.platform === "darwin")("runSandboxed", () => {
       );
 
       expect(result.ended).toBe("exited");
-      expect(result.exitCode).not.toBe(0);
+      if (refusesHiddenWrites) expect(result.exitCode).not.toBe(0);
 
       const content = await readFile(outside, "utf8");
       expect(content).toBe("original");
@@ -357,7 +376,7 @@ describe.runIf(process.platform === "darwin")("runSandboxed", () => {
       });
 
       expect(write.ended).toBe("exited");
-      expect(write.exitCode).not.toBe(0);
+      if (refusesHiddenWrites) expect(write.exitCode).not.toBe(0);
 
       const content = await readFile(file, "utf8");
       expect(content).toBe("private information");
@@ -394,7 +413,7 @@ describe.runIf(process.platform === "darwin")("runSandboxed", () => {
         signal: new AbortController().signal,
       });
       expect(write.ended).toBe("exited");
-      expect(write.exitCode).not.toBe(0);
+      if (refusesHiddenWrites) expect(write.exitCode).not.toBe(0);
       expect(await readFile(file, "utf8")).toBe("private settings");
     },
     10000,
@@ -414,6 +433,7 @@ describe.runIf(process.platform === "darwin")("runSandboxed", () => {
   test("keeps the runtime read-only inside a writable workspace", async () => {
     const runtime = join(options.root, "runtime");
     await mkdir(runtime);
+    await linkRipgrep(runtime);
     const file = join(runtime, "version");
     await writeFile(file, "1");
 
@@ -492,4 +512,22 @@ describe.runIf(process.platform === "darwin")("runSandboxed", () => {
     expect(output.subarray(0, 5).toString()).toBe("START");
     expect(output.subarray(-3).toString()).toBe("END");
   }, 10000);
+});
+
+describe("checkSandbox", () => {
+  test.runIf(canSandbox)("passes where commands can be sandboxed", async () => {
+    expect(await checkSandbox(developmentPaths().runtime)).toBeNull();
+  }, 10000);
+
+  test.runIf(process.platform === "linux")("names what's missing on Linux, and how to install it", async () => {
+    const runtime = await mkdtemp(join(tmpdir(), "protege-no-runtime-"));
+
+    try {
+      const problem = await checkSandbox(runtime);
+      expect(problem).toContain("ripgrep");
+      expect(problem).toContain("sudo apt-get install bubblewrap socat");
+    } finally {
+      await rm(runtime, { recursive: true, force: true });
+    }
+  });
 });

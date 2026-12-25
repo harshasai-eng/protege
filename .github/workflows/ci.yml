@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -16,6 +16,18 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.11.2"
+      # The Linux sandbox needs bubblewrap and socat, and Ubuntu 24.04 and later stop bubblewrap until this is off.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm ci
+      # The runtime, so the sandbox, workspace and file tests run rather than skip.
+      - run: npm run build:runtime
+      - run: npm run installer
       - run: npm run typecheck
       - run: npm test

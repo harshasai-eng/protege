@@ -27,8 +27,13 @@ afterAll(async () => {
   await rm(paths.home, { recursive: true, force: true });
 });
 
+// On Linux a path the sandbox hides reads as missing, and a write there succeeds into a private folder and is lost;
+// macOS refuses both. Either way the real file is untouched.
+const hidden = process.platform === "linux" ? "not_found" : "permission_denied";
+const lost = process.platform === "linux" ? { ok: true } : { ok: false, error: { code: "permission_denied" } };
+
 // File operations run the installed helper; a fresh checkout skips them until it's installed.
-describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
+describe.runIf(existsSync(paths.runtime))(
   "file operations",
   () => {
     let workspace: Workspace;
@@ -105,10 +110,9 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         await symlink(outside, join(workspace.id, "link.txt"));
 
         try {
-          const denied = { ok: false, error: { code: "permission_denied" } };
-          expect(await read(".env")).toMatchObject(denied);
-          expect(await read(outside)).toMatchObject(denied);
-          expect(await read("link.txt")).toMatchObject(denied);
+          expect(await read(".env")).toMatchObject({ ok: false, error: { code: "permission_denied" } });
+          expect(await read(outside)).toMatchObject({ ok: false, error: { code: hidden } });
+          expect(await read("link.txt")).toMatchObject({ ok: false, error: { code: hidden } });
         } finally {
           await rm(outside, { force: true });
         }
@@ -197,8 +201,12 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         const denied = { ok: false, error: { code: "permission_denied" } };
 
         expect(await write(writable(), ".env", "SECRET=1")).toMatchObject(denied);
-        expect(await write(writable(), ".git/config", "")).toMatchObject(denied);
-        expect(await write(writable(), outside, "")).toMatchObject(denied);
+        // A protected name at the top is refused even before it exists; on Linux it's covered by a file.
+        expect(await write(writable(), ".git/config", "")).toMatchObject({
+          ok: false,
+          error: { code: process.platform === "linux" ? "not_a_directory" : "permission_denied" },
+        });
+        expect(await write(writable(), outside, "")).toMatchObject(lost);
 
         expect(existsSync(join(workspace.id, ".env"))).toBe(false);
         expect(existsSync(join(workspace.id, ".git"))).toBe(false);
@@ -338,7 +346,7 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         makeImage(".git/logo.png", `Image.new("RGB", (4, 4)).save(path)`);
         expect(await view(".git/logo.png")).toMatchObject({
           ok: false,
-          error: { code: "permission_denied" },
+          error: { code: hidden },
         });
       }, 10000);
     });
@@ -451,13 +459,13 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
           ok: false,
           error: { code: "not_found" },
         });
-        expect(await search("a", { path: ".git" })).toMatchObject({
-          ok: false,
-          error: { code: "permission_denied" },
-        });
+        // On Linux the hidden folder is there but empty.
+        expect(await search("a", { path: ".git" })).toMatchObject(
+          process.platform === "linux" ? { ok: true, value: { matches: [] } } : { ok: false, error: { code: "permission_denied" } },
+        );
         expect(await search("a", { path: ".git/config" })).toMatchObject({
           ok: false,
-          error: { code: "permission_denied" },
+          error: { code: hidden },
         });
       }, 20000);
     });
@@ -504,9 +512,10 @@ describe.runIf(process.platform === "darwin" && existsSync(paths.runtime))(
         const directory = join(workspace.id, "private");
         await chmod(directory, 0);
         try {
+          // On Linux the sandbox hides a folder it can't read, so there's nothing to warn about.
           expect(await find("*.txt")).toEqual({
             ok: true,
-            value: { paths: ["visible.txt"], truncated: false, warning: expect.stringContaining("private") },
+            value: { paths: ["visible.txt"], truncated: false, warning: process.platform === "linux" ? null : expect.stringContaining("private") },
           });
         } finally {
           await chmod(directory, 0o700);

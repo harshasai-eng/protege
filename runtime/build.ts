@@ -6,8 +6,12 @@ import { runtimePaths, RUNTIME_VERSION } from "../src/workspace/index.ts";
 
 const PYTHON_VERSION = "3.13.12";
 const RIPGREP_VERSION = "15.1.0";
-const RIPGREP_SHA256 =
-  "378e973289176ca0c6054054ee7f631a065874a352bf43f0fa60ef079b6ba715";
+/** ripgrep's release for each platform Protege runs on, and the SHA-256 of its archive. */
+const RIPGREP_BUILDS: Record<string, { target: string; sha256: string }> = {
+  "darwin-arm64": { target: "aarch64-apple-darwin", sha256: "378e973289176ca0c6054054ee7f631a065874a352bf43f0fa60ef079b6ba715" },
+  "linux-arm64": { target: "aarch64-unknown-linux-gnu", sha256: "2b661c6ef508e902f388e9098d9c4c5aca72c87b55922d94abdba830b4dc885e" },
+  "linux-x64": { target: "x86_64-unknown-linux-musl", sha256: "1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599" },
+};
 const runtime = resolve(import.meta.dirname, "../dist/runtime");
 
 function installPackages(python: string): void {
@@ -35,11 +39,13 @@ function installPackages(python: string): void {
 }
 
 async function installRipgrep(temp: string): Promise<void> {
-  if (process.platform !== "darwin" || process.arch !== "arm64") {
-    throw new Error("Ripgrep build currently supports Apple Silicon only");
+  const build = RIPGREP_BUILDS[`${process.platform}-${process.arch}`];
+
+  if (!build) {
+    throw new Error(`Ripgrep build supports ${Object.keys(RIPGREP_BUILDS).join(", ")}, not ${process.platform}-${process.arch}`);
   }
 
-  const name = `ripgrep-${RIPGREP_VERSION}-aarch64-apple-darwin`;
+  const name = `ripgrep-${RIPGREP_VERSION}-${build.target}`;
   const url = `https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/${name}.tar.gz`;
 
   const response = await fetch(url);
@@ -53,7 +59,7 @@ async function installRipgrep(temp: string): Promise<void> {
   // Verify the downloaded archive before extracting it.
   const checksum = createHash("sha256").update(archive).digest("hex");
 
-  if (checksum !== RIPGREP_SHA256) {
+  if (checksum !== build.sha256) {
     throw new Error("Ripgrep checksum mismatch");
   }
 

@@ -6,6 +6,7 @@ stderr and a non-zero exit, which the caller treats as an internal error.
 """
 
 import base64
+import errno
 import io
 import json
 import os
@@ -337,6 +338,11 @@ def main():
     except IsADirectoryError:
         response = failure("is_directory", "Path is a directory")
     except PermissionError:
+        response = failure("permission_denied", "Access to this path is not allowed")
+    except OSError as error:
+        # How Linux's sandbox refuses a write: a read-only mount, or a protected file mounted in place.
+        if error.errno not in (errno.EROFS, errno.EBUSY):
+            raise
         response = failure("permission_denied", "Access to this path is not allowed")
     except UnicodeDecodeError:
         response = failure("not_text", "File is not UTF-8 text")

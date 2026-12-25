@@ -1,11 +1,16 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { developmentPaths } from "../config/index.ts";
 import { createWorkspace } from "./index.ts";
 import type { Workspace } from "./index.ts";
 
-describe.runIf(process.platform === "darwin")("Workspace", () => {
+// Commands run with the installed runtime, as the file operations do; a fresh checkout skips these until it's installed.
+const { runtime } = developmentPaths();
+
+describe.runIf(existsSync(runtime))("Workspace", () => {
   let directory: string;
   let workspace: Workspace;
 
@@ -25,7 +30,7 @@ describe.runIf(process.platform === "darwin")("Workspace", () => {
       paths: {
         home,
         app: join(directory, "app"),
-        runtime: join(directory, "runtime"),
+        runtime,
       },
       access: "read_only",
     });
