@@ -248,6 +248,9 @@ describe.runIf(canSandbox)("runSandboxed", () => {
     expect(performance.now() - cancelled).toBeLessThan(5000);
     expect(result.ended).toBe("cancelled");
 
+    // On Linux the pid is the sandbox's own numbering, meaningless outside it; the time above shows the kill there.
+    if (process.platform !== "darwin") return;
+
     await expect.poll(() => {
       try {
         process.kill(pid, 0);
