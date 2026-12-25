@@ -16,7 +16,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.11.2"
       # The Linux sandbox needs bubblewrap and socat, and Ubuntu 24.04 and later stop bubblewrap until this is off.
