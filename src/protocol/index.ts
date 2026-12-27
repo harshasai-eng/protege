@@ -2,7 +2,7 @@ export interface Engine {
   /** Every domain, most recently used first */
   listDomains(): Promise<Domain[]>;
 
-  /** Trims the name, checks it, saves it. Fails with invalid_name */
+  /** Trims the name, checks it (see isDomainName), saves it. Fails with invalid_name */
   createDomain(name: string): Promise<Domain>;
 
   /** This workspace's open interactive sessions, most recently active first */
@@ -23,6 +23,13 @@ export interface Engine {
 }
 
 export type Domain = { name: string };
+
+/** Whether a name is made of the characters a domain name may use: ASCII letters, digits, spaces, - and _, starting
+ *  with a letter or digit. A domain's name is also its knowledge folder's name, so this keeps it a plain folder name on
+ *  every filesystem. ASCII, because SQLite ignores case only in ASCII letters while macOS folders ignore it in all. */
+export function isDomainName(name: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9 _-]*$/.test(name);
+}
 
 export type SessionSummary = { id: string; domain: string; lastActiveAt: string; title: string };
 

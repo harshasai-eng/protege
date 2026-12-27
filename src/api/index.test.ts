@@ -101,18 +101,26 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
     });
   });
 
-  test("creates domains with trimmed names, refusing empty, long or taken ones", async () => {
+  test("creates domains with trimmed names, refusing empty, long, unusual or taken ones", async () => {
     expect(await engine.createDomain("  Finance ")).toEqual({ name: "Finance" });
     expect(await engine.createDomain("x".repeat(50))).toEqual({ name: "x".repeat(50) });
+    expect(await engine.createDomain("2027 Month-end close_v2")).toEqual({ name: "2027 Month-end close_v2" });
 
     await expect(engine.createDomain("   ")).rejects.toMatchObject({ code: "invalid_name" });
     await expect(engine.createDomain("x".repeat(51))).rejects.toMatchObject({ code: "invalid_name" });
+    // Each would be a path, a hidden folder or a flag, or name another domain's folder on some filesystem.
+    for (const name of ["Finance/Tax", "..", ".notes", "-x", "_x", "Q1.2027", "Finance & Ops", "Café", "Tab\tname"]) {
+      await expect(engine.createDomain(name)).rejects.toMatchObject({
+        code: "invalid_name",
+        message: "A domain name can use letters, numbers, spaces, - and _, and must start with a letter or number",
+      });
+    }
     await expect(engine.createDomain("finance")).rejects.toMatchObject({
       code: "invalid_name",
       message: "There's already a domain named finance",
     });
 
-    expect(await engine.listDomains()).toEqual([{ name: "x".repeat(50) }, { name: "Finance" }]);
+    expect(await engine.listDomains()).toEqual([{ name: "2027 Month-end close_v2" }, { name: "x".repeat(50) }, { name: "Finance" }]);
   });
 
   test("creates a session in a domain that exists, in the mode its kind starts in", async () => {

@@ -406,8 +406,18 @@ readiness loaded, opens storage, and builds the session dependencies once:
 the paths, the version from `package.json`, storage, the model call and the
 tool runner. Every session the engine starts shares them.
 
-A domain name is trimmed, then must be 1 to 50 characters and unused,
-ignoring case; otherwise `createDomain` fails with `invalid_name`. Domains
+A domain name is trimmed, then must be 1 to 50 characters, use only ASCII
+letters, digits, spaces, `-` and `_`, start with a letter or digit
+(`isDomainName` in `protocol`), and be unused, ignoring case; otherwise
+`createDomain` fails with `invalid_name`, with a message for the first rule
+it breaks. The name is also the domain's knowledge folder (see Configuration and validation), so
+it has to be a plain folder name on every filesystem: no separators, no
+hidden or relative folders, nothing that reads as a flag. ASCII because
+SQLite's `NOCASE` folds only ASCII letters while macOS folders ignore case for
+all of them, so "Ärger" and "ärger" could be two domains sharing a folder, and
+because macOS and Linux disagree on whether "é" written two ways is one name.
+Domains made before the rule aren't checked again; knowledge treats one
+whose name fails `isDomainName` as having no pages. Domains
 are listed most recently used first: by their sessions' latest activity, or
 their creation if they have none.
 
@@ -454,6 +464,39 @@ real. With tool search off, MCP tools come from the slice (see MCP
 servers); with both off there is no summary call. When knowledge is real,
 the instructions will say that a lesson may name tools this session doesn't
 have, and to use only the tools it was given.
+
+**Knowledge pages (planned, being built in pieces).** A domain's knowledge
+is the `.md` files directly in `<home>/knowledge/<domain name>/`, the stored
+name exactly; a missing folder is no pages, and nesting and other files are
+ignored. Knowledge owns the folder: `createDomain` doesn't make it, and while
+pages are written by hand, so does the user. A page's frontmatter holds one
+line, `description`: what the page covers and when it applies, since it's
+all selection sees. Its body is one self-contained topic of specific lessons
+("when X, do Y, because Z"), at most 8,000 characters; a longer page, or one
+without a description, is left out with a notice to fix it, never trimmed.
+A page is chosen or skipped whole, so what isn't always relevant together
+belongs on separate pages, and pages whose descriptions overlap belong on
+one. The filename is the page's id. Selection is classification, not
+generation: code removes the pages already in view, then one `classify`
+call asks, for each remaining page, whether the task (the summary, with the
+descriptions of the pages in view) also needs it; code keeps those at a
+probability of 0.5 or more, highest first, at most 5, so a result is at most
+40,000 characters and within `MAX_KNOWLEDGE_CHARS` by construction. A
+`knowledge` item records the pages it carried, and those ids are what's in
+view. `classify` is the provider's second call beside `callModel`: text and
+named yes/no questions in, a probability for each out. Each adapter answers
+it with a cheap model through its own API (`openai-responses.ts`,
+`anthropic-messages.ts`), or with OpenAI's Decisions API
+(`openai-decisions.ts`, `gpt-6-luna`) when the setting `classifier:
+decisions` says the account has it; `model`, the default, works for every
+account, and `decisions` needs `provider: openai`. That setting describes
+what the user has, not a comparison of implementations. Writing pages
+(learning, folders, history), pages that always apply, linked reference
+files, keyword or embedding search and more than 400 pages in a domain come
+later. This follows the field: products that kept opaque learned memory
+moved back to files people can read and edit (Cursor, Windsurf, Codex's own
+advice), and a description to select by plus a body to load is how skills,
+Claude Code's memory and Karpathy's LLM wiki are found.
 
 When to search is session's: once a run starts, after the message is saved and
 before its first model call, and again on the first call after a compaction,

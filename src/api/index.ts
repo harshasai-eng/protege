@@ -13,7 +13,7 @@ import {
 } from "../config/index.ts";
 import { countToolsWithinLimit } from "../context/index.ts";
 import { startServers, type McpServerStart, type McpTool } from "../mcp/index.ts";
-import { ApiError, type Engine, type Session } from "../protocol/index.ts";
+import { ApiError, isDomainName, type Engine, type Session } from "../protocol/index.ts";
 import { createProvider } from "../provider/index.ts";
 import { createLiveSession, resumeLiveSession, type SessionDependencies } from "../session/index.ts";
 import { checkDatabase, checkHome, openStorage, prepareDatabase, prepareHome } from "../storage/index.ts";
@@ -93,6 +93,10 @@ export async function createEngine(paths: ProtegePaths = installPaths()): Promis
 
       if (name.length > MAX_DOMAIN_NAME_CHARS) {
         throw new ApiError("invalid_name", `A domain name can be at most ${MAX_DOMAIN_NAME_CHARS} characters`);
+      }
+
+      if (!isDomainName(name)) {
+        throw new ApiError("invalid_name", "A domain name can use letters, numbers, spaces, - and _, and must start with a letter or number");
       }
 
       if (!(await storage.createDomain(name))) {
