@@ -1062,11 +1062,14 @@ and a failure after a cancel isn't retried, since a cancelled attempt can end
 looking busy: a cancelled OpenAI stream just ends, like one that closed early.
 Retrying is safe because requests are stateless: a failed attempt leaves
 nothing stored at the provider. After the last retry, the last error ends the
-run. Not yet handled: a stream that stalls, sending nothing while its
-connection stays open. Both SDKs stop their timeout once the response begins,
-so the call waits until it's cancelled, which a worker, with no one watching,
-never is. The plan is an idle timeout, one shared helper both adapters reset on
-each event, that ends the attempt as `provider_unavailable` so it's retried.
+run. A stream that stalls, sending nothing while its connection stays open,
+fails after 5 minutes and is retried like a dropped one: Anthropic's SDK has a
+`streamIdleTimeout` of 5 minutes, and Node's `fetch`, under OpenAI's, gives up
+on a response body that sends nothing for 5 minutes (undici's `bodyTimeout`),
+as Codex's own 5-minute stream idle timeout does. Both are defaults Protege
+relies on rather than sets; OpenAI's is Node's, pinned by the runtime Protege
+ships. So a run, a worker's included, never waits on a stalled provider for
+more than about 25 minutes, five attempts' worth, before it stops.
 
 ## MCP servers
 

@@ -258,8 +258,9 @@ export function classifyError(error: unknown): unknown {
     return error;
   }
 
-  // Includes timeouts. A connection that dropped partway through a stream comes as fetch's own error, which
-  // Anthropic's SDK wraps as a connection error and OpenAI's doesn't; only its words say which.
+  // Includes timeouts. A stream whose connection dropped, or that sent nothing for 5 minutes (fetch's body timeout),
+  // fails with fetch's own error, which Anthropic's SDK wraps as a connection error and OpenAI's doesn't; only its
+  // words say which.
   if (error instanceof APIConnectionError || (error instanceof TypeError && error.message === "terminated")) {
     return new ProviderError("provider_unavailable", error.message);
   }
