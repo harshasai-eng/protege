@@ -936,7 +936,13 @@ Session dependencies carry it, and session passes the budget to
 model's context window and pricing, which a smaller model would need lower.
 
 The OpenAI adapter calls the Responses API through the official `openai` SDK,
-without streaming and with the SDK's own retries off. It is stateless:
+with the SDK's own retries off. It streams and reads the response whole, as
+the Anthropic adapter does, so both adapters call the same way and a long
+reply never leaves the connection idle. It reads the raw events, keeping the
+response from the last `response.completed`, `response.incomplete` or
+`response.failed`, rather than use the SDK's stream helper, whose final
+response adds parsed fields to each item, which would be saved and sent back.
+It is stateless:
 `store: false`, the whole view on every call, encrypted reasoning included so
 it can be sent back, and the session ID as `prompt_cache_key`. Items the model
 produced are replayed exactly as saved in `providerItem`, and one another API
@@ -956,9 +962,13 @@ request with the instruction added last, so its prefix stays cached. It keeps
 `tool_choice: "auto"` like Anthropic's, which needs it for its cache; whether
 OpenAI's cache would notice `"none"` is undocumented and unverified. A response
 maps `incomplete` to `output_limit` or `content_filtered`. Failures become
-`provider_unavailable` (429, 5xx, no connection, timeout, or a failed response
-the server blamed on itself), `context_limit` (a 400 for context length) or
-`provider_error`; a cancel stays a cancel. An account out of quota or credit
+`provider_unavailable` (429, 5xx, no connection, timeout, a stream that
+dropped or closed before its response finished, or a failed response or
+mid-stream error the server blamed on itself), `context_limit` (a 400 for
+context length) or `provider_error`; a cancel stays a cancel. A dropped
+connection comes as fetch's bare `TypeError: terminated`, which Anthropic's SDK
+wraps as a connection error and OpenAI's doesn't, so the adapter knows it by
+its words. An account out of quota or credit
 also gets a 429, but waiting won't lift it, so the codes Codex treats that way
 are a `provider_error`. The live smoke tests run only with
 `PROTEGE_SMOKE=1` and a key: many shells export `OPENAI_API_KEY` for other
@@ -1002,12 +1012,12 @@ an empty one is refused. A thinking block cut off mid-stream has an empty
 signature and would be refused on every later request, so it isn't saved.
 Stop reasons map `max_tokens` to `output_limit` and `refusal` to
 `content_filtered`, keeping no items, since a refusal can stop mid-block too.
-A message with no stop reason, from a stream that closed early, is
-`provider_unavailable`; an ending the adapter doesn't know is a
-`provider_error`. Failures are classified like OpenAI's, adding 529 and the
-busy error types that arrive mid-stream without a status; "prompt is too long"
-is told only by its words, and a spend cap is a 429 that becomes a
-`provider_error`.
+An ending the adapter doesn't know is a `provider_error`. Failures are
+classified like OpenAI's, adding 529 and the busy error types that arrive
+mid-stream without a status; "prompt is too long" is told only by its words,
+and a spend cap is a 429 that becomes a `provider_error`. A stream that closed
+before the message finished is `provider_unavailable`: the SDK reports it as
+its own error, not the API's, told by its words too.
 Input tokens count cache reads and writes, as OpenAI's include cached ones. Its
 smoke tests check what only the API can: a round trip that reads the cache, a
 tool added in a system message beside a note with an MCP-style schema, a
@@ -1047,10 +1057,16 @@ activity. It waits for the provider's hint when there is one (the adapters
 read OpenAI's `retry-after-ms` and Anthropic's `retry-after` into
 `ProviderError.retryAfterMs`), otherwise backoff of 1s, 2s, 4s and 8s, each
 varied by up to 20% so workers that hit the same limit don't retry together.
-No wait exceeds 60s, whatever the hint says. A cancel ends the wait at once.
+No wait exceeds 60s, whatever the hint says. A cancel ends the wait at once,
+and a failure after a cancel isn't retried, since a cancelled attempt can end
+looking busy: a cancelled OpenAI stream just ends, like one that closed early.
 Retrying is safe because requests are stateless: a failed attempt leaves
 nothing stored at the provider. After the last retry, the last error ends the
-run.
+run. Not yet handled: a stream that stalls, sending nothing while its
+connection stays open. Both SDKs stop their timeout once the response begins,
+so the call waits until it's cancelled, which a worker, with no one watching,
+never is. The plan is an idle timeout, one shared helper both adapters reset on
+each event, that ends the attempt as `provider_unavailable` so it's retried.
 
 ## MCP servers
 

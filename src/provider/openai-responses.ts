@@ -2,7 +2,7 @@ import OpenAI, { APIConnectionError, APIError, APIUserAbortError } from "openai"
 import type {
   FunctionTool,
   Response,
-  ResponseCreateParamsNonStreaming,
+  ResponseCreateParamsStreaming,
   ResponseInputItem,
   ResponseOutputItem,
 } from "openai/resources/responses/responses";
@@ -35,12 +35,24 @@ export function createOpenAIAttempt(apiKey: string): ModelAttempt {
   const client = new OpenAI({ apiKey, baseURL: BASE_URL, maxRetries: 0 });
 
   return async (request, signal) => {
-    let response: Response;
+    let response: Response | null = null;
 
+    // Streamed, then read whole, as the Anthropic adapter does, so a long reply never leaves the connection idle. The
+    // raw events, not the SDK's stream helper, whose response adds parsed fields that would be saved and sent back.
     try {
-      response = await client.responses.create(buildRequestBody(request), { signal });
+      const events = await client.responses.create(buildRequestBody(request), { signal });
+
+      for await (const event of events) {
+        if (event.type === "response.completed" || event.type === "response.incomplete" || event.type === "response.failed") {
+          response = event.response;
+        }
+      }
     } catch (error) {
       throw classifyError(error);
+    }
+
+    if (response === null) {
+      throw new ProviderError("provider_unavailable", "The response ended before it finished");
     }
 
     return readResponse(response);
@@ -48,7 +60,7 @@ export function createOpenAIAttempt(apiKey: string): ModelAttempt {
 }
 
 /** Stateless: the whole view goes every time, and nothing is stored at OpenAI. */
-export function buildRequestBody(request: ModelRequest): ResponseCreateParamsNonStreaming {
+export function buildRequestBody(request: ModelRequest): ResponseCreateParamsStreaming {
   const { prompt, items, cacheKey, summaryInstruction } = request;
   const input = toInput(items);
 
@@ -65,6 +77,7 @@ export function buildRequestBody(request: ModelRequest): ResponseCreateParamsNon
     // The session's own tools, the same on every request, so they stay in the cached prefix.
     tools: prompt.tools.map(functionTool),
     tool_choice: "auto",
+    stream: true,
     store: false,
     include: ["reasoning.encrypted_content"],
     prompt_cache_key: cacheKey,
@@ -180,8 +193,7 @@ function asObject(json: Json): { [key: string]: unknown } {
 /** Translates the response; a failed or unfinished one is a ProviderError. */
 export function readResponse(response: Response): ModelResponse {
   if (response.status === "failed") {
-    const code = response.error?.code;
-    const busy = code === "server_error" || code === "rate_limit_exceeded";
+    const busy = BUSY_CODES.has(response.error?.code ?? "");
     throw new ProviderError(busy ? "provider_unavailable" : "provider_error", response.error?.message ?? "The response failed");
   }
 
@@ -234,6 +246,9 @@ function toModelItem(item: ResponseOutputItem): ModelResponseItem {
   }
 }
 
+/** The error codes OpenAI sends for being busy, in a failed response or mid-stream without a status. */
+const BUSY_CODES = new Set(["server_error", "rate_limit_exceeded"]);
+
 /** An account out of credit or over its usage limit, as Codex names them. */
 const QUOTA_CODES = new Set(["insufficient_quota", "credit_balance_exhausted", "organization_usage_limit_exceeded"]);
 
@@ -243,8 +258,9 @@ export function classifyError(error: unknown): unknown {
     return error;
   }
 
-  // Includes timeouts.
-  if (error instanceof APIConnectionError) {
+  // Includes timeouts. A connection that dropped partway through a stream comes as fetch's own error, which
+  // Anthropic's SDK wraps as a connection error and OpenAI's doesn't; only its words say which.
+  if (error instanceof APIConnectionError || (error instanceof TypeError && error.message === "terminated")) {
     return new ProviderError("provider_unavailable", error.message);
   }
 
@@ -256,7 +272,7 @@ export function classifyError(error: unknown): unknown {
       return new ProviderError("provider_error", error.message);
     }
 
-    if (status === 429 || status >= 500) {
+    if (status === 429 || status >= 500 || BUSY_CODES.has(error.code ?? "")) {
       return new ProviderError("provider_unavailable", error.message, retryAfterMs(error));
     }
 

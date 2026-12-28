@@ -1,4 +1,5 @@
 import {
+  AnthropicError,
   APIConnectionTimeoutError,
   APIError,
   APIUserAbortError,
@@ -8,7 +9,7 @@ import {
   RateLimitError,
 } from "@anthropic-ai/sdk";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ItemBody, ProviderItem, SessionPrompt, StoredItem, ToolDefinition } from "../storage/index.ts";
 import { listBuiltInTools } from "../tools/index.ts";
 import { ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
@@ -289,12 +290,11 @@ describe("the response", () => {
     expect(read.items.map((item) => item.providerItem)).toEqual([native(thinking), native(said)]);
   });
 
-  test("a refusal keeps nothing; a stream that closed early is worth retrying; an unknown ending is an error", () => {
+  test("a refusal keeps nothing; an unknown ending is an error", () => {
     expect(readResponse(message({ content: [thinking] as BetaMessage["content"], stop_reason: "refusal" }))).toMatchObject({
       items: [],
       stopReason: "content_filtered",
     });
-    expect(() => readResponse(message({ stop_reason: null }))).toThrow(expect.objectContaining({ endReason: "provider_unavailable" }));
     expect(() => readResponse(message({ stop_reason: "pause_turn" }))).toThrow(expect.objectContaining({ endReason: "provider_error" }));
   });
 });
@@ -333,12 +333,51 @@ describe("errors", () => {
     expect(hint("soon")).toBeUndefined();
   });
 
-  test("a cancel and a bug pass through unchanged", () => {
+  test("a cancel and a bug pass through unchanged, even one the SDK reports", () => {
     const abort = new APIUserAbortError();
     const bug = new TypeError("oops");
+    const sdkBug = new AnthropicError("Unable to parse tool parameter JSON from model");
 
     expect(classifyError(abort)).toBe(abort);
     expect(classifyError(bug)).toBe(bug);
+    expect(classifyError(sdkBug)).toBe(sdkBug);
+  });
+});
+
+/** Serves each call the given server-sent events, then ends the stream: closed, as the API would, or dropped, as a
+ *  lost connection is. Stubbed before the attempt is made, since the client picks up fetch when it's created. */
+function serve(events: object[], then: "close" | "drop" = "close") {
+  vi.stubGlobal("fetch", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const event of events) {
+          controller.enqueue(new TextEncoder().encode(`event: ${(event as { type: string }).type}\ndata: ${JSON.stringify(event)}\n\n`));
+        }
+
+        if (then === "close") controller.close();
+        else controller.error(new TypeError("terminated"));
+      },
+    });
+
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+  });
+}
+
+describe("the stream", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const ask = request([item(1, { kind: "user", content: { text: "Hi" }, metadata: null })]);
+  const started = { type: "message_start", message: message({ stop_reason: null, content: [] }) };
+
+  test("one that closes or drops before the message finishes is retryable", async () => {
+    for (const events of [[], [started]]) {
+      for (const then of ["close", "drop"] as const) {
+        serve(events, then);
+        await expect(createAnthropicAttempt("key")(ask, new AbortController().signal)).rejects.toMatchObject({ endReason: "provider_unavailable" });
+      }
+    }
   });
 });
 

@@ -23,6 +23,8 @@ the code well enough to maintain and extend it myself.
 - Write and verify tests alongside each increment. Show how a test
   catches a mistake when useful.
 - Avoid unrelated changes and premature implementations.
+- Don't add a Co-Authored-By line, or any other AI attribution, to
+  commit messages or pull requests.
 
 ## After each increment
 

@@ -26,7 +26,8 @@ const FIRST_RETRY_MS = 1000;
 /** No wait is longer, even when the provider asks for one. */
 const MAX_RETRY_WAIT_MS = 60_000;
 
-/** Retries only provider_unavailable. Anything else, or the last failure, is thrown as is. */
+/** Retries only provider_unavailable. Anything else, the last failure, or a failure after a cancel, is thrown as is:
+ *  a cancelled attempt can end looking like a busy one, such as a stream that closed early. */
 export function withRetries(attempt: ModelAttempt): CallModel {
   return async (request, signal, onRetry) => {
     for (let retry = 0; ; retry++) {
@@ -35,7 +36,7 @@ export function withRetries(attempt: ModelAttempt): CallModel {
       } catch (error) {
         const busy = error instanceof ProviderError && error.endReason === "provider_unavailable";
 
-        if (!busy || retry === MAX_RETRIES) {
+        if (!busy || retry === MAX_RETRIES || signal.aborted) {
           throw error;
         }
 

@@ -1,4 +1,4 @@
-import Anthropic, { APIConnectionError, APIError, APIUserAbortError } from "@anthropic-ai/sdk";
+import Anthropic, { AnthropicError, APIConnectionError, APIError, APIUserAbortError } from "@anthropic-ai/sdk";
 import { transformJSONSchema } from "@anthropic-ai/sdk/lib/transform-json-schema";
 import type {
   BetaContentBlock,
@@ -290,9 +290,6 @@ function stopReason(reason: BetaStopReason | null): ModelStopReason {
     case "max_tokens":
     case "model_context_window_exceeded":
       return "output_limit";
-    // The stream closed before the message finished.
-    case null:
-      throw new ProviderError("provider_unavailable", "The response ended before it finished");
     default:
       throw new ProviderError("provider_error", `The response ended ${reason}`);
   }
@@ -316,6 +313,9 @@ function toModelItem(block: BetaContentBlock): ModelResponseItem {
 
 /** The error types Anthropic sends for being busy, which also arrive mid-stream, without a status. */
 const BUSY_TYPES = new Set(["overloaded_error", "rate_limit_error", "api_error"]);
+
+/** How the SDK says a stream closed before the message finished: before any event, or before the message's last. */
+const CLOSED_EARLY = ["request ended without sending any chunks", "stream ended without producing a Message"];
 
 /** The monthly spend cap of the account's tier, and a contract's. */
 const SPEND_LIMIT_CODES = new Set(["enforced_spend_limit_reached", "contract_spend_limit_reached"]);
@@ -349,6 +349,11 @@ export function classifyError(error: unknown): unknown {
     }
 
     return new ProviderError("provider_error", error.message);
+  }
+
+  // The SDK's own error, not the API's, so only its words say which.
+  if (error instanceof AnthropicError && CLOSED_EARLY.some((words) => error.message.startsWith(words))) {
+    return new ProviderError("provider_unavailable", "The response ended before it finished");
   }
 
   // Not from the API: a bug, which session ends as internal_error.

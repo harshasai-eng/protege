@@ -7,7 +7,7 @@ import {
   RateLimitError,
 } from "openai";
 import type { Response } from "openai/resources/responses/responses";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ItemBody, ProviderItem, SessionPrompt, StoredItem } from "../storage/index.ts";
 import { ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
 import { buildRequestBody, classifyError, createOpenAIAttempt, readResponse } from "./openai-responses.ts";
@@ -42,6 +42,7 @@ describe("the request", () => {
       input: [{ role: "user", content: "Hi" }],
       tools: [{ type: "function", name: "grep", description: "Search", parameters: prompt.tools[0]?.parameters, strict: true }],
       tool_choice: "auto",
+      stream: true,
       store: false,
       include: ["reasoning.encrypted_content"],
       prompt_cache_key: "session-1",
@@ -224,6 +225,65 @@ describe("the response", () => {
   });
 });
 
+/** Serves each call the given server-sent events, then ends the stream: closed, as the API would, or dropped, as a
+ *  lost connection is. Stubbed before the attempt is made, since the client picks up fetch when it's created. */
+function serve(events: object[], then: "close" | "drop" = "close") {
+  vi.stubGlobal("fetch", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const event of events) {
+          controller.enqueue(new TextEncoder().encode(`event: ${(event as { type: string }).type}\ndata: ${JSON.stringify(event)}\n\n`));
+        }
+
+        if (then === "close") controller.close();
+        else controller.error(new TypeError("terminated"));
+      },
+    });
+
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+  });
+}
+
+describe("the stream", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const ask = request([item(1, { kind: "user", content: { text: "Hi" }, metadata: null })]);
+  const message = { type: "message", id: "msg_1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Hi.", annotations: [] }] };
+  const started = { type: "response.created", sequence_number: 0, response: response({ status: "in_progress" }) };
+
+  test("is read whole from its last event, the response exactly as the API sent it", async () => {
+    const output = [message, nativeCall] as Response["output"];
+    serve([started, { type: "response.completed", sequence_number: 1, response: response({ output }) }]);
+
+    const read = await createOpenAIAttempt("key")(ask, new AbortController().signal);
+
+    expect(read.stopReason).toBe("done");
+    expect(read.items.map((reply) => reply.providerItem)).toEqual([native(message), native(nativeCall)]);
+  });
+
+  test("one that closes or drops before the response finishes is retryable", async () => {
+    for (const events of [[], [started]]) {
+      for (const then of ["close", "drop"] as const) {
+        serve(events, then);
+        await expect(createOpenAIAttempt("key")(ask, new AbortController().signal)).rejects.toMatchObject({ endReason: "provider_unavailable" });
+      }
+    }
+  });
+
+  test("an error partway through is classified, retryable when the provider was busy", async () => {
+    const failing = (code: string) => {
+      serve([started, { type: "error", sequence_number: 1, code, message: "no", param: null }]);
+      return createOpenAIAttempt("key")(ask, new AbortController().signal);
+    };
+
+    await expect(failing("server_error")).rejects.toMatchObject({ endReason: "provider_unavailable" });
+    await expect(failing("invalid_prompt")).rejects.toMatchObject({ endReason: "provider_error" });
+  });
+
+});
+
 describe("errors", () => {
   const headers = new Headers();
 
@@ -236,6 +296,7 @@ describe("errors", () => {
     ["a bad key", new AuthenticationError(401, {}, "bad key", headers), "provider_error"],
     ["an exhausted quota, which waiting won't lift", new RateLimitError(429, { type: "insufficient_quota", code: "insufficient_quota" }, "quota", headers), "provider_error"],
     ["a spent credit balance", new RateLimitError(429, { code: "credit_balance_exhausted" }, "no credit", headers), "provider_error"],
+    ["a connection dropped mid-stream, as fetch's own error", new TypeError("terminated"), "provider_unavailable"],
   ])("%s becomes %s", (_label, error, endReason) => {
     expect(classifyError(error)).toMatchObject({ endReason });
     expect(classifyError(error)).toBeInstanceOf(ProviderError);
@@ -254,7 +315,7 @@ describe("errors", () => {
 
   test("a cancel and a bug pass through unchanged", () => {
     const abort = new APIUserAbortError();
-    const bug = new TypeError("oops");
+    const bug = new TypeError("Cannot read properties of undefined");
 
     expect(classifyError(abort)).toBe(abort);
     expect(classifyError(bug)).toBe(bug);

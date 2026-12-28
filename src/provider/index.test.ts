@@ -99,6 +99,19 @@ describe("withRetries", () => {
     await expect(call.result).resolves.toBe(reply);
   });
 
+  test("a failure after a cancel isn't retried, however busy it looks", async () => {
+    const controller = new AbortController();
+    const attempt = vi.fn<ModelAttempt>(async () => {
+      controller.abort();
+      throw busy();
+    });
+    const call = start(attempt, controller.signal);
+
+    await expect(call.result).rejects.toMatchObject({ endReason: "provider_unavailable" });
+    expect(call.onRetry).not.toHaveBeenCalled();
+    expect(attempt).toHaveBeenCalledTimes(1);
+  });
+
   test("a cancel during the wait stops at once, without another attempt", async () => {
     const controller = new AbortController();
     const attempt = failing(busy(30_000));
