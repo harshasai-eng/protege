@@ -478,23 +478,23 @@ A page is chosen or skipped whole, so what isn't always relevant together
 belongs on separate pages, and pages whose descriptions overlap belong on
 one. The filename is the page's id. Selection is classification, not
 generation: code removes the pages already in view, then one `classify`
-call asks, for each remaining page, whether the task (the summary, with the
-descriptions of the pages in view) also needs it; code keeps those at a
+call asks, for each remaining page, whether the task (the summary alone)
+needs it; code keeps those at a
 probability of 0.5 or more, highest first, at most 5, so a result is at most
 40,000 characters and within `MAX_KNOWLEDGE_CHARS` by construction. A
 `knowledge` item records the pages it carried, and those ids are what's in
-view. `classify` is the provider's second call beside `callModel`: text and
-named yes/no questions in, a probability for each out. Each adapter answers
-it with a cheap model through its own API (`openai-responses.ts`,
-`anthropic-messages.ts`), or with OpenAI's Decisions API
+view. Pages in view are never shown to the classifier, as in every tool
+and memory selector checked: what's loaded is dropped by id, the rest scored
+on its own. `classify` (see Provider boundary) answers with a cheap model
+through each provider's own API, or will with OpenAI's Decisions API
 (`openai-decisions.ts`, `gpt-6-luna`) when the setting `classifier:
 decisions` says the account has it; `model`, the default, works for every
 account, and `decisions` needs `provider: openai`. That setting describes
 what the user has, not a comparison of implementations. Writing pages
 (learning, folders, history), pages that always apply, linked reference
-files, keyword or embedding search and more than 400 pages in a domain come
-later. This follows the field: products that kept opaque learned memory
-moved back to files people can read and edit (Cursor, Windsurf, Codex's own
+files, keyword or embedding search and more than 400 pages in a domain (one
+`classify` call's limit) come later. This follows the field: products that
+kept opaque learned memory moved back to files people can read and edit (Cursor, Windsurf, Codex's own
 advice), and a description to select by plus a body to load is how skills,
 Claude Code's memory and Karpathy's LLM wiki are found.
 
@@ -919,9 +919,11 @@ than a stack trace.
 
 ## Provider boundary
 
-A provider adapter implements one `ModelAttempt`. It handles native settings,
-serialization, failure classification and retry hints. The shared `CallModel`
-owns retry timing, cancellation coordination and retry notifications.
+A provider adapter implements two attempts, each one try at one call: a
+`ModelAttempt` for the conversation and a `ClassifyAttempt` for yes/no
+questions. It handles native settings, serialization, failure classification
+and retry hints. The shared `withRetries` owns retry timing, cancellation
+coordination and retry notifications, for both.
 Only the adapter should know about the provider SDK. Each adapter is one file
 in `provider` named for its API, `openai-responses.ts` and
 `anthropic-messages.ts`, and `provider/index.ts` holds what they share. Each
@@ -929,11 +931,35 @@ client gets only the key Protege loaded, sent to the provider's official
 address, with the SDK's retries off.
 
 `createProvider(name, key)` gives `api` a `Provider` for the configured
-provider: its `callModel` and `compactAboveTokens`, the estimate above which
-the conversation is compacted.
+provider: its `callModel`, its `classify` and `compactAboveTokens`, the
+estimate above which the conversation is compacted.
 Session dependencies carry it, and session passes the budget to
 `compactContext`. The budget comes from the adapter, since it has to suit the
 model's context window and pricing, which a smaller model would need lower.
+
+`classify({ context, questions })` returns the probability that each
+question's answer is yes, in order: knowledge will ask whether each page
+applies to the task, and tool search the same of tools. It is cheap by
+design: `gpt-6-luna` without reasoning, or Claude Haiku 5.5 at low effort.
+Everything about questions and answers is shared, in `createClassify`: the
+instruction (`CLASSIFY_INSTRUCTION`), one user message with the context once
+and each question tagged `<question id="q1">`, and a strict schema for a list
+of answers, each an id and a probability. The adapter only sends those three
+through its API, streamed and read whole like a model call, and returns the
+reply's text. The schema names no question, so it is the same whatever the
+count: an API builds the grammar that holds the model to a schema once per
+schema and reuses it, and Anthropic refused to build one for an object
+naming 400 required ids. So the schema can't require every question be
+answered; reading checks, and a reply that misses one, or doesn't parse, is a
+`provider_error`, not a no, and isn't retried; nor is one refused or cut off.
+Answers are read by id, not position, so a reordered list can't pin an answer
+on the wrong question; an id answered twice keeps its last. Each is clamped
+to 0..1, since Anthropic's schemas refuse `minimum` and `maximum` and, against
+a cutoff, a value past either end means what the end does. A busy provider is
+retried as a model call is. No questions makes no call, and more than 400,
+the Decisions API's limit, is refused. The numbers are a model's estimates,
+not calibrated probabilities, which the Decisions API, planned as a third way
+to answer, gives.
 
 The OpenAI adapter calls the Responses API through the official `openai` SDK,
 with the SDK's own retries off. It streams and reads the response whole, as

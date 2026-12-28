@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Config } from "../config/index.ts";
 import { ApiError, type RunEvent, type Session } from "../protocol/index.ts";
 import { instructionsFor, NO_LESSONS, stoppedText, TASK_SUMMARY_INSTRUCTION, TOOL_NOT_RUN } from "../prompts/index.ts";
-import { ProviderError, type CallModel, type ModelRequest, type ModelResponse } from "../provider/index.ts";
+import { ProviderError, type CallModel, type Classify, type ModelRequest, type ModelResponse } from "../provider/index.ts";
 import { openStorage, prepareDatabase, type Storage, type StoredItem } from "../storage/index.ts";
 import { createTools, listBuiltInTools, mcpTools, searchTools, type RunTool, type ToolCall, type Tools } from "../tools/index.ts";
 import { searchKnowledge } from "../knowledge/index.ts";
@@ -107,9 +107,14 @@ const ranTool: RunTool = async (call) => {
  *  figure other than the provider's. */
 const COMPACT_ABOVE_TOKENS = 150_000;
 
+/** Session doesn't ask the provider yes/no questions yet, so a call would be a mistake. */
+const classify: Classify = async () => {
+  throw new Error("Session doesn't classify yet");
+};
+
 /** What a session is built from, for these tests. */
 function deps(callModel: CallModel, runTool: RunTool = ranTool) {
-  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, provider: { callModel, compactAboveTokens: COMPACT_ABOVE_TOKENS }, tools: toolsWith(runTool), config, notices: [] };
+  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, provider: { callModel, classify, compactAboveTokens: COMPACT_ABOVE_TOKENS }, tools: toolsWith(runTool), config, notices: [] };
 }
 
 async function startSession(callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {

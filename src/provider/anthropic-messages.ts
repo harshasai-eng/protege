@@ -13,10 +13,13 @@ import type {
   BetaTool,
   BetaToolResultBlockParam,
 } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import type { Message, MessageStreamParams } from "@anthropic-ai/sdk/resources/messages/messages";
 import type { Json } from "../protocol/index.ts";
 import type { StoredItem, ToolDefinition } from "../storage/index.ts";
 import {
   ProviderError,
+  type ClassifyAttempt,
+  type ClassifyPrompt,
   type ModelAttempt,
   type ModelRequest,
   type ModelResponse,
@@ -32,6 +35,13 @@ const EFFORT = "medium";
 /** The most the model can write, so no reply is cut short. Output is billed as it's made, and rate limits count only
  *  what's generated. */
 const MAX_OUTPUT_TOKENS = 128_000;
+
+/** The cheapest tier, for yes/no questions, at low effort: they're judged at a glance. It thinks by default. */
+const CLASSIFY_MODEL = "claude-haiku-5-5";
+const CLASSIFY_EFFORT = "low";
+
+/** Room for some thinking and an answer to every question: 400 answers come to a few thousand tokens. */
+const CLASSIFY_MAX_OUTPUT_TOKENS = 16_000;
 
 /** inline-tools lets a tool_addition carry a whole definition, so added tools needn't be declared up front.
  *  thinking-binding-controls allows drop_block. */
@@ -66,6 +76,43 @@ export function createAnthropicAttempt(apiKey: string): ModelAttempt {
 
     return readResponse(message);
   };
+}
+
+export function createAnthropicClassifyAttempt(apiKey: string): ClassifyAttempt {
+  const client = new Anthropic({ apiKey, baseURL: BASE_URL, maxRetries: 0 });
+
+  return async (prompt, signal) => {
+    let message: Message;
+
+    // Streamed, then read whole, as a model call is, so a long answer never leaves the connection idle.
+    try {
+      message = await client.messages.stream(buildClassifyBody(prompt), { signal }).finalMessage();
+    } catch (error) {
+      throw classifyError(error);
+    }
+
+    return readAnswerText(message);
+  };
+}
+
+/** The answer must match the schema exactly. The stable API: classify needs none of the betas a model call does. */
+export function buildClassifyBody(prompt: ClassifyPrompt): MessageStreamParams {
+  return {
+    model: CLASSIFY_MODEL,
+    max_tokens: CLASSIFY_MAX_OUTPUT_TOKENS,
+    system: prompt.instructions,
+    messages: [{ role: "user", content: prompt.input }],
+    output_config: { effort: CLASSIFY_EFFORT, format: { type: "json_schema", schema: prompt.schema } },
+  };
+}
+
+/** The text of a finished answer. One cut off or refused has no answer to read, so it's a provider_error. */
+export function readAnswerText(message: Message): string {
+  if (message.stop_reason !== "end_turn") {
+    throw new ProviderError("provider_error", `The answer ended ${message.stop_reason}`);
+  }
+
+  return message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
 }
 
 /** Stateless: the whole view goes every time. */

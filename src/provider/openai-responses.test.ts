@@ -9,8 +9,16 @@ import {
 import type { Response } from "openai/resources/responses/responses";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ItemBody, ProviderItem, SessionPrompt, StoredItem } from "../storage/index.ts";
-import { ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
-import { buildRequestBody, classifyError, createOpenAIAttempt, readResponse } from "./openai-responses.ts";
+import { createClassify, MAX_QUESTIONS, ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
+import {
+  buildClassifyBody,
+  buildRequestBody,
+  classifyError,
+  createOpenAIAttempt,
+  createOpenAIClassifyAttempt,
+  readAnswerText,
+  readResponse,
+} from "./openai-responses.ts";
 
 const prompt: SessionPrompt = {
   protegeVersion: "0.0.0-test",
@@ -284,6 +292,38 @@ describe("the stream", () => {
 
 });
 
+describe("classify", () => {
+  const schema = { type: "object", properties: { q1: { type: "number" } }, required: ["q1"], additionalProperties: false };
+  const answer = (part: object) => [{ type: "message", id: "msg_1", role: "assistant", status: "completed", content: [part] }] as Response["output"];
+
+  test("asks the cheapest model, without reasoning, for an answer matching the schema exactly", () => {
+    expect(buildClassifyBody({ instructions: "Estimate.", input: "<context>c</context>", schema })).toEqual({
+      model: "gpt-6-luna",
+      instructions: "Estimate.",
+      input: [{ role: "user", content: "<context>c</context>" }],
+      text: { format: { type: "json_schema", name: "answers", schema, strict: true } },
+      stream: true,
+      store: false,
+      reasoning: { effort: "none" },
+    });
+  });
+
+  test("reads a finished answer's text", () => {
+    const output = [nativeReasoning, ...answer({ type: "output_text", text: '{"q1": 0.9}', annotations: [] })] as Response["output"];
+    expect(readAnswerText(response({ output }))).toBe('{"q1": 0.9}');
+  });
+
+  test("an answer refused, cut off or failed has nothing to read; a busy failure is still retryable", () => {
+    const refused = response({ output: answer({ type: "refusal", refusal: "I can't help with that." }) });
+    const cutOff = response({ status: "incomplete", incomplete_details: { reason: "max_output_tokens" } });
+    const busy = response({ status: "failed", error: { code: "server_error", message: "down" } });
+
+    expect(() => readAnswerText(refused)).toThrow(expect.objectContaining({ endReason: "provider_error" }));
+    expect(() => readAnswerText(cutOff)).toThrow(expect.objectContaining({ endReason: "provider_error" }));
+    expect(() => readAnswerText(busy)).toThrow(expect.objectContaining({ endReason: "provider_unavailable" }));
+  });
+});
+
 describe("errors", () => {
   const headers = new Headers();
 
@@ -408,4 +448,24 @@ test.skipIf(!apiKey)("smoke: a tool added partway through the conversation can b
   );
 
   expect(reply.items.some((answer) => answer.kind === "tool_call" && answer.content.name === "get_weather")).toBe(true);
+});
+
+const relevance = {
+  context: "Reconcile the March bank feed against the general ledger",
+  questions: ["Is this about matching bank transactions to accounting records?", "Is this about baking sourdough bread?"],
+};
+
+test.skipIf(!apiKey)("smoke: classify scores a relevant question high and an irrelevant one low", { timeout: 120_000 }, async () => {
+  const [relevant, irrelevant] = await createClassify(createOpenAIClassifyAttempt(apiKey ?? ""))(relevance, new AbortController().signal, () => {});
+
+  expect(relevant).toBeGreaterThan(0.5);
+  expect(irrelevant).toBeLessThan(0.5);
+});
+
+// The schema then has 400 properties: both APIs limit how complex a schema may be.
+test.skipIf(!apiKey)("smoke: classify answers as many questions as it takes at once", { timeout: 300_000 }, async () => {
+  const questions = Array.from({ length: MAX_QUESTIONS }, (_, index) => `Is ${index + 1} an even number?`);
+  const answers = await createClassify(createOpenAIClassifyAttempt(apiKey ?? ""))({ context: "Numbers", questions }, new AbortController().signal, () => {});
+
+  expect(answers).toHaveLength(MAX_QUESTIONS);
 });

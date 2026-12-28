@@ -10,6 +10,8 @@ import type { Json } from "../protocol/index.ts";
 import type { StoredItem, ToolDefinition } from "../storage/index.ts";
 import {
   ProviderError,
+  type ClassifyAttempt,
+  type ClassifyPrompt,
   type ModelAttempt,
   type ModelRequest,
   type ModelResponse,
@@ -23,6 +25,9 @@ const REASONING_EFFORT = "medium";
 
 const MAX_OUTPUT_TOKENS: number | undefined = undefined;
 
+/** The cheapest tier, for yes/no questions, without reasoning: they're judged at a glance. */
+const CLASSIFY_MODEL = "gpt-6-luna";
+
 /** Marks the native items this adapter saves in providerItem, and the only ones it replays as they came. */
 const API = "openai-responses";
 
@@ -34,29 +39,37 @@ export function createOpenAIAttempt(apiKey: string): ModelAttempt {
   // Retries belong to withRetries, which knows about cancellation and tells the client.
   const client = new OpenAI({ apiKey, baseURL: BASE_URL, maxRetries: 0 });
 
-  return async (request, signal) => {
-    let response: Response | null = null;
+  return async (request, signal) => readResponse(await streamResponse(client, buildRequestBody(request), signal));
+}
 
-    // Streamed, then read whole, as the Anthropic adapter does, so a long reply never leaves the connection idle. The
-    // raw events, not the SDK's stream helper, whose response adds parsed fields that would be saved and sent back.
-    try {
-      const events = await client.responses.create(buildRequestBody(request), { signal });
+export function createOpenAIClassifyAttempt(apiKey: string): ClassifyAttempt {
+  const client = new OpenAI({ apiKey, baseURL: BASE_URL, maxRetries: 0 });
 
-      for await (const event of events) {
-        if (event.type === "response.completed" || event.type === "response.incomplete" || event.type === "response.failed") {
-          response = event.response;
-        }
+  return async (prompt, signal) => readAnswerText(await streamResponse(client, buildClassifyBody(prompt), signal));
+}
+
+/** Streamed, then read whole, as the Anthropic adapter does, so a long reply never leaves the connection idle. The
+ *  raw events, not the SDK's stream helper, whose response adds parsed fields that would be saved and sent back. */
+async function streamResponse(client: OpenAI, body: ResponseCreateParamsStreaming, signal: AbortSignal): Promise<Response> {
+  let response: Response | null = null;
+
+  try {
+    const events = await client.responses.create(body, { signal });
+
+    for await (const event of events) {
+      if (event.type === "response.completed" || event.type === "response.incomplete" || event.type === "response.failed") {
+        response = event.response;
       }
-    } catch (error) {
-      throw classifyError(error);
     }
+  } catch (error) {
+    throw classifyError(error);
+  }
 
-    if (response === null) {
-      throw new ProviderError("provider_unavailable", "The response ended before it finished");
-    }
+  if (response === null) {
+    throw new ProviderError("provider_unavailable", "The response ended before it finished");
+  }
 
-    return readResponse(response);
-  };
+  return response;
 }
 
 /** Stateless: the whole view goes every time, and nothing is stored at OpenAI. */
@@ -83,6 +96,19 @@ export function buildRequestBody(request: ModelRequest): ResponseCreateParamsStr
     prompt_cache_key: cacheKey,
     reasoning: { effort: REASONING_EFFORT },
     ...(MAX_OUTPUT_TOKENS !== undefined && { max_output_tokens: MAX_OUTPUT_TOKENS }),
+  };
+}
+
+/** The answer must match the schema exactly. Nothing is kept at OpenAI. */
+export function buildClassifyBody(prompt: ClassifyPrompt): ResponseCreateParamsStreaming {
+  return {
+    model: CLASSIFY_MODEL,
+    instructions: prompt.instructions,
+    input: [{ role: "user", content: prompt.input }],
+    text: { format: { type: "json_schema", name: "answers", schema: prompt.schema, strict: true } },
+    stream: true,
+    store: false,
+    reasoning: { effort: "none" },
   };
 }
 
@@ -192,11 +218,7 @@ function asObject(json: Json): { [key: string]: unknown } {
 
 /** Translates the response; a failed or unfinished one is a ProviderError. */
 export function readResponse(response: Response): ModelResponse {
-  if (response.status === "failed") {
-    const busy = BUSY_CODES.has(response.error?.code ?? "");
-    throw new ProviderError(busy ? "provider_unavailable" : "provider_error", response.error?.message ?? "The response failed");
-  }
-
+  throwIfFailed(response);
   const { usage } = response;
 
   return {
@@ -209,6 +231,31 @@ export function readResponse(response: Response): ModelResponse {
         : null,
     },
   };
+}
+
+/** The text of a finished answer. One cut off or refused has no answer to read, so it's a provider_error. */
+export function readAnswerText(response: Response): string {
+  throwIfFailed(response);
+
+  if (response.status !== "completed") {
+    throw new ProviderError("provider_error", `The answer ended ${response.status}`);
+  }
+
+  const parts = response.output.flatMap((item) => (item.type === "message" ? item.content : []));
+
+  if (parts.some((part) => part.type === "refusal")) {
+    throw new ProviderError("provider_error", "The model refused to answer");
+  }
+
+  return parts.map((part) => (part.type === "output_text" ? part.text : "")).join("");
+}
+
+/** A failed response is a ProviderError, retryable when the server blamed itself. */
+function throwIfFailed(response: Response): void {
+  if (response.status === "failed") {
+    const busy = BUSY_CODES.has(response.error?.code ?? "");
+    throw new ProviderError(busy ? "provider_unavailable" : "provider_error", response.error?.message ?? "The response failed");
+  }
 }
 
 function stopReason(response: Response): ModelStopReason {

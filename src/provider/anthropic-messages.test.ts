@@ -9,11 +9,20 @@ import {
   RateLimitError,
 } from "@anthropic-ai/sdk";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import type { Message } from "@anthropic-ai/sdk/resources/messages/messages";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ItemBody, ProviderItem, SessionPrompt, StoredItem, ToolDefinition } from "../storage/index.ts";
 import { listBuiltInTools } from "../tools/index.ts";
-import { ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
-import { buildRequestBody, classifyError, createAnthropicAttempt, readResponse } from "./anthropic-messages.ts";
+import { createClassify, MAX_QUESTIONS, ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
+import {
+  buildClassifyBody,
+  buildRequestBody,
+  classifyError,
+  createAnthropicAttempt,
+  createAnthropicClassifyAttempt,
+  readAnswerText,
+  readResponse,
+} from "./anthropic-messages.ts";
 
 const grep = { name: "grep", description: "Search", parameters: { type: "object", properties: {}, required: [], additionalProperties: false } };
 const prompt: SessionPrompt = { protegeVersion: "0.0.0-test", instructions: "Be helpful.", tools: [grep] };
@@ -299,6 +308,32 @@ describe("the response", () => {
   });
 });
 
+describe("classify", () => {
+  const schema = { type: "object", properties: { q1: { type: "number" } }, required: ["q1"], additionalProperties: false };
+  const answer = (fields: Partial<Message>) => ({ ...message({}), ...fields }) as Message;
+
+  test("asks the cheapest model, at low effort and without betas, for an answer matching the schema", () => {
+    expect(buildClassifyBody({ instructions: "Estimate.", input: "<context>c</context>", schema })).toEqual({
+      model: "claude-haiku-5-5",
+      max_tokens: 16_000,
+      system: "Estimate.",
+      messages: [{ role: "user", content: "<context>c</context>" }],
+      output_config: { effort: "low", format: { type: "json_schema", schema } },
+    });
+  });
+
+  test("reads a finished answer's text, leaving out its thinking", () => {
+    const content = [thinking, { type: "text", text: '{"q1": 0.9}' }] as Message["content"];
+    expect(readAnswerText(answer({ content, stop_reason: "end_turn" }))).toBe('{"q1": 0.9}');
+  });
+
+  test("an answer refused or cut off has nothing to read", () => {
+    for (const stop_reason of ["refusal", "max_tokens"] as const) {
+      expect(() => readAnswerText(answer({ stop_reason }))).toThrow(expect.objectContaining({ endReason: "provider_error" }));
+    }
+  });
+});
+
 describe("errors", () => {
   const headers = new Headers();
   // As the API sends them: the SDK takes the message and the type from this body.
@@ -493,4 +528,24 @@ test.skipIf(!apiKey)("smoke: a summary call answers in text", { timeout: 300_000
 
   expect(reply.items.some((answer) => answer.kind === "tool_call")).toBe(false);
   expect(reply.items.some((answer) => answer.kind === "assistant" && answer.content.text.length > 0)).toBe(true);
+});
+
+const relevance = {
+  context: "Reconcile the March bank feed against the general ledger",
+  questions: ["Is this about matching bank transactions to accounting records?", "Is this about baking sourdough bread?"],
+};
+
+test.skipIf(!apiKey)("smoke: classify scores a relevant question high and an irrelevant one low", { timeout: 120_000 }, async () => {
+  const [relevant, irrelevant] = await createClassify(createAnthropicClassifyAttempt(apiKey ?? ""))(relevance, new AbortController().signal, () => {});
+
+  expect(relevant).toBeGreaterThan(0.5);
+  expect(irrelevant).toBeLessThan(0.5);
+});
+
+// The schema then has 400 properties: both APIs limit how complex a schema may be.
+test.skipIf(!apiKey)("smoke: classify answers as many questions as it takes at once", { timeout: 300_000 }, async () => {
+  const questions = Array.from({ length: MAX_QUESTIONS }, (_, index) => `Is ${index + 1} an even number?`);
+  const answers = await createClassify(createAnthropicClassifyAttempt(apiKey ?? ""))({ context: "Numbers", questions }, new AbortController().signal, () => {});
+
+  expect(answers).toHaveLength(MAX_QUESTIONS);
 });
