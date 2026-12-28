@@ -122,18 +122,17 @@ test("a message runs; a tool call waits as ●, then prints ✓ with two lines o
   expect(lastFrame()).not.toContain("Working…");
 });
 
-test("recalled knowledge shows its first lines, and added tools show by name", async () => {
+test("recalled knowledge shows the pages it came from, and added tools show by name", async () => {
   const fake = fakeSession();
   const { press, screenText } = await chat(fake);
 
   await press("Go", keys.enter);
   await fake.emit(
-    { kind: "item", item: { id: 2, kind: "knowledge", text: "Lesson one\nLesson two\nLesson three" } },
+    { kind: "item", item: { id: 2, kind: "knowledge", pages: ["bank-reconciliation", "month-end close"] } },
     { kind: "item", item: { id: 3, kind: "added_tools", tools: ["read_invoice", "post_journal"] } },
   );
 
-  expect(screenText()).toMatch(/^  ◆ Learned from past work\n      Lesson one\n      Lesson two … more/m);
-  expect(screenText()).not.toContain("Lesson three");
+  expect(screenText()).toMatch(/^  ◆ Learned from past work\n      bank-reconciliation, month-end close/m);
   expect(screenText()).toMatch(/^  ◆ Added 2 tools\n      read_invoice, post_journal/m);
 });
 

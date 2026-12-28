@@ -12,6 +12,7 @@ import {
   type ProtegePaths,
 } from "../config/index.ts";
 import { countToolsWithinLimit } from "../context/index.ts";
+import { createKnowledge } from "../knowledge/index.ts";
 import { startServers, type McpServerStart, type McpTool } from "../mcp/index.ts";
 import { ApiError, isDomainName, type Engine, type Session } from "../protocol/index.ts";
 import { createProvider } from "../provider/index.ts";
@@ -69,6 +70,7 @@ export async function createEngine(paths: ProtegePaths = installPaths()): Promis
       version,
       storage,
       provider,
+      knowledge: createKnowledge(paths.home),
       tools: createTools(all.slice(0, count)),
       config,
       notices: [...config.mcpProblems, ...envProblems, ...problems, ...(leftOut ? [leftOut] : [])],

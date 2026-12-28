@@ -128,9 +128,9 @@ export async function taskSummary(request: ModelRequest, callModel: CallModelFor
 
 /** What earlier searches put in the view, so a search adds only what's new. A compaction drops them from
  *  the view, so the next search starts afresh with what the task needs now. */
-export function searchedFor(view: StoredItem[]): { knowledge: string[]; tools: string[] } {
+export function searchedFor(view: StoredItem[]): { pages: string[]; tools: string[] } {
   return {
-    knowledge: view.flatMap((item) => (item.kind === "knowledge" ? [item.content.text] : [])),
+    pages: view.flatMap((item) => (item.kind === "knowledge" ? item.metadata.pages : [])),
     tools: view.flatMap((item) => (item.kind === "added_tools" ? item.content.tools.map((tool) => tool.name) : [])),
   };
 }

@@ -86,7 +86,7 @@ export type ClientItem =
   | { id: number; kind: "stopped"; endReason: RunStopReason }
   | { id: number; kind: "compaction"; text: string }
   | { id: number; kind: "reminder"; text: string }
-  | { id: number; kind: "knowledge"; text: string }
+  | { id: number; kind: "knowledge"; pages: string[] }
   | { id: number; kind: "added_tools"; tools: string[] }
   | { id: number; kind: "other" };
 

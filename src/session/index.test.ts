@@ -5,18 +5,14 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Config } from "../config/index.ts";
 import { ApiError, type RunEvent, type Session } from "../protocol/index.ts";
-import { instructionsFor, NO_LESSONS, stoppedText, TASK_SUMMARY_INSTRUCTION, TOOL_NOT_RUN } from "../prompts/index.ts";
+import { instructionsFor, stoppedText, TASK_SUMMARY_INSTRUCTION, TOOL_NOT_RUN } from "../prompts/index.ts";
 import { ProviderError, type CallModel, type Classify, type ModelRequest, type ModelResponse } from "../provider/index.ts";
 import { openStorage, prepareDatabase, type Storage, type StoredItem } from "../storage/index.ts";
 import { createTools, listBuiltInTools, mcpTools, searchTools, type RunTool, type ToolCall, type Tools } from "../tools/index.ts";
-import { searchKnowledge } from "../knowledge/index.ts";
+import type { Knowledge } from "../knowledge/index.ts";
 import { createLiveSession, resumeLiveSession } from "./index.ts";
 
-// The real searches, spied on so a test can make them return something the placeholders don't.
-vi.mock("../knowledge/index.ts", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../knowledge/index.ts")>();
-  return { ...real, searchKnowledge: vi.fn(real.searchKnowledge) };
-});
+// The real tool search, spied on so a test can make it return something the placeholder doesn't.
 vi.mock("../tools/index.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("../tools/index.ts")>();
   return { ...real, searchTools: vi.fn(real.searchTools) };
@@ -107,14 +103,18 @@ const ranTool: RunTool = async (call) => {
  *  figure other than the provider's. */
 const COMPACT_ABOVE_TOKENS = 150_000;
 
-/** Session doesn't ask the provider yes/no questions yet, so a call would be a mistake. */
-const classify: Classify = async () => {
-  throw new Error("Session doesn't classify yet");
-};
+/** The provider's yes/no questions; only knowledge asks them, through these tests' searchKnowledge. */
+const classify = vi.fn<Classify>(async ({ questions }) => questions.map(() => 1));
+
+/** The lesson these tests' knowledge finds for any task, from one page, until that page is in view. */
+const LESSON = "Check the bank feed date";
+const searchKnowledge = vi.fn<Knowledge["search"]>(async ({ summary, pagesInView }) =>
+  pagesInView.includes("bank") ? null : { kind: "knowledge", content: { text: LESSON }, metadata: { summary, pages: ["bank"] } },
+);
 
 /** What a session is built from, for these tests. */
 function deps(callModel: CallModel, runTool: RunTool = ranTool) {
-  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, provider: { callModel, classify, compactAboveTokens: COMPACT_ABOVE_TOKENS }, tools: toolsWith(runTool), config, notices: [] };
+  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, provider: { callModel, classify, compactAboveTokens: COMPACT_ABOVE_TOKENS }, knowledge: { search: searchKnowledge }, tools: toolsWith(runTool), config, notices: [] };
 }
 
 async function startSession(callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {
@@ -1343,12 +1343,12 @@ test("with knowledge on, a run starts by summarizing the task and learning, and 
   expect(searchTools).not.toHaveBeenCalled();
   expect(taskSummaries.map((request) => request.items.map((item) => item.kind))).toEqual([["user"]]);
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "knowledge", "reminder"]);
-  expect(requests[0]?.items[1]).toMatchObject({ content: { text: NO_LESSONS }, metadata: { summary: "Closing March" } });
+  expect(requests[0]?.items[1]).toMatchObject({ content: { text: LESSON }, metadata: { summary: "Closing March", pages: ["bank"] } });
 
   // The next run searches again, but the knowledge already in view isn't added twice.
   await runToEnd(session, "And April");
   expect(taskSummaries).toHaveLength(2);
-  expect(vi.mocked(searchKnowledge).mock.lastCall?.[0]).toEqual({ summary: "Closing March", knowledgeInView: [NO_LESSONS] });
+  expect(searchKnowledge.mock.lastCall?.[0]).toEqual({ domain: "Work", summary: "Closing March", pagesInView: ["bank"], classify: expect.any(Function) });
   expect(requests[1]?.items.filter((item) => item.kind === "knowledge")).toHaveLength(1);
 });
 
@@ -1359,7 +1359,7 @@ test("with both on, tool search gets the lesson just found, and the model sees t
   const events = await runToEnd(session, "Read the notes");
 
   expect(activities(events)).toEqual(["learning", "searching", "working"]);
-  expect(searchTools).toHaveBeenCalledWith({ summary: "Closing March", knowledge: NO_LESSONS, toolsInView: [] });
+  expect(searchTools).toHaveBeenCalledWith({ summary: "Closing March", knowledge: LESSON, toolsInView: [] });
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "knowledge", "added_tools", "reminder"]);
   expect(requests[0]?.items[2]).toMatchObject({ content: { tools: [{ name: "read_file" }] }, metadata: { summary: "Closing March" } });
   expect(events).toContainEqual({ kind: "item", item: { id: expect.any(Number), kind: "added_tools", tools: ["read_file"] } });
@@ -1397,7 +1397,7 @@ test("after a compaction drops what search added, the next call searches again",
 });
 
 test("a lesson over its limit is logged and left out, and tool search never sees it", async () => {
-  vi.mocked(searchKnowledge).mockResolvedValueOnce({ kind: "knowledge", content: { text: "x".repeat(50_001) }, metadata: { summary: "" } });
+  searchKnowledge.mockResolvedValueOnce({ kind: "knowledge", content: { text: "x".repeat(50_001) }, metadata: { summary: "", pages: ["big"] } });
   const session = await startSearchingSession(bothOn, model(text("Hi")));
 
   await runToEnd(session, "Hello");
@@ -1405,6 +1405,53 @@ test("a lesson over its limit is logged and left out, and tool search never sees
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
   expect(searchTools).toHaveBeenCalledWith({ summary: "Closing March", knowledge: null, toolsInView: [] });
   await expectLogged(`search ${session.info.id}\n  Error: A knowledge result was over its limit`);
+});
+
+test("knowledge asks the provider's questions within the run, so a retry shows", async () => {
+  classify.mockImplementationOnce(async (_request, _signal, onRetry) => {
+    onRetry();
+    return [1];
+  });
+  searchKnowledge.mockImplementationOnce(async ({ summary, classify: ask }) => {
+    await ask({ context: summary, questions: ["Does the task need this?"] });
+    return null;
+  });
+  const session = await startSearchingSession(knowledgeOn, model(text("Hi")));
+
+  const events = await runToEnd(session, "Close March");
+
+  expect(activities(events)).toEqual(["learning", "retrying", "working"]);
+  expect(classify).toHaveBeenCalledWith({ context: "Closing March", questions: ["Does the task need this?"] }, expect.any(AbortSignal), expect.any(Function));
+});
+
+test("a knowledge failure is logged, and the run goes on without lessons, tool search still running", async () => {
+  searchKnowledge.mockRejectedValueOnce(new Error("The pages couldn't be read"));
+  const session = await startSearchingSession(bothOn, model(text("Hi")));
+
+  const events = await runToEnd(session, "Hello");
+
+  expect(events.at(-1)).toEqual({ kind: "run_result", endReason: "completed" });
+  expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
+  expect(searchTools).toHaveBeenCalledWith({ summary: "Closing March", knowledge: null, toolsInView: [] });
+  await expectLogged(`search ${session.info.id}\n  Error: The pages couldn't be read`);
+});
+
+test("a cancel while learning ends the run cancelled, not as a knowledge failure", async () => {
+  let session!: Session;
+  classify.mockImplementationOnce((_request, signal) => {
+    void session.cancel();
+    return untilCancelled(signal);
+  });
+  searchKnowledge.mockImplementationOnce(async ({ summary, classify: ask }) => {
+    await ask({ context: summary, questions: ["Does the task need this?"] });
+    return null;
+  });
+  session = await startSearchingSession(knowledgeOn, model(text("Hi")));
+
+  const events = await runToEnd(session, "Hello");
+
+  expect(events.at(-1)).toEqual({ kind: "run_result", endReason: "cancelled" });
+  expect(requests).toEqual([]);
 });
 
 test("a sub-agent gets its parent's added tools and nothing else from search", async () => {

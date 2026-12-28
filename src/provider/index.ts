@@ -62,7 +62,8 @@ export const MAX_QUESTIONS = 400;
 
 export const CLASSIFY_INSTRUCTION =
   "For each question, estimate the probability that its answer is yes, given only the context: 1 for certainly yes, " +
-  "0 for certainly no. Answer every question, with its id and its probability.";
+  "0 for certainly no. Judge each question on its own; any number of answers, including none, can be yes. Answer " +
+  "every question, with its id and its probability.";
 
 /** Asks the questions through the attempt, retried as a model call is, and returns the probability of yes for each,
  *  in order. Everything about questions and answers is here, so an adapter only sends what it's given. */
@@ -83,10 +84,11 @@ export function createClassify(attempt: ClassifyAttempt): Classify {
   };
 }
 
-/** The context once, then each question tagged with its id. */
+/** Each question tagged with its id, then the context: a caller asking the same questions about new context sends
+ *  the same start every time, which a provider can cache. */
 export function classifyInput(context: string, questions: string[]): string {
   const tagged = questions.map((question, index) => `<question id="${questionId(index)}">${question}</question>`);
-  return [`<context>\n${context}\n</context>`, ...tagged].join("\n");
+  return [...tagged, `<context>\n${context}\n</context>`].join("\n");
 }
 
 /** A list of answers, each a question's id and its probability. It names no question, so it's the same however many

@@ -41,13 +41,14 @@ function content(entry: Entry, folder: string, columns: number, band?: string) {
     case "summarized":
       return <Text dimColor>(earlier conversation summarized)</Text>;
     case "knowledge":
-      return <GainedView title="Learned from past work" text={entry.text} />;
+      // The pages it came from, by name, as added tools are.
+      return <GainedView title="Learned from past work" text={nameLines(entry.pages, namesWidth(columns))} />;
     case "added_tools":
       return (
         <GainedView
           title={`Added ${entry.tools.length === 1 ? "1 tool" : `${entry.tools.length} tools`}`}
-          // With MCP servers it can be dozens, so they fill the lines shown, leaving room for the indent and "… more".
-          text={nameLines(entry.tools, columns - CALL_INDENT - DETAIL_INDENT.length - MORE.length)}
+          // With MCP servers it can be dozens.
+          text={nameLines(entry.tools, namesWidth(columns))}
         />
       );
     case "notice":
@@ -60,6 +61,11 @@ function content(entry: Entry, folder: string, columns: number, band?: string) {
 export const CALL_INDENT = 2;
 const DETAIL_INDENT = "    ";
 const MORE = " … more";
+
+/** Names fill the lines shown, leaving room for the indent and "… more". */
+function namesWidth(columns: number): number {
+  return columns - CALL_INDENT - DETAIL_INDENT.length - MORE.length;
+}
 
 /** A finished tool call: ✓ or ✗ and its title, then the first lines of its output. */
 function CallView({ title, output, failed }: { title: string; output: string; failed: boolean }) {
@@ -74,7 +80,8 @@ function CallView({ title, output, failed }: { title: string; output: string; fa
   );
 }
 
-/** What Protege gained for the task, knowledge from past sessions or more tools: a title, then the first lines. */
+/** What Protege gained for the task, knowledge from past sessions or more tools: a title, then the first lines of
+ *  their names. */
 function GainedView({ title, text }: { title: string; text: string }) {
   return (
     <Box flexDirection="column" paddingLeft={CALL_INDENT}>

@@ -28,15 +28,15 @@ through that entry point. The same direction applies to types and values.
 The CLI imports only `api`, which re-exports `protocol`. Internal modules
 import `protocol` directly. It has no external module dependencies.
 
-Session can use the other engine modules and infrastructure. The API
-assembles the engine, so it also uses config, storage, provider, workspace,
-the tool runner, mcp to start the servers and context to size the tools it
-offers. Tools can use prompts, storage types, workspace and
-mcp. Context and knowledge can use prompts.
-Provider uses storage's item types. Storage has no dependency on provider.
-Workspace imports the `ProtegePaths` type from config. Workspace and mcp
-both stop the processes they start with `stopGroup` from `utils`, which
-neither owns, as Codex shares its process-group code in `codex-utils-pty`.
+Session can use the other engine modules and infrastructure. The API assembles
+the engine, so it also uses config, storage, provider, workspace, the tool
+runner, mcp to start the servers, context to size the tools it offers and
+knowledge to create it. Tools can use prompts, storage types, workspace and
+mcp. Context and knowledge can use prompts. Provider uses storage's item
+types. Storage has no dependency on provider. Workspace imports the
+`ProtegePaths` type from config. Workspace and mcp both stop the processes
+they start with `stopGroup` from `utils`, which neither owns, as Codex shares
+its process-group code in `codex-utils-pty`.
 
 Pass callbacks down when a lower module needs help from session. For example,
 a tool asks for approval through `ToolContext.ask`. Session queues the request
@@ -416,8 +416,8 @@ hidden or relative folders, nothing that reads as a flag. ASCII because
 SQLite's `NOCASE` folds only ASCII letters while macOS folders ignore case for
 all of them, so "Ärger" and "ärger" could be two domains sharing a folder, and
 because macOS and Linux disagree on whether "é" written two ways is one name.
-Domains made before the rule aren't checked again; knowledge treats one
-whose name fails `isDomainName` as having no pages. Domains
+Knowledge checks the name again before reading, so no name it is given can
+lead outside its folder. Domains
 are listed most recently used first: by their sessions' latest activity, or
 their creation if they have none.
 
@@ -446,57 +446,87 @@ settings are switches, not choices of implementation: a comparison with a
 provider's own tool search would live on a branch.
 
 They are two searches, each in the module that holds its data.
-`searchKnowledge` in `knowledge` takes the task summary and the knowledge
-texts in view and returns a `knowledge` item, or none. It knows nothing of
-tools, so a knowledge service can be portable: an ordinary MCP server with
-one tool the harness calls itself, hidden from the model, while its other
-tools join the catalog like any server's, and another harness's model can
-call that tool directly. A lesson may name tools, but only as advice in its
-text. `searchTools` in `tools`, which holds the tools Protege can run, takes
-the summary, the lesson just found (or none) and the names of the tools in
-view, and returns definitions, so whatever it picks is called through
-Protege's own connections. The lesson just found is enough: an earlier one
-still in view already led to tools that stay in view until the compaction
-that drops both. With both on, knowledge goes first. Both are scaffolding for
-now: knowledge is `NO_LESSONS` unless the view already has it, and tool
-search finds nothing, so while it's on, MCP tools aren't offered until it's
-real. With tool search off, MCP tools come from the slice (see MCP
-servers); with both off there is no summary call. When knowledge is real,
-the instructions will say that a lesson may name tools this session doesn't
-have, and to use only the tools it was given.
+`knowledge.search` takes the domain, the task summary and the ids of the pages
+in view, and returns a `knowledge` item, or none. It knows nothing of tools,
+so a knowledge service can be portable: an ordinary MCP server with one tool
+the harness calls itself, hidden from the model, while its other tools join
+the catalog like any server's, and another harness's model can call that tool
+directly. A lesson may name tools, but only as advice in its text.
+`searchTools` in `tools`, which holds the tools Protege can run, takes the
+summary, the lesson just found (or none) and the names of the tools in view,
+and returns definitions, so whatever it picks is called through Protege's own
+connections. The lesson just found is enough: an earlier one still in view
+already led to tools that stay in view until the compaction that drops both.
+With both on, knowledge goes first. Tool search is scaffolding for now: it
+finds nothing, so while it's on, MCP tools aren't offered until it's real.
+With tool search off, MCP tools come from the slice (see MCP servers); with
+both off there is no summary call. A knowledge item says that a lesson may
+name tools this session doesn't have, and to use only the tools it was given:
+in the item rather than the instructions, so it comes only with lessons and
+the cached instructions don't change.
 
-**Knowledge pages (planned, being built in pieces).** A domain's knowledge
-is the `.md` files directly in `<home>/knowledge/<domain name>/`, the stored
-name exactly; a missing folder is no pages, and nesting and other files are
-ignored. Knowledge owns the folder: `createDomain` doesn't make it, and while
-pages are written by hand, so does the user. A page's frontmatter holds one
-line, `description`: what the page covers and when it applies, since it's
-all selection sees. Its body is one self-contained topic of specific lessons
-("when X, do Y, because Z"), at most 8,000 characters; a longer page, or one
-without a description, is left out with a notice to fix it, never trimmed.
-A page is chosen or skipped whole, so what isn't always relevant together
-belongs on separate pages, and pages whose descriptions overlap belong on
-one. The filename is the page's id. Selection is classification, not
-generation: code removes the pages already in view, then one `classify`
-call asks, for each remaining page, whether the task (the summary alone)
-needs it; code keeps those at a
-probability of 0.5 or more, highest first, at most 5, so a result is at most
-40,000 characters and within `MAX_KNOWLEDGE_CHARS` by construction. A
-`knowledge` item records the pages it carried, and those ids are what's in
-view. Pages in view are never shown to the classifier, as in every tool
-and memory selector checked: what's loaded is dropped by id, the rest scored
-on its own. `classify` (see Provider boundary) answers with a cheap model
-through each provider's own API, or will with OpenAI's Decisions API
-(`openai-decisions.ts`, `gpt-6-luna`) when the setting `classifier:
-decisions` says the account has it; `model`, the default, works for every
-account, and `decisions` needs `provider: openai`. That setting describes
-what the user has, not a comparison of implementations. Writing pages
-(learning, folders, history), pages that always apply, linked reference
-files, keyword or embedding search and more than 400 pages in a domain (one
-`classify` call's limit) come later. This follows the field: products that
-kept opaque learned memory moved back to files people can read and edit (Cursor, Windsurf, Codex's own
-advice), and a description to select by plus a body to load is how skills,
-Claude Code's memory and Karpathy's LLM wiki are found.
+**Knowledge pages.** `createKnowledge(home)`, which `api` makes once and
+session dependencies carry beside the provider and tools, keeps a domain's
+knowledge as the `.md` files directly in `<home>/knowledge/<domain name>/`.
+How it's kept is knowledge's own business: session gives it the domain's name,
+the task summary and the ids of the pages in view, and gets back text and page
+ids, with no word on the files, so knowledge could become an MCP server that
+other harnesses call too. It checks the name itself (`isDomainName`); a folder
+named for no domain is never read, a missing one is no pages, and subfolders
+and other files are ignored. Knowledge owns the folder: nothing makes it yet,
+and while pages are written by hand, the user does. A page's id is its
+filename without `.md`, made of the characters a domain name may use, which
+keeps it safe in the text and on screen and leaves out dotfiles; each `.md`
+name is read rather than checked for being a file, so a link to a page kept
+elsewhere works. Its frontmatter, between `---` lines as a skill's is, holds a
+`description` line: what the page covers and when it applies, since it's all
+selection sees, at most 1,024 characters as a skill's is. The frontmatter is
+read as lines, not YAML: the description is everything after `description:` on
+its line, as written, so a colon, a `#` or a leading `[`, which would break
+YAML or silently cut it short, can't make a page vanish or be misjudged. A
+description is one line; other lines are ignored for now. Its body is one
+self-contained topic of specific lessons ("when X, do Y, because Z"), at most
+8,000 characters. A page that isn't usable (no frontmatter, no description
+line, a description or body that's empty or too long) is left out, never
+trimmed. A page is chosen or skipped whole, so what isn't always relevant
+together belongs on separate pages, and pages whose descriptions overlap
+belong on one.
+
+Selection is classification, not generation. Knowledge reads the pages fresh
+on every search, and makes no call when all are in view. Otherwise one
+`classify` call asks, of every page, those in view too, whether the task (the
+summary) needs it, and code drops those in view after: a model judging a batch
+scores each item against the rest, so a weak page judged only among what's
+left could look good for being the best of it. Code keeps pages at a
+probability of 0.5 or more, highest first, at most 5, so a result is about
+40,000 characters at most and within `MAX_KNOWLEDGE_CHARS` by construction.
+The item's text is a line framing the lessons, then each page as `<page
+id="…">`; its metadata records the page ids, which are what's in view. Session
+binds `classify` to the run as it does `callModel`, so a cancel reaches it and
+a retry shows. A knowledge failure (the provider down after its retries, a bad
+answer, a folder that can't be read, Anthropic's "prompt is too long") is
+logged, and the run goes on without lessons, tool search included: missing
+lessons never stop the work. A cancel still ends the run cancelled, and a task
+summary that fails still ends it, since both searches need one. A domain of
+more than 400 pages, one `classify` call's limit, fails that way on every
+search, logged each run, until learning brings batching. `classify` answers
+with a cheap model through each provider's own API; planned as a third way is
+OpenAI's Decisions API (`openai-decisions.ts`, `gpt-6-luna`), used when the
+setting `classifier: decisions` says the account has it; `model`, the default,
+works for every account, and `decisions` needs `provider: openai`. That
+setting describes what the user has, not a comparison of implementations.
+Writing pages (learning, history), pages that always apply, linked reference
+files and keyword or embedding search come later. Learning will have to settle
+who makes a domain's folder (learning, on its first page, or the user), how a
+person starts a page by hand (a file with only a description, which learning
+then fills, or a command that writes one), and what learning may change (add
+lessons under a description a person wrote, split a page grown too long, start
+pages of its own). Seeing which pages knowledge reads and which it skips, and
+why, belongs to knowledge too, such as a `protege knowledge check`, rather
+than to notices from Protege. This follows the field: products that kept
+opaque learned memory moved back to files people can read and edit (Cursor,
+Windsurf, Codex's own advice), and a description to select by plus a body to
+load is how skills, Claude Code's memory and Karpathy's LLM wiki are found.
 
 When to search is session's: once a run starts, after the message is saved and
 before its first model call, and again on the first call after a compaction,
@@ -509,18 +539,18 @@ first model call; falling back to the user's message as the query can come
 with real search. The client sees `activity: "learning"` for the knowledge
 search and `"searching"` for tool search, then `"working"`, which session
 sends before each of the loop's own model calls. Each search gets what the
-view already holds (`searchedFor`: knowledge text and tool names) and returns
-only what's new, so nothing is added twice within a compaction window, and
-each item is added only when there's something new. The view is the record of
-what was added, so a compaction resets it to what the task needs then;
+view already holds (`searchedFor`: knowledge page ids and tool names) and
+returns only what's new, so nothing is added twice within a compaction window,
+and each item is added only when there's something new. The view is the record
+of what was added, so a compaction resets it to what the task needs then;
 compaction never keeps search results, which could otherwise grow past what it
 can bring down. Each result is bounded like one tool output: a knowledge item
 to `MAX_KNOWLEDGE_CHARS` and added tools to `MAX_ADDED_TOOLS_CHARS` of
 definitions as the model reads them, both 50,000, so the view after a
 compaction stays near a quarter of the budget. A result over its limit is a
 bug in a search: it's logged and left out, and tool search never sees such a
-lesson. The client sees a knowledge item's text and the names of the tools
-added, not their definitions.
+lesson. The client sees the ids of a knowledge item's pages and the names of
+the tools added, not the lessons or the definitions.
 
 A worker searches like an interactive session. A sub-agent doesn't search:
 it gets the tools added to its parent's view when it started, in one
@@ -942,8 +972,11 @@ question's answer is yes, in order: knowledge will ask whether each page
 applies to the task, and tool search the same of tools. It is cheap by
 design: `gpt-6-luna` without reasoning, or Claude Haiku 5.5 at low effort.
 Everything about questions and answers is shared, in `createClassify`: the
-instruction (`CLASSIFY_INSTRUCTION`), one user message with the context once
-and each question tagged `<question id="q1">`, and a strict schema for a list
+instruction (`CLASSIFY_INSTRUCTION`, which says to judge each question on
+its own, since any number, none included, can be yes), one user message with
+each question tagged `<question id="q1">` and then the context, last, so a
+caller asking the same questions about new context sends the same start,
+which a provider can cache, and a strict schema for a list
 of answers, each an id and a probability. The adapter only sends those three
 through its API, streamed and read whole like a model call, and returns the
 reply's text. The schema names no question, so it is the same whatever the
@@ -1378,7 +1411,7 @@ session dependencies, which carry them to each session's info. They are
 never saved and never shown to the model; the CLI prints each in yellow
 under the header.
 
-**Later.** Real knowledge and tool search; OAuth (`protege mcp login`),
+**Later.** Real tool search; OAuth (`protege mcp login`),
 custom headers and reconnecting after a session ends, for remote servers; stopping
 local servers on Windows, which has no process groups (`taskkill /T /F`, as in
 opencode and pi), without `detached`; logging the stderr of a server that
@@ -1458,8 +1491,8 @@ so the welcome screen always stays at least a row shorter.
   header, your messages from the engine's `user` items on a gray band,
   replies rendered from Markdown, and each finished tool call (`✓` or `✗`,
   its title and two lines of output), indented so replies stand out. Recalled
-  knowledge is indented too, as "◆ Learned from past work" and its first two
-  lines as the model reads it, and added tools the same way, as "◆ Added 42
+  knowledge is indented too, as "◆ Learned from past work" and the pages it
+  came from by name, and added tools the same way, as "◆ Added 42
   tools" and two lines of their names (none, nothing). The
   engine's notices follow the header in yellow. A resumed session replays its
   last run the same way, after "(N earlier messages)". The live area holds

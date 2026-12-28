@@ -91,7 +91,17 @@ export function compactionText(summary: string): string {
   return `Earlier work in this conversation was summarized to save space:\n\n${summary}`;
 }
 
-export const NO_LESSONS = "No lessons from past sessions yet";
+/** What knowledge asks about each page, for the task summary. */
+export function knowledgeQuestion(description: string): string {
+  return `Does the task need the lessons on this page? The page covers: ${description}`;
+}
+
+/** The lessons a search found, each page tagged with its id. A lesson may come from a session with other tools. */
+export function knowledgeText(pages: { id: string; body: string }[]): string {
+  const lessons = pages.map((page) => `<page id="${page.id}">\n${page.body}\n</page>`);
+  const intro = "Lessons from past work that apply to this task. A lesson may name a tool you don't have; use only the tools you were given.";
+  return [intro, ...lessons].join("\n\n");
+}
 
 /** Tells the model, in later runs, why this run stopped early. */
 export function stoppedText(endReason: RunStopReason): string {

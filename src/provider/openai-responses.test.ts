@@ -104,7 +104,7 @@ describe("the request", () => {
     const added = (tools: SessionPrompt["tools"]) => item(3, { kind: "added_tools", content: { tools }, metadata: { summary: "Close March" } });
     const ledger = { name: "post_entry", description: "Post a journal entry", parameters: { type: "object", properties: {}, required: [], additionalProperties: false } };
     const user = item(1, { kind: "user", content: { text: "Close March" }, metadata: null });
-    const knowledge = item(2, { kind: "knowledge", content: { text: "No lessons from past sessions yet" }, metadata: { summary: "Close March" } });
+    const knowledge = item(2, { kind: "knowledge", content: { text: "No lessons from past sessions yet" }, metadata: { summary: "Close March", pages: ["bank"] } });
 
     const body = buildRequestBody(request([user, knowledge, added([ledger])]));
 

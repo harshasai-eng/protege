@@ -149,11 +149,11 @@ describe("classify", () => {
   const context = "Reconcile the March bank feed";
   const questions = ["Does this page apply? Bank reconciliation", "Does this page apply? Hiring"];
 
-  test("sends the context once and each question tagged with its id", () => {
+  test("sends each question tagged with its id, then the context once, last", () => {
     expect(classifyInput(context, questions)).toBe(
-      "<context>\nReconcile the March bank feed\n</context>\n" +
-        '<question id="q1">Does this page apply? Bank reconciliation</question>\n' +
-        '<question id="q2">Does this page apply? Hiring</question>',
+      '<question id="q1">Does this page apply? Bank reconciliation</question>\n' +
+        '<question id="q2">Does this page apply? Hiring</question>\n' +
+        "<context>\nReconcile the March bank feed\n</context>",
     );
   });
 

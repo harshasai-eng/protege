@@ -39,7 +39,7 @@ const said = { type: "text", text: "Found it.", citations: null };
 
 const user = (itemId: number, text: string) => item(itemId, { kind: "user", content: { text }, metadata: null });
 const reminder = (itemId: number, text = "You're in Ask mode.") => item(itemId, { kind: "reminder", content: { text }, metadata: { mode: "ask", tasks: [] } });
-const knowledge = (itemId: number) => item(itemId, { kind: "knowledge", content: { text: "Check the feed date." }, metadata: { summary: "s" } });
+const knowledge = (itemId: number) => item(itemId, { kind: "knowledge", content: { text: "Check the feed date." }, metadata: { summary: "s", pages: ["bank"] } });
 const added = (itemId: number) => item(itemId, { kind: "added_tools", content: { tools: [grep] }, metadata: { summary: "s" } });
 const stopped = (itemId: number) => item(itemId, { kind: "stopped", content: { text: "The user stopped this run." }, metadata: { endReason: "cancelled" } });
 const reasoning = (itemId: number) => item(itemId, { kind: "reasoning", content: null, metadata: null }, native(thinking));

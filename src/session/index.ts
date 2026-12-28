@@ -50,7 +50,7 @@ import {
   type StoredItem,
   type ToolDefinition,
 } from "../storage/index.ts";
-import { searchKnowledge } from "../knowledge/index.ts";
+import type { ClassifyForRun, Knowledge } from "../knowledge/index.ts";
 import { listBuiltInTools, searchTools, type ToolContext, type ToolResult, type Tools } from "../tools/index.ts";
 import { createWorkspace, type Workspace } from "../workspace/index.ts";
 
@@ -68,6 +68,7 @@ export type SessionDependencies = {
   version: string;
   storage: Storage;
   provider: Provider;
+  knowledge: Knowledge;
   tools: Tools;
   config: Config;
   /** For the user, in each session's info */
@@ -75,6 +76,7 @@ export type SessionDependencies = {
 };
 
 type ToolCallItem = Extract<StoredItem, { kind: "tool_call" }>;
+type KnowledgeItem = Extract<ItemBody, { kind: "knowledge" }>;
 
 /** A tool paused on a question to the user; respond() resumes it. */
 type WaitingRequest = { request: UserRequest; resolve: (answer: UserAnswer) => void };
@@ -292,9 +294,10 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
         };
       }
 
-      // Every model call in this run, including context's, can be cancelled and reports retries.
-      const callModel: CallModelForRun = (request) =>
-        deps.provider.callModel(request, signal, () => emit({ kind: "activity", activity: "retrying" }));
+      // Every model call in this run, including context's and knowledge's, can be cancelled and reports retries.
+      const onRetry = () => emit({ kind: "activity", activity: "retrying" });
+      const callModel: CallModelForRun = (request) => deps.provider.callModel(request, signal, onRetry);
+      const classify: ClassifyForRun = (request) => deps.provider.classify(request, signal, onRetry);
 
       // Context calls the model only to summarize, so the client hears it's compacting.
       const summarizing: CallModelForRun = (request) => {
@@ -330,6 +333,18 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
         return false;
       }
 
+      /** Lessons for the task that the view lacks, or none. A failure is logged and the run goes on without them:
+       *  missing lessons never stop the work. A cancel still stops the run. */
+      async function findLessons(summary: string, pagesInView: string[]): Promise<KnowledgeItem | null> {
+        try {
+          return await deps.knowledge.search({ domain: options.domain.name, summary, pagesInView, classify });
+        } catch (error) {
+          if (signal.aborted) throw error;
+          void logError(deps.paths.home, error, `search ${id}`);
+          return null;
+        }
+      }
+
       /** What the task needs that the view lacks. A sub-agent gets its parent's tools and nothing else. Without
        *  tool search, the tools are all those the engine offers beyond the built-ins. A task summary is made only
        *  when a search is on, and feeds each, knowledge first, since a lesson may name tools to look for.
@@ -357,7 +372,7 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
         const summary = await taskSummary(modelRequest(), callModel);
         const found: ItemBody[] = [];
 
-        const lesson = knowledgeOn ? await searchKnowledge({ summary, knowledgeInView: inView.knowledge }) : null;
+        const lesson = knowledgeOn ? await findLessons(summary, inView.pages) : null;
         const knowledge = lesson && withinLimit(lesson) ? lesson : null;
         if (knowledge) found.push(knowledge);
 
@@ -816,8 +831,10 @@ function toClientItem(item: StoredItem): ClientItem {
     case "stopped":
       return { id, kind: "stopped", endReason: item.metadata.endReason };
     case "reminder":
+      return { id, kind: "reminder", text: item.content.text };
     case "knowledge":
-      return { id, kind: item.kind, text: item.content.text };
+      // Only the page ids: the lessons are for the model.
+      return { id, kind: "knowledge", pages: item.metadata.pages };
     case "added_tools":
       // Only the names: the definitions are for the model.
       return { id, kind: "added_tools", tools: item.content.tools.map((tool) => tool.name) };

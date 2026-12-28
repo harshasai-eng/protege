@@ -342,7 +342,8 @@ export type ItemBody =
   | { kind: "stopped"; content: { text: string }; metadata: { endReason: RunStopReason } }
   | { kind: "compaction"; content: { summary: string }; metadata: { keep: number[]; responseInfo: ModelResponseInfo; estimateBefore: number } }
   | { kind: "reminder"; content: { text: string }; metadata: { mode: Mode; tasks: Task[] } }
-  | { kind: "knowledge"; content: { text: string }; metadata: { summary: string } }
+  /** pages: the ids of the knowledge pages the text came from */
+  | { kind: "knowledge"; content: { text: string }; metadata: { summary: string; pages: string[] } }
   /** summary: the task summary the tool search used; null for tools added without one, such as a sub-agent's */
   | { kind: "added_tools"; content: { tools: ToolDefinition[] }; metadata: { summary: string | null } }
   | { kind: "other"; content: null; metadata: ResponseMetadata };

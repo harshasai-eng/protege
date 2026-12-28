@@ -190,17 +190,17 @@ test("an empty or cut-off summary is a provider error, and nothing is compacted"
   }
 });
 
-test("what earlier searches added is read from the view: knowledge text and tool names", () => {
+test("what earlier searches added is read from the view: knowledge pages and tool names", () => {
   const view = [
-    stored(1, { kind: "knowledge", content: { text: "Check the bank feed date" }, metadata: { summary: "s" } }),
+    stored(1, { kind: "knowledge", content: { text: "Check the bank feed date" }, metadata: { summary: "s", pages: ["bank", "close"] } }),
     stored(2, { kind: "added_tools", content: { tools: [{ name: "post_entry", description: "", parameters: {} }] }, metadata: { summary: "s" } }),
   ];
 
-  expect(searchedFor(view)).toEqual({ knowledge: ["Check the bank feed date"], tools: ["post_entry"] });
+  expect(searchedFor(view)).toEqual({ pages: ["bank", "close"], tools: ["post_entry"] });
 });
 
 test("a search result is over its limit past 50,000 characters, counting tools as the JSON the model reads", () => {
-  const knowledge = (length: number): ItemBody => ({ kind: "knowledge", content: { text: "x".repeat(length) }, metadata: { summary: "" } });
+  const knowledge = (length: number): ItemBody => ({ kind: "knowledge", content: { text: "x".repeat(length) }, metadata: { summary: "", pages: [] } });
   const tool = { name: "t", description: "", parameters: {} };
   const toolsOf = (count: number): ItemBody => ({ kind: "added_tools", content: { tools: Array(count).fill(tool) }, metadata: { summary: "" } });
 

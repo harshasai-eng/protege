@@ -58,7 +58,7 @@ test("only what's for you is printed: messages, replies, recalled knowledge, sum
     item({ id: 1, kind: "user", text: "Hi" }),
     item({ id: 2, kind: "reasoning" }),
     item({ id: 3, kind: "reminder", text: "for the model" }),
-    item({ id: 7, kind: "knowledge", text: "The bank feed is a day late" }),
+    item({ id: 7, kind: "knowledge", pages: ["bank-reconciliation"] }),
     item({ id: 4, kind: "assistant", text: "Hello" }),
     item({ id: 5, kind: "compaction", text: "summary" }),
     item({ id: 6, kind: "stopped", endReason: "cancelled" }),
