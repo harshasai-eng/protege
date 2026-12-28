@@ -435,15 +435,21 @@ reuse successful loads from its readiness check.
 provider: openai
 knowledge: off
 tool_search: off
+classifier: model
 ```
 
 `provider` is `openai` or `anthropic`, the model provider Protege uses.
 `knowledge` and `tool_search` are each `off` or `on`. With `knowledge` on, a
 run uses what Protege has learned about its task; with `tool_search` on, it
-searches for the tools the task needs. Learning from past sessions is a
-separate background service, deferred, that the user may initiate. The
-settings are switches, not choices of implementation: a comparison with a
-provider's own tool search would live on a branch.
+searches for the tools the task needs. `classifier` is `model` or
+`decisions`: how the yes/no questions knowledge asks (and tool search will)
+are answered (see the provider boundary); `decisions` needs
+`provider: openai`, a rule loadConfig checks after the schema, since it spans
+two settings. Learning from past sessions is a separate background service,
+deferred, that the user may initiate. The settings are switches, not choices
+of implementation: a comparison with a provider's own tool search would live
+on a branch. A missing file is read as an empty one, so a setting and its
+default are written once, in the schema.
 
 They are two searches, each in the module that holds its data.
 `knowledge.search` takes the domain, the task summary and the ids of the pages
@@ -510,11 +516,12 @@ lessons never stop the work. A cancel still ends the run cancelled, and a task
 summary that fails still ends it, since both searches need one. A domain of
 more than 400 pages, one `classify` call's limit, fails that way on every
 search, logged each run, until learning brings batching. `classify` answers
-with a cheap model through each provider's own API; planned as a third way is
-OpenAI's Decisions API (`openai-decisions.ts`, `gpt-6-luna`), used when the
-setting `classifier: decisions` says the account has it; `model`, the default,
-works for every account, and `decisions` needs `provider: openai`. That
-setting describes what the user has, not a comparison of implementations.
+with a cheap model through each provider's own API, or with OpenAI's
+Decisions API when the setting `classifier: decisions` says the account has
+it; `model`, the default, works for every account. That setting describes
+what the user has, not a comparison of implementations. An account without
+the Decisions API fails each search that way, logged, so lessons quietly stop
+appearing until the setting goes back to `model`.
 Writing pages (learning, history), pages that always apply, linked reference
 files and keyword or embedding search come later. Learning will have to settle
 who makes a domain's folder (learning, on its first page, or the user), how a
@@ -949,30 +956,39 @@ than a stack trace.
 
 ## Provider boundary
 
-A provider adapter implements two attempts, each one try at one call: a
-`ModelAttempt` for the conversation and a `ClassifyAttempt` for yes/no
-questions. It handles native settings, serialization, failure classification
-and retry hints. The shared `withRetries` owns retry timing, cancellation
-coordination and retry notifications, for both.
+A provider adapter implements attempts, each one try at one call: a
+`ModelAttempt` for the conversation, and for yes/no questions either a
+`ClassifyAttempt`, which asks a general model and which `createModelAnswer`
+turns into an `AnswerAttempt`, or an `AnswerAttempt` directly, as the
+Decisions adapter does. It handles native settings, serialization, failure
+classification and retry hints. The shared `withRetries` owns retry timing,
+cancellation coordination and retry notifications, for all of them.
 Only the adapter should know about the provider SDK. Each adapter is one file
-in `provider` named for its API, `openai-responses.ts` and
-`anthropic-messages.ts`, and `provider/index.ts` holds what they share. Each
-client gets only the key Protege loaded, sent to the provider's official
-address, with the SDK's retries off.
+in `provider` named for its API, `openai-responses.ts`,
+`anthropic-messages.ts` and `openai-decisions.ts`, and `provider/index.ts`
+holds what they share. Each client gets only the key Protege loaded, sent to
+the provider's official address, with the SDK's retries off.
 
-`createProvider(name, key)` gives `api` a `Provider` for the configured
-provider: its `callModel`, its `classify` and `compactAboveTokens`, the
-estimate above which the conversation is compacted.
+`createProvider(name, key, classifier)` gives `api` a `Provider` for the
+configured provider: its `callModel`, its `classify` and
+`compactAboveTokens`, the estimate above which the conversation is compacted.
 Session dependencies carry it, and session passes the budget to
 `compactContext`. The budget comes from the adapter, since it has to suit the
 model's context window and pricing, which a smaller model would need lower.
 
 `classify({ context, questions })` returns the probability that each
-question's answer is yes, in order: knowledge will ask whether each page
-applies to the task, and tool search the same of tools. It is cheap by
-design: `gpt-6-luna` without reasoning, or Claude Haiku 5.5 at low effort.
-Everything about questions and answers is shared, in `createClassify`: the
-instruction (`CLASSIFY_INSTRUCTION`, which says to judge each question on
+question's answer is yes, in order: knowledge asks whether each page
+applies to the task, and tool search will ask the same of tools. It is cheap
+by design. `createClassify` holds the rules every way of answering shares: no
+questions makes no call, more than 400, the Decisions API's limit, is
+refused, and a busy provider is retried as a model call is. It takes an
+`AnswerAttempt`, one try at a probability for each question, of which there
+are two kinds.
+
+With `classifier: model`, `createModelAnswer` makes a general model the
+classifier: `gpt-6-luna` without reasoning, or Claude Haiku 5.5 at low effort.
+Everything about that prompt and its reply is there:
+the instruction (`CLASSIFY_INSTRUCTION`, which says to judge each question on
 its own, since any number, none included, can be yes), one user message with
 each question tagged `<question id="q1">` and then the context, last, so a
 caller asking the same questions about new context sends the same start,
@@ -988,11 +1004,25 @@ answered; reading checks, and a reply that misses one, or doesn't parse, is a
 Answers are read by id, not position, so a reordered list can't pin an answer
 on the wrong question; an id answered twice keeps its last. Each is clamped
 to 0..1, since Anthropic's schemas refuse `minimum` and `maximum` and, against
-a cutoff, a value past either end means what the end does. A busy provider is
-retried as a model call is. No questions makes no call, and more than 400,
-the Decisions API's limit, is refused. The numbers are a model's estimates,
-not calibrated probabilities, which the Decisions API, planned as a third way
-to answer, gives.
+a cutoff, a value past either end means what the end does. The numbers are a
+model's estimates, not calibrated probabilities.
+
+With `classifier: decisions` (OpenAI only), `createDecisionsAnswer` asks
+OpenAI's Decisions API, made for this: one plain request to `gpt-6-luna`, its
+only model, with the context as the input and each question as a
+`predicate`, a statement about the input whose answer is the probability it's
+true. No instruction, message layout or schema: those exist to make a general
+model act as a classifier. It answers as one reply, not streamed, the only way
+it's offered. Its errors are classified as the Responses adapter's are.
+Answers come in question order, each clamped to 0..1; a count that's off, or
+an answer of another type, is a `provider_error`. A refused question counts as
+no, 0, unlike the model path, where a refusal is the whole reply's and a
+`provider_error`: here the model declines one question and answers the rest,
+and failing the call would cost every other answer. Its `choice` and `score`
+types aren't used: a choice spreads one probability across the options, so
+pages would be judged against each other, and a score's levels add nothing a
+probability doesn't give yet. OpenAI suggests setting a cutoff from labeled
+examples; that waits for an eval with real pages.
 
 The OpenAI adapter calls the Responses API through the official `openai` SDK,
 with the SDK's own retries off. It streams and reads the response whole, as

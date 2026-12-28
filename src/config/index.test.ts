@@ -78,7 +78,7 @@ describe("homeFolder", () => {
 describe("loadConfig", () => {
   let home: string;
 
-  const defaults = { provider: "openai", knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] };
+  const defaults = { provider: "openai", knowledge: "off", tool_search: "off", classifier: "model", mcpServers: [], mcpProblems: [] };
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "protege-"));
@@ -110,11 +110,21 @@ describe("loadConfig", () => {
     expect(result).toEqual({ ok: true, value: { ...defaults, provider: "anthropic", knowledge: "on", tool_search: "on" } });
   });
 
+  test("the decisions classifier comes with OpenAI, and the file is invalid without it", async () => {
+    const path = join(home, "protege.yaml");
+
+    await writeFile(path, "classifier: decisions");
+    expect(await loadConfig(home)).toEqual({ ok: true, value: { ...defaults, classifier: "decisions" } });
+
+    await writeFile(path, "provider: anthropic\nclassifier: decisions");
+    expect(await loadConfig(home)).toEqual({ ok: false, problem: `Invalid classifier in ${path}: decisions needs provider: openai` });
+  });
+
   test("the installer's protege.yaml reads as the defaults, and is never overwritten", async () => {
     await prepareConfigFile(home);
     const path = join(home, "protege.yaml");
 
-    expect(await readFile(path, "utf8")).toMatch(/knowledge: off[\s\S]*tool_search: off/);
+    expect(await readFile(path, "utf8")).toMatch(/knowledge: off[\s\S]*tool_search: off[\s\S]*classifier: model/);
     expect(await loadConfig(home)).toEqual({ ok: true, value: defaults });
 
     await writeFile(path, "knowledge: on\n");
@@ -139,10 +149,15 @@ describe("loadConfig", () => {
 
     const result = await loadConfig(home);
 
-    expect(result).toMatchObject({
-      ok: false,
-      problem: expect.stringContaining("tool_search"),
-    });
+    expect(result).toMatchObject({ ok: false, problem: expect.stringContaining("Invalid tool_search in") });
+  });
+
+  test("reports an unknown classifier", async () => {
+    await writeFile(join(home, "protege.yaml"), "classifier: haiku");
+
+    const result = await loadConfig(home);
+
+    expect(result).toMatchObject({ ok: false, problem: expect.stringContaining("Invalid classifier in") });
   });
 
   test("reads MCP servers in the order written, names as written, with args and env empty by default", async () => {

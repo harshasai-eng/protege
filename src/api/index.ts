@@ -36,7 +36,7 @@ export async function createEngine(paths: ProtegePaths = installPaths()): Promis
 
   const { config } = readiness;
   const version = protegeVersion();
-  const provider = createProvider(config.provider, readiness.apiKey);
+  const provider = createProvider(config.provider, readiness.apiKey, config.classifier);
 
   // A server missing a variable isn't started, and the user is told which.
   const toStart: McpServerStart[] = [];

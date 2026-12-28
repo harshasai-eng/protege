@@ -18,7 +18,7 @@ vi.mock("../tools/index.ts", async (importOriginal) => {
   return { ...real, searchTools: vi.fn(real.searchTools) };
 });
 
-const config: Config = { provider: "openai", knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] };
+const config: Config = { provider: "openai", knowledge: "off", tool_search: "off", classifier: "model", mcpServers: [], mcpProblems: [] };
 const info = { model: "test-model", tokens: { input: 10, output: 2, cached: null } };
 
 let home: string;

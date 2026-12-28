@@ -9,7 +9,7 @@ import {
 import type { Response } from "openai/resources/responses/responses";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ItemBody, ProviderItem, SessionPrompt, StoredItem } from "../storage/index.ts";
-import { createClassify, MAX_QUESTIONS, ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
+import { createClassify, createModelAnswer, MAX_QUESTIONS, ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
 import {
   buildClassifyBody,
   buildRequestBody,
@@ -456,7 +456,7 @@ const relevance = {
 };
 
 test.skipIf(!apiKey)("smoke: classify scores a relevant question high and an irrelevant one low", { timeout: 120_000 }, async () => {
-  const [relevant, irrelevant] = await createClassify(createOpenAIClassifyAttempt(apiKey ?? ""))(relevance, new AbortController().signal, () => {});
+  const [relevant, irrelevant] = await createClassify(createModelAnswer(createOpenAIClassifyAttempt(apiKey ?? "")))(relevance, new AbortController().signal, () => {});
 
   expect(relevant).toBeGreaterThan(0.5);
   expect(irrelevant).toBeLessThan(0.5);
@@ -465,7 +465,7 @@ test.skipIf(!apiKey)("smoke: classify scores a relevant question high and an irr
 // The schema then has 400 properties: both APIs limit how complex a schema may be.
 test.skipIf(!apiKey)("smoke: classify answers as many questions as it takes at once", { timeout: 300_000 }, async () => {
   const questions = Array.from({ length: MAX_QUESTIONS }, (_, index) => `Is ${index + 1} an even number?`);
-  const answers = await createClassify(createOpenAIClassifyAttempt(apiKey ?? ""))({ context: "Numbers", questions }, new AbortController().signal, () => {});
+  const answers = await createClassify(createModelAnswer(createOpenAIClassifyAttempt(apiKey ?? "")))({ context: "Numbers", questions }, new AbortController().signal, () => {});
 
   expect(answers).toHaveLength(MAX_QUESTIONS);
 });

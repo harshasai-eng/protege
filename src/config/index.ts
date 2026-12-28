@@ -52,6 +52,9 @@ const ConfigSchema = z.strictObject({
   knowledge: z.enum(["off", "on"]).default("off"),
   /** on: a run starts by searching for the tools the task needs */
   tool_search: z.enum(["off", "on"]).default("off"),
+  /** How Protege answers the yes/no questions knowledge asks (and tool search will): with the provider's cheapest
+   *  model, or OpenAI's Decisions API, which needs provider openai */
+  classifier: z.enum(["model", "decisions"]).default("model"),
   /** Checked one server at a time by readMcpServers, so a mistake leaves out only that server */
   mcp_servers: z.unknown().optional(),
 });
@@ -81,17 +84,13 @@ const RemoteServerSchema = z
  *  starts: env's for a local one, the token's for a remote one */
 export type McpServerConfig = { name: string } & z.infer<typeof LocalServerSchema | typeof RemoteServerSchema>;
 
-export type Config = {
-  provider: "openai" | "anthropic";
-  knowledge: "off" | "on";
-  tool_search: "off" | "on";
+/** The file's settings, with mcp_servers read into the two lists below */
+export type Config = Omit<z.infer<typeof ConfigSchema>, "mcp_servers"> & {
   /** The servers whose entries are valid, in the order the file lists them */
   mcpServers: McpServerConfig[];
   /** One line for each server left out for a mistake in its entry, for the user */
   mcpProblems: string[];
 };
-
-const DEFAULTS: Config = { provider: "openai", knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] };
 
 /** Reads protege.yaml and applies defaults. A missing or empty file is valid. A mistake in one MCP server's entry
  *  leaves out that server, with a problem saying why; any other mistake makes the whole file invalid */
@@ -102,14 +101,15 @@ export async function loadConfig(home: string): Promise<LoadResult<Config>> {
   try {
     contents = await readFile(path, "utf8");
   } catch (error) {
-    if (isMissingFile(error)) {
-      return { ok: true, value: DEFAULTS };
+    if (!isMissingFile(error)) {
+      return {
+        ok: false,
+        problem: `Cannot read ${path}. Check file permissions.`,
+      };
     }
 
-    return {
-      ok: false,
-      problem: `Cannot read ${path}. Check file permissions.`,
-    };
+    // Read as an empty file, so the schema gives every default.
+    contents = "";
   }
 
   const document = parseDocument(contents);
@@ -134,8 +134,14 @@ export async function loadConfig(home: string): Promise<LoadResult<Config>> {
     };
   }
 
-  const { provider, knowledge, tool_search } = result.data;
-  return { ok: true, value: { provider, knowledge, tool_search, ...readMcpServers(document) } };
+  const { mcp_servers, ...settings } = result.data;
+
+  // Each setting is checked alone above; this one depends on another.
+  if (settings.classifier === "decisions" && settings.provider !== "openai") {
+    return { ok: false, problem: `Invalid classifier in ${path}: decisions needs provider: openai` };
+  }
+
+  return { ok: true, value: { ...settings, ...readMcpServers(document) } };
 }
 
 /** Reads mcp_servers from the parsed document rather than a plain object, whose integer-like keys ("2") would
@@ -202,6 +208,7 @@ const CONFIG_TEMPLATE = `# Protege settings. Restart protege after changing them
 provider: openai   # openai or anthropic: which model provider Protege uses
 knowledge: off     # off or on: use what Protege has learned about the task
 tool_search: off   # off or on: search for the tools the task needs
+classifier: model  # model or decisions (openai only): how Protege answers yes/no questions
 `;
 
 /** Creates the home's protege.yaml with every setting at its default, to see and change.

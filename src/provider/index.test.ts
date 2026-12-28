@@ -4,11 +4,13 @@ import {
   classifyInput,
   CLASSIFY_INSTRUCTION,
   createClassify,
+  createModelAnswer,
   createProvider,
   MAX_QUESTIONS,
   ProviderError,
   readAnswers,
   withRetries,
+  type AnswerAttempt,
   type ClassifyAttempt,
   type ModelAttempt,
   type ModelRequest,
@@ -141,8 +143,8 @@ describe("withRetries", () => {
 });
 
 test("each provider carries its own compaction budget, for context to know when to compact", () => {
-  expect(createProvider("openai", "key").compactAboveTokens).toBe(OPENAI_COMPACT_ABOVE_TOKENS);
-  expect(createProvider("anthropic", "key").compactAboveTokens).toBe(ANTHROPIC_COMPACT_ABOVE_TOKENS);
+  expect(createProvider("openai", "key", "model").compactAboveTokens).toBe(OPENAI_COMPACT_ABOVE_TOKENS);
+  expect(createProvider("anthropic", "key", "model").compactAboveTokens).toBe(ANTHROPIC_COMPACT_ABOVE_TOKENS);
 });
 
 describe("classify", () => {
@@ -174,10 +176,10 @@ describe("classify", () => {
     }
   });
 
-  test("asks the attempt with the instruction, the questions and the schema, and returns the answers", async () => {
+  test("asks a model with the instruction, the questions and the schema, and reads its reply", async () => {
     const attempt = vi.fn<ClassifyAttempt>(async () => reply(["q1", 0.93], ["q2", 0.02]));
 
-    expect(await createClassify(attempt)({ context, questions }, new AbortController().signal, vi.fn())).toEqual([0.93, 0.02]);
+    expect(await createModelAnswer(attempt)({ context, questions }, new AbortController().signal)).toEqual([0.93, 0.02]);
     expect(attempt).toHaveBeenCalledWith(
       { instructions: CLASSIFY_INSTRUCTION, input: classifyInput(context, questions), schema: ANSWER_SCHEMA },
       expect.any(AbortSignal),
@@ -185,7 +187,7 @@ describe("classify", () => {
   });
 
   test("no questions makes no call, and more than the limit is refused before one", async () => {
-    const attempt = vi.fn<ClassifyAttempt>(async () => "{}");
+    const attempt = vi.fn<AnswerAttempt>(async () => []);
     const classify = createClassify(attempt);
     const { signal } = new AbortController();
 
@@ -202,10 +204,10 @@ describe("classify", () => {
     const flaky = vi.fn<ClassifyAttempt>().mockRejectedValueOnce(busy(0)).mockResolvedValueOnce(reply(["q1", 1], ["q2", 0]));
     const wrong = vi.fn<ClassifyAttempt>(async () => reply(["q1", 1]));
 
-    expect(await createClassify(flaky)({ context, questions }, signal, onRetry)).toEqual([1, 0]);
+    expect(await createClassify(createModelAnswer(flaky))({ context, questions }, signal, onRetry)).toEqual([1, 0]);
     expect(onRetry).toHaveBeenCalledOnce();
 
-    await expect(createClassify(wrong)({ context, questions }, signal, onRetry)).rejects.toMatchObject({ endReason: "provider_error" });
+    await expect(createClassify(createModelAnswer(wrong))({ context, questions }, signal, onRetry)).rejects.toMatchObject({ endReason: "provider_error" });
     expect(wrong).toHaveBeenCalledOnce();
   });
 });
@@ -215,17 +217,22 @@ describe("each provider's classify", () => {
     vi.unstubAllGlobals();
   });
 
-  test("goes to its cheap model", async () => {
-    const models: unknown[] = [];
-    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
-      models.push(JSON.parse(String(init.body)).model);
+  test("goes to its cheap model, or to OpenAI's Decisions API when the classifier is decisions", async () => {
+    const calls: unknown[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push([new URL(url).pathname, JSON.parse(String(init.body)).model]);
       return new Response(JSON.stringify({ error: { type: "invalid_request_error", message: "no" } }), { status: 400 });
     });
     const ask = { context: "c", questions: ["q"] };
+    const { signal } = new AbortController();
 
-    for (const name of ["openai", "anthropic"] as const) {
-      await expect(createProvider(name, "key").classify(ask, new AbortController().signal, vi.fn())).rejects.toBeInstanceOf(ProviderError);
-    }
-    expect(models).toEqual(["gpt-6-luna", "claude-haiku-5-5"]);
+    await expect(createProvider("openai", "key", "model").classify(ask, signal, vi.fn())).rejects.toBeInstanceOf(ProviderError);
+    await expect(createProvider("anthropic", "key", "model").classify(ask, signal, vi.fn())).rejects.toBeInstanceOf(ProviderError);
+    await expect(createProvider("openai", "key", "decisions").classify(ask, signal, vi.fn())).rejects.toBeInstanceOf(ProviderError);
+    expect(calls).toEqual([
+      ["/v1/responses", "gpt-6-luna"],
+      ["/v1/messages", "claude-haiku-5-5"],
+      ["/v1/decisions", "gpt-6-luna"],
+    ]);
   });
 });

@@ -1,6 +1,7 @@
 import type { RunEndReason } from "../protocol/index.ts";
 import type { SessionPrompt, ProviderItem, ModelResponseInfo, StoredItem } from "../storage/index.ts";
 import { ANTHROPIC_COMPACT_ABOVE_TOKENS, createAnthropicAttempt, createAnthropicClassifyAttempt } from "./anthropic-messages.ts";
+import { createDecisionsAnswer } from "./openai-decisions.ts";
 import { createOpenAIAttempt, createOpenAIClassifyAttempt, OPENAI_COMPACT_ABOVE_TOKENS } from "./openai-responses.ts";
 
 /** A model provider: how to call it; how to ask it yes/no questions, cheaply; and compactAboveTokens, the estimated
@@ -10,18 +11,25 @@ export type Provider = { callModel: CallModel; classify: Classify; compactAboveT
 /** The providers Protege can use; config's provider setting names one */
 export type ProviderName = "openai" | "anthropic";
 
-export function createProvider(name: ProviderName, apiKey: string): Provider {
+/** How classify is answered; config's classifier setting names one. model: the provider's cheapest model, told how.
+ *  decisions: OpenAI's Decisions API, made for it. */
+export type ClassifierName = "model" | "decisions";
+
+export function createProvider(name: ProviderName, apiKey: string, classifier: ClassifierName): Provider {
   switch (name) {
     case "openai":
       return {
         callModel: withRetries(createOpenAIAttempt(apiKey)),
-        classify: createClassify(createOpenAIClassifyAttempt(apiKey)),
+        classify: createClassify(
+          classifier === "decisions" ? createDecisionsAnswer(apiKey) : createModelAnswer(createOpenAIClassifyAttempt(apiKey)),
+        ),
         compactAboveTokens: OPENAI_COMPACT_ABOVE_TOKENS,
       };
     case "anthropic":
+      // Always the model: config refuses decisions without openai.
       return {
         callModel: withRetries(createAnthropicAttempt(apiKey)),
-        classify: createClassify(createAnthropicClassifyAttempt(apiKey)),
+        classify: createClassify(createModelAnswer(createAnthropicClassifyAttempt(apiKey))),
         compactAboveTokens: ANTHROPIC_COMPACT_ABOVE_TOKENS,
       };
   }
@@ -65,22 +73,30 @@ export const CLASSIFY_INSTRUCTION =
   "0 for certainly no. Judge each question on its own; any number of answers, including none, can be yes. Answer " +
   "every question, with its id and its probability.";
 
-/** Asks the questions through the attempt, retried as a model call is, and returns the probability of yes for each,
- *  in order. Everything about questions and answers is here, so an adapter only sends what it's given. */
-export function createClassify(attempt: ClassifyAttempt): Classify {
+/** The rules every way of answering shares: no questions makes no call, more than MAX_QUESTIONS is refused, and a
+ *  busy provider is retried as a model call is. */
+export function createClassify(attempt: AnswerAttempt): Classify {
   const retried = withRetries(attempt);
 
-  return async ({ context, questions }, signal, onRetry) => {
-    if (questions.length === 0) {
+  return async (request, signal, onRetry) => {
+    if (request.questions.length === 0) {
       return [];
     }
 
-    if (questions.length > MAX_QUESTIONS) {
-      throw new Error(`Classify takes at most ${MAX_QUESTIONS} questions, not ${questions.length}`);
+    if (request.questions.length > MAX_QUESTIONS) {
+      throw new Error(`Classify takes at most ${MAX_QUESTIONS} questions, not ${request.questions.length}`);
     }
 
+    return retried(request, signal, onRetry);
+  };
+}
+
+/** A general model as the classifier: told how to answer, then its reply read. Everything about the prompt and the
+ *  reply is here, so an adapter only sends what it's given. */
+export function createModelAnswer(attempt: ClassifyAttempt): AnswerAttempt {
+  return async ({ context, questions }, signal) => {
     const prompt = { instructions: CLASSIFY_INSTRUCTION, input: classifyInput(context, questions), schema: ANSWER_SCHEMA };
-    return readAnswers(await retried(prompt, signal, onRetry), questions.length);
+    return readAnswers(await attempt(prompt, signal), questions.length);
   };
 }
 
@@ -181,12 +197,17 @@ export type CallModel = (request: ModelRequest, signal: AbortSignal, onRetry: ()
 /** Yes/no questions about the context. */
 export type ClassifyRequest = { context: string; questions: string[] };
 
-/** The probability of yes for each question, in order; no questions makes no call. */
+/** The probability of yes for each question, in order; no questions makes no call. A question the classifier declined
+ *  to answer counts as no, 0: the others still have their answers. A reply missing answers is a provider_error, as
+ *  the reply is broken. */
 export type Classify = (request: ClassifyRequest, signal: AbortSignal, onRetry: () => void) => Promise<number[]>;
 
-/** One try at a classify call: the instructions, one user message, and the schema the reply must match. It returns the
- *  reply's text, which createClassify reads. An adapter is given all it sends, never reading this file's constants,
- *  which the import loop between this file and the adapters could leave undefined while they load. */
+/** One try at answering: a probability of yes for each question, in order. */
+export type AnswerAttempt = (request: ClassifyRequest, signal: AbortSignal) => Promise<number[]>;
+
+/** One try at asking a general model: the instructions, one user message, and the schema the reply must match. It
+ *  returns the reply's text, which createModelAnswer reads. An adapter is given all it sends, never reading this
+ *  file's constants, which the import loop between this file and the adapters could leave undefined while they load. */
 export type ClassifyAttempt = (prompt: ClassifyPrompt, signal: AbortSignal) => Promise<string>;
 
 export type ClassifyPrompt = { instructions: string; input: string; schema: JsonSchema };

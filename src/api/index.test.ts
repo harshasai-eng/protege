@@ -96,7 +96,7 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
   test("readiness hands back the config and key it loaded", async () => {
     expect(await checkReadiness(await readyPaths())).toEqual({
       ready: true,
-      config: { provider: "openai", knowledge: "off", tool_search: "off", mcpServers: [], mcpProblems: [] },
+      config: { provider: "openai", knowledge: "off", tool_search: "off", classifier: "model", mcpServers: [], mcpProblems: [] },
       apiKey: "sk-test",
     });
   });
