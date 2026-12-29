@@ -18,6 +18,9 @@ import threading
 
 MAX_EDGE = 2048
 PNG_MODES = {"RGB", "RGBA", "L", "LA", "P"}
+# Every image is replayed in each later request, so it stays well under providers' 10 MB per image. At MAX_EDGE, a
+# JPEG at quality 85 always fits, even of pure noise (about 4.2 MB).
+MAX_IMAGE_BASE64 = 5 * 1024 * 1024
 
 # The helper ships in the same runtime as ripgrep.
 RIPGREP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "rg")
@@ -141,47 +144,67 @@ def replace_file(target, content):
 
 
 def view_image(request):
-    """Returns the image upright, at most MAX_EDGE px on its long edge, as JPEG or PNG without metadata."""
+    """Returns the image upright, at most MAX_EDGE px on its long edge, as JPEG or PNG without metadata. Pillow
+    tells the format from the content, whatever the file's name. A PNG over MAX_IMAGE_BASE64, such as a photo saved
+    as PNG, becomes a JPEG, whose size at MAX_EDGE always fits."""
     # Imported here so text operations don't pay for loading Pillow.
-    from PIL import Image, ImageOps, UnidentifiedImageError
+    from PIL import Image, ImageOps
 
-    try:
-        image = Image.open(request["path"])
-    except UnidentifiedImageError:
-        raise OperationError("not_image", "File is not an image Protege can read")
-    except Image.DecompressionBombError:
-        raise OperationError("too_large", "Image has too many pixels")
-
-    source_format = image.format
-
-    # open() reads only the header; decoding is where truncated or damaged data fails.
-    try:
-        image.load()
-    except OSError:
-        raise OperationError("not_image", "Image data is truncated or damaged")
+    # Opened here, outside the try, so a missing or blocked file is reported as itself.
+    with open(request["path"], "rb") as file:
+        try:
+            image = Image.open(file)
+            source_format = image.format
+            # open() reads only the header; decoding is where damaged data fails.
+            image.load()
+        except Image.DecompressionBombError:
+            raise OperationError("too_large", "Image has too many pixels")
+        except (OSError, ValueError, SyntaxError, EOFError):
+            # Not an image, damaged, or in a format Pillow can't decode, such as HEIC.
+            raise OperationError("not_image", "File isn't an image Protege can read, or it's damaged")
 
     image = ImageOps.exif_transpose(image)
+
+    # Shrinking keeps one pixel of each block for a palette image, which can drop a screenshot's thin lines.
+    if max(image.size) > MAX_EDGE and image.mode in ("P", "1"):
+        image = image.convert("RGBA" if "transparency" in image.info else "RGB")
+
     image.thumbnail((MAX_EDGE, MAX_EDGE))
 
-    buffer = io.BytesIO()
-
     if source_format == "JPEG":
-        if image.mode != "RGB":
-            image = image.convert("RGB")
-        image.save(buffer, format="JPEG", quality=85)
-        media_type = "image/jpeg"
+        media_type, data = "image/jpeg", encode_jpeg(image)
     else:
         if image.mode not in PNG_MODES:
             image = image.convert("RGBA")
-        image.save(buffer, format="PNG")
-        media_type = "image/png"
+        media_type, data = "image/png", encode(image, "PNG")
 
-    return {
-        "mediaType": media_type,
-        "data": base64.b64encode(buffer.getvalue()).decode("ascii"),
-        "width": image.width,
-        "height": image.height,
-    }
+        if len(data) > MAX_IMAGE_BASE64:
+            media_type, data = "image/jpeg", encode_jpeg(image)
+
+    if len(data) > MAX_IMAGE_BASE64:
+        raise OperationError("too_large", "Image is too large to show")
+
+    return {"mediaType": media_type, "data": data, "width": image.width, "height": image.height}
+
+
+def encode_jpeg(image):
+    """JPEG has no transparency, so a transparent image is laid on white first."""
+    from PIL import Image
+
+    if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
+        rgba = image.convert("RGBA")
+        image = Image.new("RGB", rgba.size, "white")
+        image.paste(rgba, mask=rgba.getchannel("A"))
+    elif image.mode != "RGB":
+        image = image.convert("RGB")
+
+    return encode(image, "JPEG", quality=85)
+
+
+def encode(image, image_format, **options):
+    buffer = io.BytesIO()
+    image.save(buffer, format=image_format, **options)
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 def search_files(request):
@@ -347,7 +370,7 @@ def main():
             raise
         response = failure("permission_denied", "Access to this path is not allowed")
     except UnicodeDecodeError:
-        response = failure("not_text", "File is not UTF-8 text")
+        response = failure("not_text", "File is not UTF-8 text. For an image, use view_image")
 
     json.dump(response, sys.stdout)
 

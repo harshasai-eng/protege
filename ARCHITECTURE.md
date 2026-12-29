@@ -184,13 +184,21 @@ rejects an installed runtime with an older helper.
   target's permissions (or the umask's for a new file) and rename it into
   place, so a killed helper can leave a hidden temp file, never a partial
   target. Both follow symlinks.
-- `view_image` normalizes with Pillow: upright, at most 2048 px on its long
-  edge, JPEG for JPEG sources and PNG otherwise, without metadata. Over the
-  limit is `too_large`, never a partial image; a damaged image is `not_image`.
-  The image stays base64 from the helper to the model, stored inline in its
-  tool output item, so history alone rebuilds any request. If loading a
-  session's images becomes slow, they can move to a table referenced by hash;
-  only storage and context would change.
+- `view_image` decodes with Pillow, which tells the format from the content,
+  whatever the file's name; anything Pillow can't open or decode (not an
+  image, damaged, or a format it lacks, such as HEIC) is `not_image`. The
+  image comes back upright, at most 2048 px on its long edge, JPEG for JPEG
+  sources and PNG otherwise, without metadata. A palette image being shrunk is
+  first turned to full color, so a screenshot's thin lines are averaged rather
+  than dropped. Every image is replayed in each later request, so it is kept
+  under 5 MB of base64, well under providers' 10 MB: a PNG over that, such as
+  a photo saved as PNG, becomes a JPEG at quality 85, which at 2048 px fits
+  even for pure noise (about 4.2 MB). An image still over is `too_large`,
+  never a partial image. `read_file` on a file that isn't UTF-8 text says to
+  use `view_image` for an image. The image stays base64 from the helper to the
+  model, stored inline in its tool output item, so history alone rebuilds any
+  request. If loading a session's images becomes slow, they can move to a
+  table referenced by hash; only storage and context would change.
 - `grep` and `glob` run ripgrep from the helper. Results are sorted by path
   and skip hidden files and anything in `.gitignore` or `.ignore`, even
   outside a git repository. A glob is an rg override, so it can include an
@@ -553,17 +561,20 @@ A compaction happens when the estimate is over the provider's budget
 (OpenAI's: 200,000 tokens, under the 272K at which it bills a request at
 double the input rate). The summary call is the same request with
 `summaryInstruction` added, tools and `tool_choice` unchanged, so it reuses
-the cached prefix; session reports it as `compacting`. It relies on the
-instruction ("Answer in text only; don't call any tools") rather than
-forbidding tools, which on Anthropic would miss the cache for the whole
-conversation. An empty or cut-off summary is a `provider_error`, and so is a
-reply that calls a tool, even with text, since that text is likely a preamble.
-Any failure ends the run like a failed model call. The compaction keeps only
-the latest user message, which `too_long` bounds: the summary was written with
-everything else in view, and keeping no calls means none loses its output. The
-view then shows that message, the compaction and everything after it, in saved
-order; older reminders drop out and a fresh one follows. The saved summary is
-the text the model reads.
+the cached prefix; session reports it as `compacting`. The instruction asks
+for fixed headings (goal, constraints and preferences, progress, key
+decisions, next steps, critical context), so the work still open always has a
+place in the summary; the previous summary is in view, so a later compaction
+carries it forward. It relies on the instruction ("Answer in text only; don't
+call any tools") rather than forbidding tools, which on Anthropic would miss
+the cache for the whole conversation. An empty or cut-off summary is a
+`provider_error`, and so is a reply that calls a tool, even with text, since
+that text is likely a preamble. Any failure ends the run like a failed model
+call. The compaction keeps only the latest user message, which `too_long`
+bounds: the summary was written with everything else in view, and keeping no
+calls means none loses its output. The view then shows that message, the
+compaction and everything after it, in saved order; older reminders drop out
+and a fresh one follows. The saved summary is the text the model reads.
 
 That rule, `sinceCompaction` in context, is also all a live session needs:
 nothing older than the latest compaction is read again, and every call before
@@ -1185,15 +1196,15 @@ the rest, and the notice names the servers to check. The slice is computed
 once per engine, so every run takes the same one; choosing servers by domain,
 when it comes, belongs where it's built. An item is added only when something
 is new: a session's first run, the first call after a compaction, or a resume
-with new servers. `tools` registers only the available tools, so with tool search off a
-tool past the slice doesn't exist in this process, and with it on a tool
-search could find but hasn't added can still be called. A tool whose server is
-gone in this process stays declared until a compaction, and calling it gets
-the error every unknown or unoffered tool gets: "There is no tool named X in
-this session. If the task needs it, say so." `mcp`'s `call` repeats that
-sentence as a guard, copied because `mcp` can't import `tools`. Tool search is
-scaffolding for now: it finds nothing, so while it's on, MCP tools aren't
-offered.
+with new servers. `tools` registers only the available tools, so with tool
+search off a tool past the slice doesn't exist in this process, and with it on
+a tool search could find but hasn't added can still be called. A tool whose
+server is gone in this process stays declared until a compaction, and calling
+it gets the error every unknown or unoffered tool gets: "There is no tool
+named X in this session. If the task needs it, say so." `mcp`'s `call` repeats
+that sentence as a guard, copied because `mcp` can't import `tools`. Tool
+search is scaffolding for now: it finds nothing, so while it's on, MCP tools
+aren't offered.
 
 **Running a call.** `mcpTools(available, call)` turns catalog entries into
 ordinary `Tool`s, which `createTools` takes as `extra`, so one lookup,

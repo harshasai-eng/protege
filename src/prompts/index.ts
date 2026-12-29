@@ -70,11 +70,23 @@ export function reminderText(mode: Mode): string {
 }
 
 /** Asks the model to summarize the conversation so far, so it can continue from the summary. */
-export const SUMMARY_INSTRUCTION =
-  "Summarize this conversation so you can continue from the summary alone; the earlier messages will " +
-  "be removed. Include the user's goal, the progress and key decisions so far, constraints and preferences " +
-  "the user stated, what remains to be done, and anything needed to continue, such as file paths, " +
-  "names and numbers. Be concise and structured. Answer in text only; don't call any tools.";
+export const SUMMARY_INSTRUCTION = `Summarize this conversation so you can continue from the summary alone; the earlier \
+messages will be removed. Use these headings, leaving out any with nothing under it:
+
+## Goal
+What the user wants done.
+## Constraints and preferences
+What the user asked for or ruled out, in their words.
+## Progress
+What's done, what's in progress, and what's blocked and why.
+## Key decisions
+What was decided, and why.
+## Next steps
+What remains, in order.
+## Critical context
+File paths, names, numbers and anything else needed to continue.
+
+Be concise. Answer in text only; don't call any tools.`;
 
 /** What the model reads in place of the conversation a compaction summarized. */
 export function compactionText(summary: string): string {

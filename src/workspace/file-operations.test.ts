@@ -99,7 +99,10 @@ describe.runIf(existsSync(paths.runtime))(
 
         expect(await read("missing.txt")).toMatchObject({ ok: false, error: { code: "not_found" } });
         expect(await read("folder")).toMatchObject({ ok: false, error: { code: "is_directory" } });
-        expect(await read("image.bin")).toMatchObject({ ok: false, error: { code: "not_text" } });
+        expect(await read("image.bin")).toMatchObject({
+          ok: false,
+          error: { code: "not_text", message: expect.stringContaining("use view_image") },
+        });
       }, 20000);
 
       test("applies the sandbox's protected and outside paths", async () => {
@@ -277,7 +280,7 @@ describe.runIf(existsSync(paths.runtime))(
       function makeImage(name: string, code: string): void {
         execFileSync(python, [
           "-I", "-B", "-c",
-          `import sys\nfrom PIL import Image\npath = sys.argv[1]\n${code}`,
+          `import os, sys\nfrom PIL import Image, ImageDraw\npath = sys.argv[1]\n${code}`,
           join(root, name),
         ]);
       }
@@ -317,6 +320,35 @@ describe.runIf(existsSync(paths.runtime))(
         });
       }, 10000);
 
+      test("knows an image by its content, whatever its name", async () => {
+        makeImage("scan", `Image.new("RGB", (30, 20), "white").save(path, "PNG")`);
+        expect(await view("scan")).toMatchObject({ ok: true, value: { mediaType: "image/png", width: 30, height: 20 } });
+      }, 10000);
+
+      test("a PNG too big to send, such as a photo saved as PNG, becomes a JPEG that fits", async () => {
+        // Noise doesn't compress: about 12.6 MB as a PNG, about 3.2 MB as a JPEG.
+        makeImage("noise.png", `Image.frombytes("RGB", (2048, 1536), os.urandom(2048 * 1536 * 3)).save(path)`);
+        const result = await view("noise.png");
+
+        expect(result).toMatchObject({ ok: true, value: { mediaType: "image/jpeg", width: 2048 } });
+        expect(result.ok && result.value.data.length).toBeLessThan(5 * 1024 * 1024);
+      }, 20000);
+
+      test("a palette screenshot keeps its thin lines when shrunk", async () => {
+        // One-pixel black lines on white, saved with a palette as optimized screenshots are.
+        makeImage(
+          "sheet.png",
+          `image = Image.new("RGB", (4096, 4096), "white")\ndraw = ImageDraw.Draw(image)\nfor y in range(0, 4096, 8): draw.line([(0, y), (4095, y)], fill="black")\nimage.convert("P").save(path)`,
+        );
+        const result = await view("sheet.png");
+
+        expect(result).toMatchObject({ ok: true, value: { width: 2048, height: 2048 } });
+        // Shrunk as a palette image, one pixel of each block is kept and every line here vanishes; in full color
+        // (PNG color type 2, not 3) the lines are averaged into gray instead.
+        const colorType = result.ok ? Buffer.from(result.value.data, "base64")[25] : undefined;
+        expect(colorType).toBe(2);
+      }, 20000);
+
       test("converts other formats to PNG", async () => {
         makeImage("scan.bmp", `Image.new("RGB", (30, 20), "white").save(path)`);
         expect(await view("scan.bmp")).toMatchObject({
@@ -327,7 +359,10 @@ describe.runIf(existsSync(paths.runtime))(
 
       test("reports files that aren't images", async () => {
         await writeFile(join(root, "notes.txt"), "not an image");
+        // A WebP's header with nothing after it: Pillow fails to open it rather than to decode it.
+        await writeFile(join(root, "cut.webp"), Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBPVP8 ")]));
         expect(await view("notes.txt")).toMatchObject({ ok: false, error: { code: "not_image" } });
+        expect(await view("cut.webp")).toMatchObject({ ok: false, error: { code: "not_image" } });
         expect(await view("missing.png")).toMatchObject({ ok: false, error: { code: "not_found" } });
       }, 20000);
 

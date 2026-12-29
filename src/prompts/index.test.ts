@@ -35,6 +35,12 @@ test("each kind shares the same start, so they differ only in who the session wo
   expect(new Set([interactive, worker, subagent]).size).toBe(3);
 });
 
+test("a compaction summary has fixed headings, so the open work always has a place: progress and next steps", () => {
+  for (const heading of ["Goal", "Constraints and preferences", "Progress", "Key decisions", "Next steps", "Critical context"]) {
+    expect(SUMMARY_INSTRUCTION).toContain(`\n## ${heading}\n`);
+  }
+});
+
 test("both summary instructions say to answer in text, since the summary call can still call tools", () => {
   for (const instruction of [SUMMARY_INSTRUCTION, TASK_SUMMARY_INSTRUCTION]) {
     expect(instruction).toContain("Answer in text only; don't call any tools.");

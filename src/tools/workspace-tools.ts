@@ -62,7 +62,8 @@ const editFile = defineTool({
 
 const viewImage = defineTool({
   name: "view_image",
-  description: "Shows you an image file, such as a PNG, JPEG or screenshot.",
+  description:
+    "Shows you an image file, such as a PNG, JPEG or screenshot. Works on any common format, whatever the name.",
   effect: "read",
   overflow: "error",
   schema: z.strictObject({ path }),
