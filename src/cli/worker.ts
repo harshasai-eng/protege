@@ -42,8 +42,6 @@ export async function runWorker(
     return 1;
   }
 
-  for (const notice of session.info.notices) output.progress(notice);
-
   const titles = new Map<number, string>();
   // Set by onEvent; `as` keeps TypeScript from narrowing them to these first values.
   let reply = null as string | null;
@@ -52,6 +50,8 @@ export async function runWorker(
   const onEvent = (event: RunEvent) => {
     if (event.kind === "activity" && event.activity !== "working") {
       output.progress(ACTIVITY_WORDS[event.activity]);
+    } else if (event.kind === "notice") {
+      output.progress(event.text);
     } else if (event.kind === "run_result") {
       endReason = event.endReason;
     } else if (event.kind === "item") {
@@ -61,6 +61,9 @@ export async function runWorker(
       if (item.kind === "assistant") reply = item.text;
     }
   };
+
+  // Shown as a run's notices are, as if they had come before the run.
+  for (const text of session.info.notices) onEvent({ kind: "notice", text });
 
   // A stop while the session was starting, such as while MCP servers start, comes before there's a run to cancel.
   if (stop.aborted) {

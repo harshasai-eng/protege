@@ -326,21 +326,28 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
       // When to search: once a run starts, and again after a compaction drops what search added.
       let needsSearch = true;
 
-      /** A result over its limit is a bug in a search: logged and left out, so it never threatens the budget. */
+      /** A result over its limit is a bug in a search: logged and left out, so it never threatens the budget, and
+       *  the user told. */
       function withinLimit(item: ItemBody): boolean {
         if (!overSearchLimit(item)) return true;
         void logError(deps.paths.home, new Error(`A ${item.kind} result was over its limit`), `search ${id}`);
+        const text =
+          item.kind === "knowledge"
+            ? "Past work wasn't used for this task: an error in Protege."
+            : "Tools weren't added for this task: an error in Protege.";
+        emit({ kind: "notice", text });
         return false;
       }
 
-      /** Lessons for the task that the view lacks, or none. A failure is logged and the run goes on without them:
-       *  missing lessons never stop the work. A cancel still stops the run. */
+      /** Lessons for the task that the view lacks, or none. A failure is logged, the user told, and the run goes
+       *  on without them: missing lessons never stop the work. A cancel still stops the run. */
       async function findLessons(summary: string, pagesInView: string[]): Promise<KnowledgeItem | null> {
         try {
           return await deps.knowledge.search({ domain: options.domain.name, summary, pagesInView, classify });
         } catch (error) {
           if (signal.aborted) throw error;
           void logError(deps.paths.home, error, `search ${id}`);
+          emit({ kind: "notice", text: `Past work wasn't used for this task: ${failureReason(error)}.` });
           return null;
         }
       }
@@ -773,6 +780,13 @@ function toToolOutput(
     turnIndex,
     providerItem: null,
   };
+}
+
+/** Why a search failed, for a notice, in the words a stopped run uses for the same cause. */
+function failureReason(error: unknown): string {
+  if (error instanceof ProviderError && error.endReason === "provider_unavailable") return "the model provider couldn't be reached";
+  if (error instanceof ProviderError && error.endReason === "provider_error") return "the model provider returned an error";
+  return "an error in Protege";
 }
 
 /** call_agent's output: the sub-agent's final reply, or why it stopped. */

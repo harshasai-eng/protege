@@ -511,17 +511,18 @@ id="…">`; its metadata records the page ids, which are what's in view. Session
 binds `classify` to the run as it does `callModel`, so a cancel reaches it and
 a retry shows. A knowledge failure (the provider down after its retries, a bad
 answer, a folder that can't be read, Anthropic's "prompt is too long") is
-logged, and the run goes on without lessons, tool search included: missing
-lessons never stop the work. A cancel still ends the run cancelled, and a task
-summary that fails still ends it, since both searches need one. A domain of
-more than 400 pages, one `classify` call's limit, fails that way on every
-search, logged each run, until learning brings batching. `classify` answers
+logged and shown to the user as a notice, and the run goes on without
+lessons, tool search included: missing lessons never stop the work. A cancel
+still ends the run cancelled, and a task summary that fails still ends it,
+since both searches need one. A domain of more than 400 pages, one
+`classify` call's limit, fails that way on every search, logged and told each
+run, until learning brings batching. `classify` answers
 with a cheap model through each provider's own API, or with OpenAI's
 Decisions API when the setting `classifier: decisions` says the account has
 it; `model`, the default, works for every account. That setting describes
 what the user has, not a comparison of implementations. An account without
-the Decisions API fails each search that way, logged, so lessons quietly stop
-appearing until the setting goes back to `model`.
+the Decisions API fails each search that way, logged and told as a notice,
+until the setting goes back to `model`.
 Writing pages (learning, history), pages that always apply, linked reference
 files and keyword or embedding search come later. Learning will have to settle
 who makes a domain's folder (learning, on its first page, or the user), how a
@@ -801,7 +802,8 @@ publishes them. Storage keeps history append-only. Context is stateless.
 
 A run can fail before it starts. Once started, `run` passes each event to the
 caller's `onEvent` and always ends with `run_result`. The run never depends on
-its listener. Items reach the client only after they are saved.
+its listener. Items reach the client only after they are saved. Of the
+events, only items are saved; the rest say what is happening now.
 
 Cancel only asks a run to stop. The run checks its signal before each model
 call and each tool; work in flight sees the signal itself. Every early exit
@@ -1432,14 +1434,31 @@ replaces an image the provider refused in the requests it sends, leaving
 history as it was, which would also cover size and is the fuller answer if
 such refusals appear.
 
-**Notices.** `SessionInfo.notices` lists what the user should know about how
-the session was set up in this process, in this order: mistakes in the
-config's server entries, servers left out for a variable, servers that
-didn't start, and tools that didn't fit, as "12 MCP tools didn't fit and
-aren't available: github (10), notes (2)." `api` builds them once with the
-session dependencies, which carry them to each session's info. They are
-never saved and never shown to the model; the CLI prints each in yellow
-under the header.
+**Notices.** A notice is a line for the user when Protege keeps going but does
+less than it was set up to do: a failure it chose to work around. A failure
+that stops a run has a stop reason; one the model sees, such as a tool's or a
+stopped MCP server's, is in the transcript; a bug or a cleanup failure that
+changes nothing asked for goes to the error log alone. So wherever Protege
+logs a failure and carries on, it also gives a notice, unless the model sees
+the failure or it's only cleanup.
+
+They reach the client on whichever channel is open when they're known.
+`SessionInfo.notices`, in the answer to opening a session, holds what was
+found when the engine started, in this order: mistakes in the config's
+server entries, servers left out for a variable, servers that didn't start,
+and tools that didn't fit, as "12 MCP tools didn't fit and aren't available:
+github (10), notes (2)." `api` builds them once with the session
+dependencies, which carry them to each session's info. During a run, a
+`notice` event says it at once, in order with the rest: today when a
+knowledge search fails, or a search's result is left out for its size, as
+"Past work wasn't used for this task: the model provider couldn't be
+reached." Session words it, with the reason a stopped run gives for the same
+cause; the details go to the error log. Neither kind is saved or shown to the
+model, so a resumed session shows only the engine's. The engine reaches the
+client only through answers to its calls and a run's events, so nothing can
+arrive between runs; nothing needs to yet. A client treats both kinds the
+same: the CLI prints each in yellow, the engine's under the header, and the
+worker as progress, each through the code that handles the event.
 
 **Later.** Real tool search; OAuth (`protege mcp login`),
 custom headers and reconnecting after a session ends, for remote servers; stopping
@@ -1523,9 +1542,10 @@ so the welcome screen always stays at least a row shorter.
   its title and two lines of output), indented so replies stand out. Recalled
   knowledge is indented too, as "◆ Learned from past work" and the pages it
   came from by name, and added tools the same way, as "◆ Added 42
-  tools" and two lines of their names (none, nothing). The
-  engine's notices follow the header in yellow. A resumed session replays its
-  last run the same way, after "(N earlier messages)". The live area holds
+  tools" and two lines of their names (none, nothing). The engine's notices
+  follow the header in yellow, and a run's land in yellow where they happen.
+  A resumed session replays its last run the same way, after "(N earlier
+  messages)". The live area holds
   tool calls still running (`●`), unfinished tasks, then the spinner (braille
   wings, the activity's word shimmering in cyan, elapsed time) or a request,
   then the input and a footer with the mode (Auto in yellow, Plan in cyan),

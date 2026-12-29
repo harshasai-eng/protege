@@ -61,6 +61,7 @@ test("a worker in this workspace and domain prints each finished call as progres
       { kind: "item", item: { id: 5, kind: "tool_output", callItemId: 3, output: "a.md:3" } },
       { kind: "item", item: { id: 6, kind: "tool_output", callItemId: 4, output: "", error: "failed" } },
       { kind: "activity", activity: "compacting" },
+      { kind: "notice", text: "Past work wasn't used for this task: the model provider returned an error." },
       { kind: "item", item: { id: 7, kind: "assistant", text: "Two rows don't match." } },
       { kind: "run_result", endReason: "completed" },
     ],
@@ -72,7 +73,13 @@ test("a worker in this workspace and domain prints each finished call as progres
   expect(await runWorker(engine, args, "/books", out, new AbortController().signal)).toBe(0);
   expect(engine.createSession).toHaveBeenCalledWith({ domain: "Finance", workspaceId: "/books", kind: "worker" });
   expect(session.run).toHaveBeenCalledWith(args.task, expect.any(Function));
-  expect(out.lines).toEqual(["MCP server notes didn't start", '✓ Search files: "March"', "✗ Read feed.csv", "Compacting…"]);
+  expect(out.lines).toEqual([
+    "MCP server notes didn't start",
+    '✓ Search files: "March"',
+    "✗ Read feed.csv",
+    "Compacting…",
+    "Past work wasn't used for this task: the model provider returned an error.",
+  ]);
   expect(out.replies).toEqual(["Two rows don't match."]);
 });
 

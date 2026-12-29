@@ -1321,6 +1321,10 @@ function activities(events: RunEvent[]): string[] {
   return events.flatMap((event) => (event.kind === "activity" ? [event.activity] : []));
 }
 
+function notices(events: RunEvent[]): string[] {
+  return events.flatMap((event) => (event.kind === "notice" ? [event.text] : []));
+}
+
 const readFileTool = listBuiltInTools("interactive").find((tool) => tool.name === "read_file")!;
 
 test("with knowledge and tool search off, a run neither summarizes the task nor searches", async () => {
@@ -1396,14 +1400,15 @@ test("after a compaction drops what search added, the next call searches again",
   expect(requests[3]?.items.map((item) => item.kind)).toEqual(["user", "compaction", "knowledge", "reminder"]);
 });
 
-test("a lesson over its limit is logged and left out, and tool search never sees it", async () => {
+test("a lesson over its limit is logged, the user told, and left out, and tool search never sees it", async () => {
   searchKnowledge.mockResolvedValueOnce({ kind: "knowledge", content: { text: "x".repeat(50_001) }, metadata: { summary: "", pages: ["big"] } });
   const session = await startSearchingSession(bothOn, model(text("Hi")));
 
-  await runToEnd(session, "Hello");
+  const events = await runToEnd(session, "Hello");
 
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
   expect(searchTools).toHaveBeenCalledWith({ summary: "Closing March", knowledge: null, toolsInView: [] });
+  expect(notices(events)).toEqual(["Past work wasn't used for this task: an error in Protege."]);
   await expectLogged(`search ${session.info.id}\n  Error: A knowledge result was over its limit`);
 });
 
@@ -1424,12 +1429,16 @@ test("knowledge asks the provider's questions within the run, so a retry shows",
   expect(classify).toHaveBeenCalledWith({ context: "Closing March", questions: ["Does the task need this?"] }, expect.any(AbortSignal), expect.any(Function));
 });
 
-test("a knowledge failure is logged, and the run goes on without lessons, tool search still running", async () => {
+test("a knowledge failure is logged, the user told, and the run goes on without lessons, tool search still running", async () => {
   searchKnowledge.mockRejectedValueOnce(new Error("The pages couldn't be read"));
   const session = await startSearchingSession(bothOn, model(text("Hi")));
 
   const events = await runToEnd(session, "Hello");
 
+  // Told as it happens: after the message, before the run's work.
+  const kinds = events.map((event) => (event.kind === "activity" ? event.activity : event.kind === "item" ? event.item.kind : event.kind));
+  expect(kinds).toEqual(["user", "learning", "notice", "searching", "reminder", "working", "assistant", "run_result"]);
+  expect(notices(events)).toEqual(["Past work wasn't used for this task: an error in Protege."]);
   expect(events.at(-1)).toEqual({ kind: "run_result", endReason: "completed" });
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
   expect(searchTools).toHaveBeenCalledWith({ summary: "Closing March", knowledge: null, toolsInView: [] });
@@ -1452,6 +1461,21 @@ test("a cancel while learning ends the run cancelled, not as a knowledge failure
 
   expect(events.at(-1)).toEqual({ kind: "run_result", endReason: "cancelled" });
   expect(requests).toEqual([]);
+  expect(notices(events)).toEqual([]);
+});
+
+test("a knowledge failure from the provider is told in the words a stopped run uses", async () => {
+  searchKnowledge
+    .mockRejectedValueOnce(new ProviderError("provider_unavailable", "busy"))
+    .mockRejectedValueOnce(new ProviderError("provider_error", "403 no access"));
+  const session = await startSearchingSession(knowledgeOn, model(text("Hi"), text("Hi again")));
+
+  const events = [...(await runToEnd(session, "Hello")), ...(await runToEnd(session, "Hello again"))];
+
+  expect(notices(events)).toEqual([
+    "Past work wasn't used for this task: the model provider couldn't be reached.",
+    "Past work wasn't used for this task: the model provider returned an error.",
+  ]);
 });
 
 test("a sub-agent gets its parent's added tools and nothing else from search", async () => {

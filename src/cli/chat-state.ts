@@ -38,18 +38,19 @@ export type ChatAction =
 /** A session as it opens: the header and the engine's notices, then a resumed session's last run and its
  *  unfinished tasks. */
 export function openChat(info: SessionInfo): ChatState {
-  const notices: Entry[] = info.notices.map((text, n) => ({ key: `notice:${n}`, kind: "notice", text }));
-
-  return {
-    entries: [{ key: "header", kind: "header" }, ...notices, ...historyEntries(info.items)],
+  const empty: ChatState = {
+    entries: [{ key: "header", kind: "header" }],
     calls: [],
     tasks: info.tasks,
     mode: info.mode,
     run: null,
     request: null,
-    // Later notices count on from these, so each keeps its own key.
-    notices: notices.length,
+    notices: 0,
   };
+  // Shown as a run's notices are, as if they had come before you were listening.
+  const opened = info.notices.reduce(withNotice, empty);
+
+  return { ...opened, entries: [...opened.entries, ...historyEntries(info.items)] };
 }
 
 /** The last run, with your message, and how many messages came before it. */
@@ -121,8 +122,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "you":
       return { ...state, entries: [...state.entries, { key: `you:${state.notices}`, kind: "you", text: action.text }], notices: state.notices + 1 };
     case "notice":
-      return { ...state, entries: [...state.entries, { key: `notice:${state.notices}`, kind: "notice", text: action.text }], notices: state.notices + 1 };
+      return withNotice(state, action.text);
   }
+}
+
+/** A line for the user, the engine's or the CLI's own, with a key of its own. */
+function withNotice(state: ChatState, text: string): ChatState {
+  return { ...state, entries: [...state.entries, { key: `notice:${state.notices}`, kind: "notice", text }], notices: state.notices + 1 };
 }
 
 function applyEvent(state: ChatState, event: RunEvent): ChatState {
@@ -148,6 +154,8 @@ function applyEvent(state: ChatState, event: RunEvent): ChatState {
       return { ...state, mode: event.mode };
     case "request":
       return { ...state, request: { callItemId: event.callItemId, request: event.request } };
+    case "notice":
+      return withNotice(state, event.text);
     case "run_result":
       return { ...state, run: null, calls: [], request: null };
   }

@@ -114,7 +114,8 @@ export type RunEndReason =
 export type RunStopReason = Exclude<RunEndReason, "completed">;
 
 /** The session as it was when opened. After that, track it from run events and your setMode calls.
- *  notices: lines for the user about the engine's setup, such as an MCP server that didn't start */
+ *  notices: lines for the user about the engine's setup, such as an MCP server that didn't start. Later ones come
+ *  as notice events during a run */
 export type SessionInfo = { id: string; domain: string; mode: Mode; tasks: Task[]; items: ClientItem[]; notices: string[] };
 
 export type RunEvent =
@@ -123,6 +124,9 @@ export type RunEvent =
   | { kind: "activity"; activity: RunActivity }
   | { kind: "mode_changed"; mode: Mode }
   | { kind: "tasks_updated"; tasks: Task[] }
+  /** A line for the user: the run goes on, but without something it was set up to have, such as lessons from past
+   *  work. Never saved and never shown to the model */
+  | { kind: "notice"; text: string }
   | { kind: "run_result"; endReason: RunEndReason };
 
 export type RunActivity = "working" | "learning" | "searching" | "compacting" | "retrying";
