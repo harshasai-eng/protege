@@ -162,7 +162,9 @@ for the same bubblewrap. What the orphan does stays inside its sandbox, and
 macOS doesn't have the race. Killing it, by the run's HOME, which every
 process of a run inherits, is possible on Linux but left out: a cloud
 deployment's container sandbox has no such race. A test provokes the race 50
-times on Linux, since it can't be staged from inside a command.
+times on Linux, since it can't be staged from inside a command. The race is
+tracked upstream as containers/bubblewrap#856 and
+anthropics/sandbox-runtime#821; once both are fixed, the 2-second wait can go.
 
 After an abnormal end (a crash, `kill -9`, the terminal closing) nothing stops
 a running command or server: most exit when their stdin ends or their next
