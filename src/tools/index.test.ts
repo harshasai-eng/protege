@@ -37,7 +37,6 @@ function fakeContext(
       if (!options.answer) throw new Error("unexpected question");
       return options.answer;
     }),
-    setTasks: vi.fn(),
     setMode: vi.fn(),
     readArtifact: vi.fn(),
     runSubagent: vi.fn(),
@@ -284,7 +283,7 @@ test("only interactive sessions ask the user, and sub-agents can't start sub-age
   expect(names("worker")).not.toContain("ask_user");
   expect(names("worker")).not.toContain("submit_plan");
   expect(names("subagent").filter((name) => userAndAgents.includes(name))).toEqual([]);
-  expect(names("subagent")).toContain("update_tasks");
+  expect(names("subagent")).toContain("read_artifact");
 });
 
 test("a tool the session doesn't offer is refused like an unknown one, before it can ask", async () => {
@@ -312,20 +311,6 @@ test("call_agent hands the task to a sub-agent and returns its result, without a
 
   const blank = call("call_agent", { description: "Nothing", task: "  " });
   expect((await runTool(blank, context)).error).toBe("invalid_call");
-});
-
-test("update_tasks replaces the list through the session", async () => {
-  const context = fakeContext({ mode: "plan" });
-  const tasks = [
-    { task: "Read the report", status: "completed" },
-    { task: "Draft the summary", status: "in_progress" },
-  ];
-
-  expect(await runTool(call("update_tasks", { tasks }), context)).toMatchObject({ error: null });
-  expect(context.setTasks).toHaveBeenCalledWith(tasks);
-
-  const wrong = await runTool(call("update_tasks", { tasks: [{ task: "x", status: "done" }] }), context);
-  expect(wrong.error).toBe("invalid_call");
 });
 
 test("ask_user asks, and gives the model each question with its answer", async () => {

@@ -54,27 +54,21 @@ function user(itemId: number): StoredItem {
 
 function reminder(itemId: number, mode: Mode): StoredItem {
   const base = { itemId, runIndex: 1, turnIndex: 1, createdAt: "", providerItem: null };
-  return { ...base, kind: "reminder", content: { text: "" }, metadata: { mode, tasks: [] } };
+  return { ...base, kind: "reminder", content: { text: "" }, metadata: { mode } };
 }
 
 test("a reminder is added when the view has none, or its latest one shows another mode", () => {
-  const tasks = [{ task: "Read the report", status: "completed" as const }];
-
-  expect(buildReminder({ mode: "plan", tasks, view: [user(1)] })).toEqual({
+  expect(buildReminder({ mode: "plan", view: [user(1)] })).toEqual({
     kind: "reminder",
-    content: {
-      text:
-        "You're in Plan mode: you can read and run commands, but not change anything.\n" +
-        "\nYour tasks:\n- Read the report (completed)",
-    },
-    metadata: { mode: "plan", tasks },
+    content: { text: "You're in Plan mode: you can read and run commands, but not change anything." },
+    metadata: { mode: "plan" },
   });
 
-  expect(buildReminder({ mode: "ask", tasks, view: [user(1), reminder(2, "ask")] })).toBeNull();
-  expect(buildReminder({ mode: "ask", tasks: [], view: [reminder(1, "ask"), reminder(2, "auto")] })).toMatchObject({
+  expect(buildReminder({ mode: "ask", view: [user(1), reminder(2, "ask")] })).toBeNull();
+  expect(buildReminder({ mode: "ask", view: [reminder(1, "ask"), reminder(2, "auto")] })).toMatchObject({
     metadata: { mode: "ask" },
   });
-  expect(buildReminder({ mode: "auto", tasks: [], view: [reminder(1, "ask"), reminder(2, "auto")] })).toBeNull();
+  expect(buildReminder({ mode: "auto", view: [reminder(1, "ask"), reminder(2, "auto")] })).toBeNull();
 });
 
 const prompt = { protegeVersion: "0.0.0-test", instructions: "", tools: [] };

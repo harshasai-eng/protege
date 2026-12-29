@@ -37,7 +37,6 @@ function context(options: { mode?: Mode; answer?: UserAnswer; signal?: AbortSign
       if (!options.answer) throw new Error("unexpected question");
       return options.answer;
     }),
-    setTasks: vi.fn(),
     setMode: vi.fn(),
     readArtifact: vi.fn(),
     runSubagent: vi.fn(),

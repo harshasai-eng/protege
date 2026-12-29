@@ -234,7 +234,7 @@ export type ModelResponseItem =
   | { kind: "assistant"; content: { text: string }; providerItem: ProviderItem }
   | { kind: "reasoning"; content: null; providerItem: ProviderItem }
   | { kind: "tool_call"; content: { name: string; arguments: string }; providerItem: ProviderItem }
-  | { kind: "web_search"; content: null; providerItem: ProviderItem }
+  /** A provider item Protege doesn't read, kept only to replay to the API that made it */
   | { kind: "other"; content: null; providerItem: ProviderItem };
 
 export type ProviderErrorKind = Extract<RunEndReason, "provider_unavailable" | "provider_error" | "context_limit">;

@@ -1,4 +1,4 @@
-import type { Mode, RunStopReason, Task } from "../protocol/index.ts";
+import type { Mode, RunStopReason } from "../protocol/index.ts";
 
 /** The system prompt: what's true for every session, then who this one works for. Static, so it stays cached. */
 export function instructionsFor(kind: "interactive" | "worker" | "subagent"): string {
@@ -18,8 +18,8 @@ How Protege works:
   was given, it tells you what to do instead.
 - Commands run in a sandbox, limited to the workspace and without network access. When the
   sandbox blocks something, say so rather than working around it.
-- Protege adds notes of its own to the conversation: your current mode and tasks, lessons from
-  past work, and why a run stopped.
+- Protege adds notes of its own to the conversation: your current mode, lessons from past
+  work, and why a run stopped.
 - Output too long to show is cut, and the full version is saved for you to read.
 
 How to work:
@@ -57,18 +57,8 @@ not from the user, and you can't ask the user anything. You share its mode.
   }
 }
 
-/** The model's current mode, then its tasks if it has any. */
-export function reminderText(mode: Mode, tasks: Task[]): string {
-  const lines = [modeText(mode)];
-
-  if (tasks.length > 0) {
-    lines.push("", "Your tasks:", ...tasks.map(({ task, status }) => `- ${task} (${status.replace("_", " ")})`));
-  }
-
-  return lines.join("\n");
-}
-
-function modeText(mode: Mode): string {
+/** The note that tells the model its current mode. */
+export function reminderText(mode: Mode): string {
   switch (mode) {
     case "ask":
       return "You're in Ask mode: the user approves each change and command before it runs.";

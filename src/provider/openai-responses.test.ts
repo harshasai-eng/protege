@@ -63,7 +63,7 @@ describe("the request", () => {
     const body = buildRequestBody(
       request([
         item(1, { kind: "user", content: { text: "Look" }, metadata: null }),
-        item(2, { kind: "reminder", content: { text: "You're in Ask mode." }, metadata: { mode: "ask", tasks: [] } }),
+        item(2, { kind: "reminder", content: { text: "You're in Ask mode." }, metadata: { mode: "ask" } }),
         item(3, { kind: "reasoning", content: null, metadata: null }, native(nativeReasoning)),
         item(4, call, native(nativeCall)),
         item(5, { kind: "tool_output", callItemId: 4, content: { output: "logo.png", image }, metadata: null }),
@@ -141,7 +141,7 @@ describe("the request", () => {
         said(3, "Checking."),
         item(4, { ...call, content: { name: "grep", arguments: '{"q":"a"}' } }, anthropic({ type: "tool_use", id: "toolu_1", name: "grep", input: { q: "a" } })),
         output(5, 4),
-        item(6, { kind: "reminder", content: { text: "You're in Ask mode." }, metadata: { mode: "ask", tasks: [] } }),
+        item(6, { kind: "reminder", content: { text: "You're in Ask mode." }, metadata: { mode: "ask" } }),
         // One with nothing this API can read.
         thought(7),
         said(8, ""),
@@ -214,6 +214,13 @@ describe("the response", () => {
       stopReason: "done",
       info: { model: "gpt-6.2-sol-2026-11-01", tokens: { input: 1200, output: 80, cached: 1024 } },
     });
+  });
+
+  test("an item Protege doesn't read is kept as other", () => {
+    const search = { type: "web_search_call", id: "ws_1", status: "completed" };
+    const read = readResponse(response({ output: [search] as Response["output"] }));
+
+    expect(read.items).toEqual([{ kind: "other", content: null, providerItem: native(search) }]);
   });
 
   test("an incomplete response says why it stopped", () => {
@@ -370,7 +377,6 @@ function saved(reply: ModelResponseItem): ItemBody {
     case "tool_call":
       return { kind: "tool_call", content: reply.content, metadata: { title: reply.content.name, responseInfo: null } };
     case "reasoning":
-    case "web_search":
     case "other":
       return { kind: reply.kind, content: null, metadata: null };
   }

@@ -74,15 +74,12 @@ export type Mode = "ask" | "auto" | "plan";
 
 export type SessionOutcome = "success" | "failure";
 
-export type Task = { task: string; status: "pending" | "in_progress" | "completed" };
-
 export type ClientItem =
   | { id: number; kind: "user"; text: string }
   | { id: number; kind: "assistant"; text: string }
   | { id: number; kind: "reasoning" }
   | { id: number; kind: "tool_call"; tool: string; title: string }
   | { id: number; kind: "tool_output"; callItemId: number; output: string; artifact?: { name: string; mediaType: string }; error?: ToolError }
-  | { id: number; kind: "web_search" }
   | { id: number; kind: "stopped"; endReason: RunStopReason }
   | { id: number; kind: "compaction"; text: string }
   | { id: number; kind: "reminder"; text: string }
@@ -116,14 +113,13 @@ export type RunStopReason = Exclude<RunEndReason, "completed">;
 /** The session as it was when opened. After that, track it from run events and your setMode calls.
  *  notices: lines for the user about the engine's setup, such as an MCP server that didn't start. Later ones come
  *  as notice events during a run */
-export type SessionInfo = { id: string; domain: string; mode: Mode; tasks: Task[]; items: ClientItem[]; notices: string[] };
+export type SessionInfo = { id: string; domain: string; mode: Mode; items: ClientItem[]; notices: string[] };
 
 export type RunEvent =
   | { kind: "item"; item: ClientItem }
   | { kind: "request"; callItemId: number; request: UserRequest }
   | { kind: "activity"; activity: RunActivity }
   | { kind: "mode_changed"; mode: Mode }
-  | { kind: "tasks_updated"; tasks: Task[] }
   /** A line for the user: the run goes on, but without something it was set up to have, such as lessons from past
    *  work. Never saved and never shown to the model */
   | { kind: "notice"; text: string }

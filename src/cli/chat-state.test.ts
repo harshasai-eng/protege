@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { ClientItem, RunEvent, SessionInfo } from "../api/index.ts";
 import { chatReducer, historyEntries, openChat, type ChatState } from "./chat-state.ts";
 
-const info: SessionInfo = { id: "s1", domain: "Finance", mode: "ask", tasks: [], items: [], notices: [] };
+const info: SessionInfo = { id: "s1", domain: "Finance", mode: "ask", items: [], notices: [] };
 
 function running(): ChatState {
   return chatReducer(openChat(info), { type: "started", at: 0 });
@@ -38,17 +38,10 @@ test("parallel calls finish in any order, each with its own title", () => {
   expect(state.entries.at(-1)).toMatchObject({ kind: "call", title: "Read b.md", failed: true });
 });
 
-test("the spinner's word, the tasks and the mode follow the run's events", () => {
-  const tasks = [{ task: "Check the accruals", status: "in_progress" as const }];
-  const state = apply(
-    running(),
-    { kind: "activity", activity: "compacting" },
-    { kind: "tasks_updated", tasks },
-    { kind: "mode_changed", mode: "auto" },
-  );
+test("the spinner's word and the mode follow the run's events", () => {
+  const state = apply(running(), { kind: "activity", activity: "compacting" }, { kind: "mode_changed", mode: "auto" });
 
   expect(state.run?.activity).toBe("compacting");
-  expect(state.tasks).toEqual(tasks);
   expect(state.mode).toBe("auto");
 });
 

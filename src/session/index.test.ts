@@ -185,7 +185,6 @@ test("a first run saves the message, asks the model and saves its reply", async 
     "glob",
     "run_command",
     "read_artifact",
-    "update_tasks",
     "ask_user",
     "submit_plan",
     "call_agent",
@@ -679,20 +678,6 @@ test("cancelling while a request waits ends the run cancelled, and a late answer
   await expect(session.respond(callItemId, { kind: "approval", approved: true })).resolves.toBeUndefined();
 });
 
-test("update_tasks saves the list and tells the client", async () => {
-  const tasks = [{ task: "Draft the summary", status: "in_progress" as const }];
-  const updateSession = vi.spyOn(storage, "updateSession");
-  const session = await startSession(model(callTools("update_tasks"), text("Done")), async (_call, context) => {
-    await context.setTasks(tasks);
-    return { output: "Updated the task list.", error: null, image: null };
-  });
-
-  const events = await runToEnd(session, "Summarize the report");
-
-  expect(updateSession).toHaveBeenCalledWith(session.info.id, { tasks });
-  expect(events).toContainEqual({ kind: "tasks_updated", tasks });
-});
-
 test("an approved plan changes the mode for the next tool batch", async () => {
   const plan: ModelResponse = {
     items: [
@@ -892,23 +877,6 @@ test("a mode change adds a reminder before the next call, and only then", async 
   expect(requests.map((request) => request.items.at(-1)?.kind)).toEqual(["reminder", "reminder", "tool_output"]);
 });
 
-test("a reminder carries the current tasks, but a task change alone adds none", async () => {
-  const tasks = [{ task: "Draft the summary", status: "in_progress" as const }];
-  const session = await startSession(model(callTools("update_tasks"), callTools("read_file"), text("Done")), async (call, context) => {
-    if (call.name === "update_tasks") await context.setTasks(tasks);
-    else await session.setMode("auto");
-    return { output: "ok", error: null, image: null };
-  });
-
-  await runToEnd(session, "Summarize");
-
-  const reminders = (await storage.listItemsSinceCompaction(session.info.id)).filter((item) => item.kind === "reminder");
-  expect(reminders).toMatchObject([
-    { turnIndex: 1, metadata: { mode: "ask", tasks: [] } },
-    { turnIndex: 3, metadata: { mode: "auto", tasks }, content: { text: expect.stringContaining("Draft the summary (in progress)") } },
-  ]);
-});
-
 test("once the view is over the budget, the model summarizes it and carries on from the summary", async () => {
   const reads = (count: number) => callTools(...Array<string>(count).fill("read_file"));
   // 17 outputs of 40,000 characters come to about 170,000 tokens by the third call: over the provider's budget here,
@@ -1037,11 +1005,10 @@ function sql(statement: string): void {
   db.close();
 }
 
-test("resume brings back the history, mode and tasks, and the next run carries on", async () => {
+test("resume brings back the history and mode, and the next run carries on", async () => {
   const session = await startSession(model(text("Hi")));
   await runToEnd(session, "Hello");
   await session.setMode("plan");
-  await storage.updateSession(session.info.id, { tasks: [{ task: "Check totals", status: "pending" }] });
   await session.release();
   requests = [];
 
@@ -1051,7 +1018,6 @@ test("resume brings back the history, mode and tasks, and the next run carries o
     id: session.info.id,
     domain: "Work",
     mode: "plan",
-    tasks: [{ task: "Check totals", status: "pending" }],
   });
   expect(resumed.info.items.filter((item) => item.kind !== "reminder")).toEqual([
     { id: expect.any(Number), kind: "user", text: "Hello" },

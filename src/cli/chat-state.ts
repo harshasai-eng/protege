@@ -1,4 +1,4 @@
-import type { ClientItem, Mode, RunActivity, RunEvent, SessionInfo, Task, UserRequest } from "../api/index.ts";
+import type { ClientItem, Mode, RunActivity, RunEvent, SessionInfo, UserRequest } from "../api/index.ts";
 import { STOP_REASONS } from "./format.ts";
 
 /** One finished thing in the transcript. Once printed it never changes. */
@@ -17,7 +17,6 @@ export type ChatState = {
   entries: Entry[];
   /** Tool calls still running: they wait in the live area until their output arrives. */
   calls: { id: number; title: string }[];
-  tasks: Task[];
   mode: Mode;
   run: { startedAt: number; activity: RunActivity; stopping: boolean } | null;
   request: { callItemId: number; request: UserRequest } | null;
@@ -35,13 +34,11 @@ export type ChatAction =
   | { type: "you"; text: string }
   | { type: "notice"; text: string };
 
-/** A session as it opens: the header and the engine's notices, then a resumed session's last run and its
- *  unfinished tasks. */
+/** A session as it opens: the header and the engine's notices, then a resumed session's last run. */
 export function openChat(info: SessionInfo): ChatState {
   const empty: ChatState = {
     entries: [{ key: "header", kind: "header" }],
     calls: [],
-    tasks: info.tasks,
     mode: info.mode,
     run: null,
     request: null,
@@ -98,7 +95,6 @@ function itemEntry(item: ClientItem, callTitle?: string): Entry | null {
       return { key, kind: "notice", text: `Stopped: ${STOP_REASONS[item.endReason]}` };
     case "tool_call":
     case "reasoning":
-    case "web_search":
     case "reminder":
     case "other":
       return null;
@@ -148,8 +144,6 @@ function applyEvent(state: ChatState, event: RunEvent): ChatState {
     }
     case "activity":
       return state.run ? { ...state, run: { ...state.run, activity: event.activity } } : state;
-    case "tasks_updated":
-      return { ...state, tasks: event.tasks };
     case "mode_changed":
       return { ...state, mode: event.mode };
     case "request":

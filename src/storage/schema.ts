@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { foreignKey, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import type { Mode, RunEndReason, Task } from "../protocol/index.ts";
+import type { Mode, RunEndReason } from "../protocol/index.ts";
 import type { ItemKind, ProviderItem, SessionKind, SessionPrompt, SessionResult } from "./index.ts";
 
 // The database's shape. Change it here, then run npm run db:generate to write the migration.
@@ -30,7 +30,6 @@ export const sessions = sqliteTable("sessions", {
   lastActiveAt: text("last_active_at").notNull(),
   title: text("title").notNull(),
   mode: text("mode").$type<Mode>().notNull(),
-  tasks: text("tasks", { mode: "json" }).$type<Task[]>().notNull(),
   prompt: text("prompt", { mode: "json" }).$type<SessionPrompt>().notNull(),
   finishedAt: text("finished_at"),
   outcome: text("outcome", { mode: "json" }).$type<SessionResult>(),

@@ -236,11 +236,9 @@ the built-ins plus `extra`, such as MCP tools, with the same `title`,
 `overflow` and `run` for all of them.
 
 Session tools work through `ToolContext` rather than the workspace, so they
-are reads: allowed in every mode and never gated. `update_tasks` replaces
-the whole task list; session saves it and emits `tasks_updated`. `ask_user`
-asks one to four questions with two to four options each; the answer has one
-entry per question, `null` for one the user skipped, which the model sees as
-skipped. `submit_plan` asks the user to approve the plan the model has just
+are reads: allowed in every mode and never gated. `ask_user` asks one to
+four questions with two to four options each; the answer has one entry per
+question, `null` for one the user skipped, which the model sees as skipped. `submit_plan` asks the user to approve the plan the model has just
 written as an assistant item; it works in any mode. Approval switches to the
 mode the user picks, saved and emitted as `mode_changed`, from the next tool
 batch; a decline returns the feedback. Only interactive sessions ask the
@@ -252,7 +250,7 @@ and refuse `setMode`. The runner refuses a tool the session doesn't offer as
 `call_agent` takes a short `description`, shown as the call's title, and a
 `task`. Session starts a sub-agent: a session of kind `subagent`, saved with
 its parent session and tool call, running the same loop with its own history,
-prompt, tasks and artifacts. Its only message is the task. The call waits for
+prompt and artifacts. Its only message is the task. The call waits for
 it to end and returns its last assistant text, or which way it stopped, as
 `cancelled` or `failed`. It shares three things with its parent: it reads the
 parent's mode live, it uses the parent's request queue (item IDs are unique
@@ -673,7 +671,7 @@ a crash, ends the way a stop would have: every unanswered call gets
 run ends `interrupted`; the stopped item's text says a tool may have partly
 run. A prompt saved by another Protege version is rebuilt for the session's
 kind and saved, costing one cache miss after an upgrade. The session then
-starts from its saved mode, tasks and the history since its latest
+starts from its saved mode and the history since its latest
 compaction, and `info.items` holds those items as the client sees them live. A new and a resumed session share one
 implementation; only their starting state differs.
 
@@ -715,12 +713,10 @@ every kind gets, name none that any kind lacks.
 
 Context is stateless: it reads session's history, which is what the model
 sees, and decides which items to add, and session saves them like any other
-item. Before each
-model call, a `reminder` item states the mode and the current tasks when the
-view has no reminder or its latest one shows another mode. So the first call
-gets one, every mode change adds one, and so will a compaction that hides the
-last. A task change alone adds none, since the model made it. Reminders are
-appended, never inserted, so the cached prefix stays the same.
+item. Before each model call, a `reminder` item states the mode when the view
+has no reminder or its latest one shows another mode. So the first call gets
+one, every mode change adds one, and so will a compaction that hides the last.
+Reminders are appended, never inserted, so the cached prefix stays the same.
 
 Compaction comes before the reminder, and it is the only way the
 conversation shrinks. Protege doesn't clear old tool outputs once the
@@ -784,7 +780,7 @@ the original in `providerItem`. Session supplies metadata such as tool titles
 and attaches response usage to the first item. It supplies the turn number
 for every item. Storage assigns IDs and timestamps and records the run.
 
-Session alone saves items and artifacts, changes mode and tasks, and owns
+Session alone saves items and artifacts, changes the mode, and owns
 the in-memory history. After each save it appends the returned items and
 publishes them. Storage keeps history append-only. Context is stateless.
 
@@ -837,7 +833,7 @@ foreign keys enforce that nesting.
 
 Columns that identify or connect rows are fixed: IDs, session and run,
 turn, kind, timestamps and a tool output's `call_item_id`. Variable
-payloads (content, metadata, provider items, a session's prompt and tasks)
+payloads (content, metadata, provider items, a session's prompt)
 are JSON text, and NULL when absent; Drizzle's JSON columns serialize them.
 Provider data must be JSON-compatible; the adapter is responsible for that.
 An item's content and metadata depend on its kind, which a column can't
@@ -906,9 +902,9 @@ one would need Protege stopped first. `checkDatabase` opens the file
 read-only and compares the counts. `openStorage` opens an existing database
 and never creates one. The bundle copies `storage/migrations/` beside the
 compiled code, since `tsc` copies only TypeScript. A database made before
-Drizzle has no migrations table, and one made before the baseline looks ahead
-of it; delete it and run `protege setup`. With one migration there
-is nothing to upgrade from, so the upgrade and backup path has no test until
+Drizzle, or before a collapse, may look current or ahead while its tables
+differ; delete it and run `protege setup`. With one migration there is nothing
+to upgrade from, so the upgrade and backup path has no test until
 the first migration after release adds one. Storage enforces integrity, not product limits: session rejects a
 message over 100,000 characters with `too_long` before anything is saved.
 
@@ -1132,9 +1128,9 @@ arguments, under an id made from its item's: `toolu_protege_<itemId>` or
 OpenAI's rebuilt call has no `id`, which would pair it with a reasoning item;
 Anthropic's parses the arguments, with `{}` for ones that aren't a JSON object,
 such as a call cut off at the output limit, which never ran. Reasoning and
-server items (a web search, `other`) are dropped: only the API that made them
-can read them, as pi drops another model's thinking, so a later text may refer
-to results the new model can't see. pi keeps another model's tool calls too,
+`other` items are dropped: only the API that made them can read them, as pi
+drops another model's thinking, so a later text may refer to results the new
+model can't see. pi keeps another model's tool calls too,
 rewriting their ids; making them from the item's keeps each adapter ignorant of
 the other's format. The rebuilt items are the same on every request, so the
 cache holds after the first; a later change to how they are rebuilt behaves
@@ -1545,9 +1541,9 @@ so the welcome screen always stays at least a row shorter.
   tools" and two lines of their names (none, nothing). The engine's notices
   follow the header in yellow, and a run's land in yellow where they happen.
   A resumed session replays its last run the same way, after "(N earlier
-  messages)". The live area holds
-  tool calls still running (`●`), unfinished tasks, then the spinner (braille
-  wings, the activity's word shimmering in cyan, elapsed time) or a request,
+  messages)". The live area holds tool calls still running (`●`), then the
+  spinner (braille wings, the activity's word shimmering in cyan, elapsed
+  time) or a request,
   then the input and a footer with the mode (Auto in yellow, Plan in cyan),
   the domain and the folder, since the header scrolls away;
   short of room, the folder goes first. `chat-state.ts` turns each run event

@@ -174,7 +174,6 @@ function toMessages(items: StoredItem[], summaryInstruction: string | undefined)
       case "assistant":
       case "reasoning":
       case "tool_call":
-      case "web_search":
       case "other": {
         // Before the user side ends, so an item dropped from another API's reply doesn't split it.
         const block = replay(item);

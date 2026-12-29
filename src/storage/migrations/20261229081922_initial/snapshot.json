@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "0cab6348-dbac-4b4f-a5b7-b2d7cf9f4ab4",
+  "id": "f6e97845-3bfe-4810-b00f-e6c48162c548",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -339,16 +339,6 @@
     {
       "table": "sessions",
       "name": "mode",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "sessions",
-      "name": "tasks",
       "type": "text",
       "notNull": true,
       "autoincrement": false,

@@ -1,4 +1,4 @@
-import type { Mode, Task } from "../protocol/index.ts";
+import type { Mode } from "../protocol/index.ts";
 import {
   compactionText,
   cutNote,
@@ -92,7 +92,6 @@ function readText(item: StoredItem): string {
     case "added_tools":
       return JSON.stringify(item.content.tools);
     case "reasoning":
-    case "web_search":
     case "other":
       return "";
   }
@@ -176,17 +175,16 @@ export type ContextSummary = {
   responseInfo: ModelResponseInfo;
 };
 
-/** A reminder of the mode and tasks, when the view has none or its latest one shows another mode.
- *  Task changes alone add none: the model made them with update_tasks. */
-export function buildReminder(state: { mode: Mode; tasks: Task[]; view: StoredItem[] }): ItemBody | null {
-  const { mode, tasks, view } = state;
+/** A reminder of the mode, when the view has none or its latest one shows another mode. */
+export function buildReminder(state: { mode: Mode; view: StoredItem[] }): ItemBody | null {
+  const { mode, view } = state;
   const latest = view.findLast((item) => item.kind === "reminder");
 
   if (latest?.kind === "reminder" && latest.metadata.mode === mode) {
     return null;
   }
 
-  return { kind: "reminder", content: { text: reminderText(mode, tasks) }, metadata: { mode, tasks } };
+  return { kind: "reminder", content: { text: reminderText(mode) }, metadata: { mode } };
 }
 
 /** The most characters of one tool output the model sees. */

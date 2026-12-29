@@ -7,7 +7,7 @@ import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { drizzle, type NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 import { migrate } from "drizzle-orm/node-sqlite/migrator";
-import type { RunEndReason, Json, Mode, SessionOutcome, RunStopReason, Task, ToolError } from "../protocol/index.ts";
+import type { RunEndReason, Json, Mode, SessionOutcome, RunStopReason, ToolError } from "../protocol/index.ts";
 import { translateBusy } from "./busy.ts";
 import { domains, holds, items, runs, sessions } from "./schema.ts";
 
@@ -283,7 +283,7 @@ export type SessionResult = { outcome: SessionOutcome; note: string | null };
 
 export type ParentToolCall = { sessionId: string; callItemId: number };
 
-/** The session as first saved, by beginRun. Tasks start empty */
+/** The session as first saved, by beginRun */
 export type NewSession = {
   id: string;
   domainId: number;
@@ -305,7 +305,6 @@ export type SessionRow = {
   lastActiveAt: string;
   title: string;
   mode: Mode;
-  tasks: Task[];
   prompt: SessionPrompt;
   finishedAt: string | null;
   outcome: SessionResult | null;
@@ -314,7 +313,7 @@ export type SessionRow = {
 
 export type SessionListRow = { id: string; domain: DomainRow; lastActiveAt: string; title: string };
 
-export type SessionChanges = { mode?: Mode; tasks?: Task[]; prompt?: SessionPrompt };
+export type SessionChanges = { mode?: Mode; prompt?: SessionPrompt };
 
 export type RunStart = {
   sessionId: string;
@@ -338,14 +337,14 @@ export type ItemBody =
   | { kind: "reasoning"; content: null; metadata: ResponseMetadata }
   | { kind: "tool_call"; content: { name: string; arguments: string }; metadata: { title: string; responseInfo: ModelResponseInfo | null } }
   | { kind: "tool_output"; callItemId: number; content: { output: string; artifact?: { name: string; mediaType: string }; image?: Image }; metadata: { error: ToolError } | null }
-  | { kind: "web_search"; content: null; metadata: ResponseMetadata }
   | { kind: "stopped"; content: { text: string }; metadata: { endReason: RunStopReason } }
   | { kind: "compaction"; content: { summary: string }; metadata: { keep: number[]; responseInfo: ModelResponseInfo; estimateBefore: number } }
-  | { kind: "reminder"; content: { text: string }; metadata: { mode: Mode; tasks: Task[] } }
+  | { kind: "reminder"; content: { text: string }; metadata: { mode: Mode } }
   /** pages: the ids of the knowledge pages the text came from */
   | { kind: "knowledge"; content: { text: string }; metadata: { summary: string; pages: string[] } }
   /** summary: the task summary the tool search used; null for tools added without one, such as a sub-agent's */
   | { kind: "added_tools"; content: { tools: ToolDefinition[] }; metadata: { summary: string | null } }
+  /** A provider item Protege doesn't read, kept only to replay to the API that made it */
   | { kind: "other"; content: null; metadata: ResponseMetadata };
 
 export type NewItem = ItemBody & {
@@ -449,7 +448,6 @@ class SqliteStorage implements Storage {
                 lastActiveAt: createdAt,
                 title: newSession.title,
                 mode: newSession.mode,
-                tasks: [],
                 prompt: newSession.prompt,
               })
               .run();
@@ -513,7 +511,6 @@ class SqliteStorage implements Storage {
       // Only the fields given are set; the rest keep their saved values.
       const set = {
         ...(changes.mode !== undefined && { mode: changes.mode }),
-        ...(changes.tasks !== undefined && { tasks: changes.tasks }),
         ...(changes.prompt !== undefined && { prompt: changes.prompt }),
       };
 
@@ -608,7 +605,6 @@ class SqliteStorage implements Storage {
         lastActiveAt: session.lastActiveAt,
         title: session.title,
         mode: session.mode,
-        tasks: session.tasks,
         prompt: session.prompt,
         finishedAt: session.finishedAt,
         outcome: session.outcome,

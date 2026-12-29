@@ -124,7 +124,6 @@ function toInput(items: StoredItem[]): ResponseInputItem[] {
 
       case "assistant":
       case "reasoning":
-      case "web_search":
       case "other": {
         const replayed = replay(item);
         return replayed === null ? [] : [replayed];
@@ -286,8 +285,6 @@ function toModelItem(item: ResponseOutputItem): ModelResponseItem {
       return { kind: "tool_call", content: { name: item.name, arguments: item.arguments }, providerItem };
     case "reasoning":
       return { kind: "reasoning", content: null, providerItem };
-    case "web_search_call":
-      return { kind: "web_search", content: null, providerItem };
     default:
       return { kind: "other", content: null, providerItem };
   }

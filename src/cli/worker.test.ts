@@ -5,7 +5,7 @@ import { parseWorkerArgs, runWorker } from "./worker.ts";
 /** A worker session whose run plays the given events, then resolves. */
 function fakeSession(events: RunEvent[], notices: string[] = []) {
   return {
-    info: { id: "w1", domain: "Finance", mode: "auto", tasks: [], items: [], notices },
+    info: { id: "w1", domain: "Finance", mode: "auto", items: [], notices },
     run: vi.fn(async (_task: string, onEvent: (event: RunEvent) => void) => {
       for (const event of events) onEvent(event);
     }),

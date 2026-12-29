@@ -214,18 +214,15 @@ test("reads nothing for a missing artifact or a name that isn't one", async () =
 
 test("updates only the session fields it's given", async () => {
   await storage.beginRun({ sessionId: "s1", newSession: await newSession("s1"), message: userMessage("Hello") });
-  const tasks = [{ task: "Draft", status: "in_progress" as const }];
 
-  await storage.updateSession("s1", { tasks });
   await storage.updateSession("s1", { mode: "auto" });
 
   const db = new DatabaseSync(join(home, "protege.db"));
-  const row = db.prepare("SELECT mode, tasks, prompt FROM sessions WHERE session_id = ?").get("s1");
+  const row = db.prepare("SELECT mode, prompt FROM sessions WHERE session_id = ?").get("s1");
   db.close();
 
   expect(row).toEqual({
     mode: "auto",
-    tasks: JSON.stringify(tasks),
     prompt: JSON.stringify({ protegeVersion: "0.0.0", instructions: "Be helpful.", tools: [] }),
   });
   await expect(storage.updateSession("missing", { mode: "ask" })).rejects.toThrow("No session");
@@ -439,7 +436,6 @@ test("getSession reads a saved session back, and knows when a run was left unfin
     lastActiveAt: expect.any(String),
     title: "First chat",
     mode: "ask",
-    tasks: [],
     prompt: session.prompt,
     finishedAt: null,
     outcome: null,

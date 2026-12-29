@@ -38,7 +38,7 @@ const toolUse = { type: "tool_use", id: "toolu_1", name: "grep", input: {} };
 const said = { type: "text", text: "Found it.", citations: null };
 
 const user = (itemId: number, text: string) => item(itemId, { kind: "user", content: { text }, metadata: null });
-const reminder = (itemId: number, text = "You're in Ask mode.") => item(itemId, { kind: "reminder", content: { text }, metadata: { mode: "ask", tasks: [] } });
+const reminder = (itemId: number, text = "You're in Ask mode.") => item(itemId, { kind: "reminder", content: { text }, metadata: { mode: "ask" } });
 const knowledge = (itemId: number) => item(itemId, { kind: "knowledge", content: { text: "Check the feed date." }, metadata: { summary: "s", pages: ["bank"] } });
 const added = (itemId: number) => item(itemId, { kind: "added_tools", content: { tools: [grep] }, metadata: { summary: "s" } });
 const stopped = (itemId: number) => item(itemId, { kind: "stopped", content: { text: "The user stopped this run." }, metadata: { endReason: "cancelled" } });
@@ -217,7 +217,7 @@ describe("the request", () => {
         // One with nothing this API can read: it must not split the user's side around it.
         thought(7),
         said(8, ""),
-        item(9, { kind: "web_search", content: null, metadata: null }, openai({ type: "web_search_call" })),
+        item(9, { kind: "other", content: null, metadata: null }, openai({ type: "web_search_call" })),
         user(10, "Go on"),
         // And this API's own, after the switch.
         reasoning(11),
@@ -424,7 +424,6 @@ function saved(reply: ModelResponseItem): ItemBody {
     case "tool_call":
       return { kind: "tool_call", content: reply.content, metadata: { title: reply.content.name, responseInfo: null } };
     case "reasoning":
-    case "web_search":
     case "other":
       return { kind: reply.kind, content: null, metadata: null };
   }

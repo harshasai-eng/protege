@@ -9,7 +9,6 @@ import {
   type RunEvent,
   type RunStopReason,
   type Session,
-  type Task,
   type UserAnswer,
   type UserRequest,
 } from "../protocol/index.ts";
@@ -87,7 +86,6 @@ export function createLiveSession(deps: SessionDependencies, options: CreateLive
     id: randomUUID(),
     prompt: buildPrompt(deps.version, options.kind),
     mode: options.kind === "worker" ? "auto" : "ask",
-    tasks: [],
     history: [],
     saved: false,
   });
@@ -98,7 +96,6 @@ type LiveStart = {
   id: string;
   prompt: SessionPrompt;
   mode: Mode;
-  tasks: Task[];
   history: StoredItem[];
   saved: boolean;
 };
@@ -109,9 +106,8 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
   // A sub-agent works for its parent's tool call, sharing its mode and request queue.
   const parent = options.kind === "subagent" ? options.parent : null;
 
-  // Session owns the mode and tasks; each change is saved before it applies.
+  // Session owns the mode; each change is saved before it applies.
   let mode = start.mode;
-  let tasks = start.tasks;
 
   /** A sub-agent has no mode of its own: it reads its parent's, so a change applies to both. */
   function currentMode(): Mode {
@@ -279,11 +275,6 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
           mode: currentMode(),
           signal,
           ask: (request) => ask(callItemId, request),
-          async setTasks(next) {
-            await deps.storage.updateSession(id, { tasks: next });
-            tasks = next;
-            emit({ kind: "tasks_updated", tasks });
-          },
           async setMode(next) {
             await changeMode(next);
             emit({ kind: "mode_changed", mode });
@@ -413,7 +404,7 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
           needsSearch = false;
 
           // Shown before the call whenever what the model sees lacks the current mode.
-          const reminder = buildReminder({ mode: currentMode(), tasks, view: history });
+          const reminder = buildReminder({ mode: currentMode(), view: history });
           const added = [...found, ...(reminder ? [reminder] : [])];
 
           if (added.length > 0) {
@@ -533,7 +524,7 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
   }
 
   return {
-    info: { id, domain: options.domain.name, mode: currentMode(), tasks, items: history.map(toClientItem), notices: deps.notices },
+    info: { id, domain: options.domain.name, mode: currentMode(), items: history.map(toClientItem), notices: deps.notices },
     run,
     async cancel() {
       controller?.abort();
@@ -681,7 +672,7 @@ export async function resumeLiveSession(deps: SessionDependencies, options: Resu
         kind: "interactive",
         ...(options.onRelease && { onRelease: options.onRelease }),
       },
-      { id: row.id, prompt, mode: row.mode, tasks: row.tasks, history, saved: true },
+      { id: row.id, prompt, mode: row.mode, history, saved: true },
     );
   } catch (error) {
     // Whatever went wrong after the hold, including not_found, let go of it before passing the error on.
@@ -755,7 +746,6 @@ function toNewItem(item: ModelResponseItem, turnIndex: number, info: ModelRespon
         providerItem,
       };
     case "reasoning":
-    case "web_search":
     case "other":
       return { kind: item.kind, content: null, metadata, turnIndex, providerItem };
   }
@@ -855,7 +845,6 @@ function toClientItem(item: StoredItem): ClientItem {
     case "compaction":
       return { id, kind: "compaction", text: item.content.summary };
     case "reasoning":
-    case "web_search":
     case "other":
       return { id, kind: item.kind };
   }

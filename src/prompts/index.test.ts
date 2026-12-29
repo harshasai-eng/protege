@@ -21,7 +21,7 @@ test("reminders, which every kind gets, name only tools every kind has", () => {
 
   for (const mode of ["ask", "plan", "auto"] as const) {
     for (const name of notEverywhere) {
-      expect(reminderText(mode, [])).not.toContain(name);
+      expect(reminderText(mode)).not.toContain(name);
     }
   }
 });

@@ -1,7 +1,7 @@
 import { TextInput } from "@inkjs/ui";
 import { Box, Static, Text, useApp, useInput, useWindowSize } from "ink";
 import { useEffect, useReducer, useState } from "react";
-import { ApiError, type Mode, type Session, type SessionOutcome, type Task, type UserAnswer } from "../api/index.ts";
+import { ApiError, type Mode, type Session, type SessionOutcome, type UserAnswer } from "../api/index.ts";
 import { chatReducer, openChat } from "./chat-state.ts";
 import { fitFolder, modeColor, modeName, nextMode } from "./format.ts";
 import { FinishPrompt, RequestPrompt } from "./prompts.tsx";
@@ -127,10 +127,9 @@ export function Chat({ session, folder, band }: { session: Session; folder: stri
     return () => clearTimeout(timer);
   }, [warning]);
 
-  const unfinished = state.tasks.some(({ status }) => status !== "completed");
   const showInput = state.request === null && !finishing;
   // Whatever sits above the input keeps a blank line between them.
-  const aboveInput = showInput && (state.calls.length > 0 || unfinished || state.run !== null);
+  const aboveInput = showInput && (state.calls.length > 0 || state.run !== null);
 
   return (
     <>
@@ -150,7 +149,6 @@ export function Chat({ session, folder, band }: { session: Session; folder: stri
             ))}
           </Box>
         )}
-        {unfinished && <Tasks tasks={state.tasks} />}
         {state.run && state.request === null && (
           <Spinner activity={state.run.activity} stopping={state.run.stopping} startedAt={state.run.startedAt} />
         )}
@@ -212,30 +210,6 @@ export function Footer(props: { mode: Mode; domain: string; folder: string; warn
           </Text>
         </Box>
       </Box>
-    </Box>
-  );
-}
-
-function Tasks({ tasks }: { tasks: Task[] }) {
-  return (
-    <Box flexDirection="column">
-      {tasks.map(({ task, status }, index) =>
-        status === "completed" ? (
-          <Text key={index}>
-            <Text color="green">✓ </Text>
-            <Text dimColor>{task}</Text>
-          </Text>
-        ) : status === "in_progress" ? (
-          <Text key={index}>
-            <Text color="cyan">◐ </Text>
-            <Text bold>{task}</Text>
-          </Text>
-        ) : (
-          <Text key={index} dimColor>
-            ○ {task}
-          </Text>
-        ),
-      )}
     </Box>
   );
 }

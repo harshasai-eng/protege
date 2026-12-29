@@ -32,29 +32,6 @@ const readArtifact = defineTool({
   },
 });
 
-const updateTasks = defineTool({
-  name: "update_tasks",
-  description:
-    "Replaces your task list for this session, which the user sees as a checklist. Send the whole list " +
-    "each time, with one task in_progress while you work on it. Use it for work with several steps, as a " +
-    "short list of a few words each.",
-  effect: "read",
-  overflow: "error",
-  schema: z.strictObject({
-    tasks: z.array(
-      z.strictObject({
-        task: z.string().min(1),
-        status: z.enum(["pending", "in_progress", "completed"]),
-      }),
-    ),
-  }),
-  title: () => "Update tasks",
-  async run(args, context) {
-    await context.setTasks(args.tasks);
-    return { output: "Updated the task list.", error: null, image: null };
-  },
-});
-
 const askUser = defineTool({
   name: "ask_user",
   description:
@@ -137,4 +114,4 @@ const callAgent = defineTool({
 });
 
 /** Tools that work through the session rather than the workspace. */
-export const SESSION_TOOLS: Tool[] = [readArtifact, updateTasks, askUser, submitPlan, callAgent];
+export const SESSION_TOOLS: Tool[] = [readArtifact, askUser, submitPlan, callAgent];

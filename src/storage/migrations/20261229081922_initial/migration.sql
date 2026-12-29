@@ -46,7 +46,6 @@ CREATE TABLE `sessions` (
 	`last_active_at` text NOT NULL,
 	`title` text NOT NULL,
 	`mode` text NOT NULL,
-	`tasks` text NOT NULL,
 	`prompt` text NOT NULL,
 	`finished_at` text,
 	`outcome` text,

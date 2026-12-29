@@ -16,7 +16,7 @@ function fakeSession(info: Partial<SessionInfo> = {}) {
   let end: () => void = () => {};
 
   const session = {
-    info: { id: "s1", domain: "Finance", mode: "ask", tasks: [], items: [], notices: [], ...info },
+    info: { id: "s1", domain: "Finance", mode: "ask", items: [], notices: [], ...info },
     run: vi.fn((_message: string, listener: (event: RunEvent) => void) => {
       onEvent = listener;
       return new Promise<void>((resolve) => {
@@ -66,16 +66,12 @@ async function chat(fake: ReturnType<typeof fakeSession>, band?: string) {
   return { ...screen, exited, press: (...sequence: string[]) => press(screen.stdin, ...sequence), screenText: () => screen.frames.join("\n") };
 }
 
-test("a resumed session shows the header, its last run with the earlier count, and unfinished tasks", async () => {
+test("a resumed session shows the header and its last run with the earlier count", async () => {
   const fake = fakeSession({
     items: [
       { id: 1, kind: "user", text: "First" },
       { id: 2, kind: "user", text: "Draft the entries" },
       { id: 3, kind: "assistant", text: "Drafted two of three." },
-    ],
-    tasks: [
-      { task: "Draft the invoice entries", status: "completed" },
-      { task: "Resolve the transfer", status: "pending" },
     ],
   });
   const { screenText, lastFrame } = await chat(fake);
@@ -87,7 +83,6 @@ test("a resumed session shows the header, its last run with the earlier count, a
   expect(screenText()).toContain("(1 earlier message)");
   expect(screenText()).toContain("› Draft the entries");
   expect(screenText()).toContain("Drafted two of three.");
-  expect(lastFrame()).toContain("○ Resolve the transfer");
   expect(lastFrame()).toContain("Ask mode · shift+tab to change");
 });
 
@@ -161,18 +156,6 @@ test("the spinner's word follows the run, and Esc stops it", async () => {
   expect(lastFrame()).toContain("Stopping…");
 });
 
-test("tasks show while any is unfinished, and go once all are done", async () => {
-  const fake = fakeSession();
-  const { lastFrame, press } = await chat(fake);
-
-  await press("Go", keys.enter);
-  await fake.emit({ kind: "tasks_updated", tasks: [{ task: "Check the accruals", status: "in_progress" }] });
-  expect(lastFrame()).toContain("◐ Check the accruals");
-
-  await fake.emit({ kind: "tasks_updated", tasks: [{ task: "Check the accruals", status: "completed" }] });
-  expect(lastFrame()).not.toContain("Check the accruals");
-});
-
 test("during a run Enter waits, and the draft stays", async () => {
   const fake = fakeSession();
   const { lastFrame, press } = await chat(fake);
@@ -211,10 +194,11 @@ test("as the window narrows, the footer loses the folder, then the commands, nev
   expect(at(50)).toMatch(/shift\+tab to change +Finance$/);
 });
 
-test("unfinished tasks keep a blank line above the input", async () => {
-  const { lastFrame } = await chat(fakeSession({ tasks: [{ task: "Resolve the transfer", status: "pending" }] }));
+test("a run's spinner keeps a blank line above the input", async () => {
+  const { lastFrame, press } = await chat(fakeSession());
 
-  expect(lastFrame()).toMatch(/○ Resolve the transfer\n\s*\n─/);
+  await press("Go", keys.enter);
+  expect(lastFrame()).toMatch(/esc to stop\n\s*\n─/);
 });
 
 test("an unknown command is explained and never sent to the model", async () => {

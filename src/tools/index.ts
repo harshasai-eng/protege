@@ -1,4 +1,4 @@
-import type { UserAnswer, Mode, Task, ToolError, UserRequest } from "../protocol/index.ts";
+import type { UserAnswer, Mode, ToolError, UserRequest } from "../protocol/index.ts";
 import { declinedText, PLAN_MODE_BLOCKED } from "../prompts/index.ts";
 import type { Image, SessionKind, ToolDefinition } from "../storage/index.ts";
 import type { Workspace } from "../workspace/index.ts";
@@ -146,8 +146,6 @@ export interface ToolContext {
   readonly signal: AbortSignal;
   /** Asks you, and waits for respond() */
   ask(request: UserRequest): Promise<UserAnswer>;
-  /** update_tasks: replaces the task list; resolves once saved, fails if the save fails */
-  setTasks(tasks: Task[]): Promise<void>;
   /** An approved plan: switches the mode; resolves once saved, fails if the save fails */
   setMode(mode: Mode): Promise<void>;
   /** read_artifact: a file saved for this session ("57.txt"); none = no such file */
