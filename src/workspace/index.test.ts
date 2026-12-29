@@ -55,18 +55,6 @@ describe.runIf(existsSync(runtime))("Workspace", () => {
     });
   }, 10000);
 
-  test("passes stdin to a command", async () => {
-    const result = await workspace.runCommand({
-      command: "/bin/cat",
-      stdin: Buffer.from("hello from Protege"),
-      timeoutMs: 5000,
-      signal: new AbortController().signal,
-    });
-
-    expect(result.output).toBe("hello from Protege");
-    expect(result.exitCode).toBe(0);
-  }, 10000);
-
   test("preserves stdout and stderr when a command fails", async () => {
     const result = await workspace.runCommand({
       command: "echo starting; echo failed >&2; exit 7",

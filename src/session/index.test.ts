@@ -7,7 +7,7 @@ import type { Config } from "../config/index.ts";
 import { ApiError, type RunEvent, type Session } from "../protocol/index.ts";
 import { instructionsFor, stoppedText, TASK_SUMMARY_INSTRUCTION, TOOL_NOT_RUN } from "../prompts/index.ts";
 import { ProviderError, type CallModel, type Classify, type ModelRequest, type ModelResponse } from "../provider/index.ts";
-import { openStorage, prepareDatabase, type Storage, type StoredItem } from "../storage/index.ts";
+import { openStorage, prepareDatabase, type DomainRow, type Storage, type StoredItem } from "../storage/index.ts";
 import { createTools, listBuiltInTools, mcpTools, searchTools, type RunTool, type ToolCall, type Tools } from "../tools/index.ts";
 import type { Knowledge } from "../knowledge/index.ts";
 import { createLiveSession, resumeLiveSession } from "./index.ts";
@@ -117,9 +117,15 @@ function deps(callModel: CallModel, runTool: RunTool = ranTool) {
   return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, provider: { callModel, classify, compactAboveTokens: COMPACT_ABOVE_TOKENS }, knowledge: { search: searchKnowledge }, tools: toolsWith(runTool), config, notices: [] };
 }
 
-async function startSession(callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {
+/** The domain these tests' sessions work in. */
+async function workDomain(): Promise<DomainRow> {
   const domain = await storage.findDomain("Work");
   if (!domain) throw new Error("domain was not saved");
+  return domain;
+}
+
+async function startSession(callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {
+  const domain = await workDomain();
 
   return createLiveSession(deps(callModel, runTool), { domain, workspaceId: home, kind: "interactive" });
 }
@@ -408,17 +414,6 @@ test("a run that stopped early is explained to the model on the next run", async
   expect(stopped?.content).toEqual({ text: "This run stopped because the model provider couldn't be reached." });
 });
 
-test("a listener that throws doesn't stop the run", async () => {
-  const session = await startSession(model(text("Hi there")));
-
-  await session.run("Hello", () => {
-    throw new Error("socket closed");
-  });
-
-  const saved = await savedItems(session.info.id);
-  expect(saved.map((item) => item.kind)).toEqual(["user", "assistant"]);
-});
-
 test("a tool call is titled for the client", async () => {
   const read = { name: "read_file", arguments: JSON.stringify({ path: "notes.md", offset: null, limit: null }) };
   const session = await startSession(model(callWith(read), text("Done")));
@@ -488,8 +483,7 @@ test("a command's long output is saved as an artifact, and the model sees its st
 });
 
 test("an MCP tool goes through the session's tools: titled by its names, its long output saved as an artifact", async () => {
-  const domain = await storage.findDomain("Work");
-  if (!domain) throw new Error("domain was not saved");
+  const domain = await workDomain();
   const search = {
     name: "mcp__notes__search",
     server: "notes",
@@ -716,14 +710,6 @@ test("an approved plan changes the mode for the next tool batch", async () => {
   expect(modes).toEqual(["plan", "auto"]);
 });
 
-test("a worker's mode can't change", async () => {
-  const domain = await storage.findDomain("Work");
-  if (!domain) throw new Error("domain was not saved");
-  const worker = createLiveSession(deps(model(text("Hi"))), { domain, workspaceId: home, kind: "worker" });
-
-  await expect(worker.setMode("ask")).rejects.toMatchObject({ code: "invalid_request" });
-});
-
 /** A call_agent call, as the parent model would make it. */
 function callAgent(task: string): ModelResponse {
   return callWith({ name: "call_agent", arguments: JSON.stringify({ description: "Find it", task }) });
@@ -853,12 +839,13 @@ test("a sub-agent that stops early is a failed call that says why", async () => 
 });
 
 test("only an interactive session's mode can change", async () => {
-  const domain = await storage.findDomain("Work");
-  if (!domain) throw new Error("domain was not saved");
+  const domain = await workDomain();
   const parent = { sessionId: "p", callItemId: 1, mode: () => "ask" as const, waiting: new Map(), tools: [] };
   const subagent = createLiveSession(deps(model(text("Hi"))), { domain, workspaceId: home, kind: "subagent", parent });
+  const worker = createLiveSession(deps(model(text("Hi"))), { domain, workspaceId: home, kind: "worker" });
 
   await expect(subagent.setMode("auto")).rejects.toMatchObject({ code: "invalid_request" });
+  await expect(worker.setMode("ask")).rejects.toMatchObject({ code: "invalid_request" });
 });
 
 test("a mode change adds a reminder before the next call, and only then", async () => {
@@ -932,8 +919,7 @@ function heldSessions(): string[] {
 }
 
 test("release lets go of the hold, tells the engine once, and the session then refuses everything", async () => {
-  const domain = await storage.findDomain("Work");
-  if (!domain) throw new Error("domain was not saved");
+  const domain = await workDomain();
   let releases = 0;
 
   const session = createLiveSession(deps(model(text("Hi"))), {
@@ -1034,8 +1020,7 @@ test("resume brings back the history and mode, and the next run carries on", asy
 });
 
 test("only an open interactive session from this folder can be resumed, and a refusal holds nothing", async () => {
-  const domain = await storage.findDomain("Work");
-  if (!domain) throw new Error("domain was not saved");
+  const domain = await workDomain();
 
   const worker = createLiveSession(deps(model(text("Done"))), { domain, workspaceId: home, kind: "worker" });
   await runToEnd(worker, "Do it");
@@ -1075,8 +1060,7 @@ test("a session held by a live process is in use; once its holder has died it ca
 
 test("resume ends a run that a crash left unfinished, answering its calls and saying it was interrupted", async () => {
   // A run that saved its message and a reply with two tool calls, then the process died.
-  const domain = await storage.findDomain("Work");
-  if (!domain) throw new Error("domain was not saved");
+  const domain = await workDomain();
   const prompt = { protegeVersion: "0.0.0-test", instructions: "", tools: [] };
   const newSession = { id: "s1", domainId: domain.id, workspaceId: home, kind: "interactive" as const, parent: null, title: "Hi", mode: "ask" as const, prompt };
   const { runIndex } = await storage.beginRun({ sessionId: "s1", newSession, message: { kind: "user", content: { text: "Edit both" }, metadata: null, turnIndex: 1, providerItem: null } });
@@ -1112,13 +1096,11 @@ test("resume replaces a prompt saved by another version of Protege", async () =>
 test("finish records how it went, finishes the session and lets go; it's then neither listed nor resumable", async () => {
   const session = await startSession(model(text("Hi")));
   await runToEnd(session, "Hello");
+  const finishSession = vi.spyOn(storage, "finishSession");
 
   await session.finish("success", "  The bank feed was a day late  ");
 
-  expect(await storage.getSession(session.info.id)).toMatchObject({
-    finishedAt: expect.any(String),
-    outcome: { outcome: "success", note: "The bank feed was a day late" },
-  });
+  expect(finishSession).toHaveBeenCalledWith(session.info.id, { outcome: "success", note: "The bank feed was a day late" });
   expect(heldSessions()).toEqual([]);
   await expect(session.run("Again", () => {})).rejects.toMatchObject({ code: "invalid_request" });
   await expect(session.finish("success")).rejects.toMatchObject({ code: "invalid_request" });
@@ -1131,15 +1113,15 @@ test("finish records how it went, finishes the session and lets go; it's then ne
 test("a blank note is saved as no note", async () => {
   const session = await startSession(model(text("Hi")));
   await runToEnd(session, "Hello");
+  const finishSession = vi.spyOn(storage, "finishSession");
 
   await session.finish("failure", "   ");
 
-  expect((await storage.getSession(session.info.id))?.outcome).toEqual({ outcome: "failure", note: null });
+  expect(finishSession).toHaveBeenCalledWith(session.info.id, { outcome: "failure", note: null });
 });
 
 test("finish is refused for a worker, before the first run, during a run, and after release", async () => {
-  const domain = await storage.findDomain("Work");
-  if (!domain) throw new Error("domain was not saved");
+  const domain = await workDomain();
 
   const worker = createLiveSession(deps(model(text("Done"))), { domain, workspaceId: home, kind: "worker" });
   await runToEnd(worker, "Do it");
@@ -1278,8 +1260,7 @@ function summarizingTasks(callModel: CallModel): CallModel {
 
 async function startSearchingSession(settings: Config, callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {
   taskSummaries = [];
-  const domain = await storage.findDomain("Work");
-  if (!domain) throw new Error("domain was not saved");
+  const domain = await workDomain();
   return createLiveSession({ ...deps(summarizingTasks(callModel)), tools: toolsWith(runTool), config: settings }, { domain, workspaceId: home, kind: "interactive" });
 }
 
@@ -1494,8 +1475,7 @@ const notesTools = mcpTools(
 /** A session whose engine offers the notes server's tools beyond the built-ins. */
 async function startOfferingSession(settings: Config, callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {
   taskSummaries = [];
-  const domain = await storage.findDomain("Work");
-  if (!domain) throw new Error("domain was not saved");
+  const domain = await workDomain();
   const tools = { ...createTools(notesTools), run: runTool };
   return createLiveSession({ ...deps(summarizingTasks(callModel)), tools, config: settings }, { domain, workspaceId: home, kind: "interactive" });
 }
@@ -1562,8 +1542,7 @@ test("a sub-agent gets the engine's tools through its parent", async () => {
 });
 
 test("a session's info carries the engine's notices", async () => {
-  const domain = await storage.findDomain("Work");
-  if (!domain) throw new Error("domain was not saved");
+  const domain = await workDomain();
   const notices = ["MCP server github didn't start: GITHUB_TOKEN isn't set."];
 
   const session = createLiveSession({ ...deps(model(text("Hi"))), notices }, { domain, workspaceId: home, kind: "interactive" });

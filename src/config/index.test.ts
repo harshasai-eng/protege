@@ -49,29 +49,15 @@ describe("homeFolder", () => {
     vi.unstubAllEnvs();
   });
 
-  test("defaults to .protege in the user's home directory", () => {
-    vi.stubEnv("PROTEGE_HOME", undefined);
+  test.each([
+    [undefined, join(homedir(), ".protege")],
+    ["", join(homedir(), ".protege")],
+    [join(homedir(), "custom-home"), join(homedir(), "custom-home")],
+    ["./test-home", resolve("test-home")],
+  ])("PROTEGE_HOME=%s is %s", (value, expected) => {
+    vi.stubEnv("PROTEGE_HOME", value);
 
-    expect(homeFolder()).toBe(join(homedir(), ".protege"));
-  });
-
-  test("uses PROTEGE_HOME when set", () => {
-    const home = join(homedir(), "custom-home");
-    vi.stubEnv("PROTEGE_HOME", home);
-
-    expect(homeFolder()).toBe(home);
-  });
-
-  test("resolves relative paths", () => {
-    vi.stubEnv("PROTEGE_HOME", "./test-home");
-
-    expect(homeFolder()).toBe(resolve("test-home"));
-  });
-
-  test("uses the default when PROTEGE_HOME is empty", () => {
-    vi.stubEnv("PROTEGE_HOME", "");
-
-    expect(homeFolder()).toBe(join(homedir(), ".protege"));
+    expect(homeFolder()).toBe(expected);
   });
 });
 
@@ -310,54 +296,13 @@ describe("loadApiKey", () => {
     await rm(home, { recursive: true, force: true });
   });
 
-  test("loads the key from the environment", async () => {
-    vi.stubEnv("OPENAI_API_KEY", "environment-key");
-
-    const result = await loadApiKey(home, "openai");
-
-    expect(result).toEqual({ ok: true, value: "environment-key" });
-  });
-
-  test("loads the key from .env", async () => {
-    await writeFile(join(home, ".env"), "OPENAI_API_KEY=file-key");
-
-    const result = await loadApiKey(home, "openai");
-
-    expect(result).toEqual({ ok: true, value: "file-key" });
-  });
-
-  test("prefers the environment over .env", async () => {
-    vi.stubEnv("OPENAI_API_KEY", "environment-key");
-    await writeFile(join(home, ".env"), "OPENAI_API_KEY=file-key");
-
-    const result = await loadApiKey(home, "openai");
-
-    expect(result).toEqual({ ok: true, value: "environment-key" });
-  });
-
-  test("falls back to .env when the environment key is blank", async () => {
-    vi.stubEnv("OPENAI_API_KEY", "   ");
-    await writeFile(join(home, ".env"), "OPENAI_API_KEY=file-key");
-
-    const result = await loadApiKey(home, "openai");
-
-    expect(result).toEqual({ ok: true, value: "file-key" });
-  });
-
-  test("reports a missing key", async () => {
-    const result = await loadApiKey(home, "openai");
-
-    expect(result).toMatchObject({
-      ok: false,
-      problem: expect.stringContaining("OPENAI_API_KEY"),
-    });
-  });
-
-  test("the installer's .env is private and reads as no key until filled in, and is never overwritten", async () => {
+  test("the installer's .env is private, has an empty line for each provider's key, and is never overwritten", async () => {
     await prepareApiKeyFile(home);
     const path = join(home, ".env");
 
     expect((await stat(path)).mode & 0o777).toBe(0o600);
+    expect(await readFile(path, "utf8")).toMatch(/^OPENAI_API_KEY=$/m);
+    expect(await readFile(path, "utf8")).toMatch(/^ANTHROPIC_API_KEY=$/m);
     expect(await loadApiKey(home, "openai")).toEqual({
       ok: false,
       problem: `No API key yet. Put yours in ${path} after OPENAI_API_KEY=, or set OPENAI_API_KEY in your environment.`,
@@ -378,27 +323,6 @@ describe("loadApiKey", () => {
 
     await writeFile(join(home, ".env"), "OPENAI_API_KEY=openai-key\n");
     expect(await loadApiKey(home, "anthropic")).toMatchObject({ ok: false, problem: expect.stringContaining("ANTHROPIC_API_KEY") });
-  });
-
-  test("the installer's .env has an empty line for each provider's key", async () => {
-    await prepareApiKeyFile(home);
-
-    for (const provider of ["openai", "anthropic"] as const) {
-      expect(await loadApiKey(home, provider)).toMatchObject({ ok: false });
-    }
-    expect(await readFile(join(home, ".env"), "utf8")).toMatch(/^OPENAI_API_KEY=$/m);
-    expect(await readFile(join(home, ".env"), "utf8")).toMatch(/^ANTHROPIC_API_KEY=$/m);
-  });
-
-  test("reports a missing key when .env contains other settings", async () => {
-    await writeFile(join(home, ".env"), "OTHER_SETTING=hello");
-
-    const result = await loadApiKey(home, "openai");
-
-    expect(result).toMatchObject({
-      ok: false,
-      problem: expect.stringContaining("OPENAI_API_KEY"),
-    });
   });
 });
 

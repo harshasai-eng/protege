@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { firstLine } from "../utils/index.ts";
 import { MAX_OUTPUT_BYTES, type CommandResult, type FileResult } from "../workspace/index.ts";
 import { defineTool, type Tool } from "./define.ts";
 import type { ToolResult } from "./index.ts";
@@ -151,7 +152,7 @@ const runCommand = defineTool({
       .nullable()
       .describe(`Seconds before the command is stopped; null = ${DEFAULT_TIMEOUT_SECONDS}`),
   }),
-  title: (args) => `Run ${firstLine(args.command)}`,
+  title: (args) => `Run ${firstLine(args.command, 60)}`,
   detail: (args) => args.command,
   async run(args, { workspace, signal }) {
     const seconds = args.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
@@ -184,12 +185,6 @@ function describeCommand(result: CommandResult, seconds: number): string {
 
 function commandError(result: CommandResult): ToolResult["error"] {
   return result.ended === "exited" ? null : result.ended;
-}
-
-/** A command's first line, short enough for a title. */
-function firstLine(command: string): string {
-  const line = command.trim().split("\n")[0] ?? "";
-  return line.length > 60 ? `${line.slice(0, 60)}…` : line;
 }
 
 /** A success becomes text for the model; an expected failure becomes its message and error code. */

@@ -5,12 +5,16 @@ import { Header, HEADER_GAP } from "./header.tsx";
 import { toTerminal } from "./markdown.ts";
 
 /** One finished entry. `spaced` puts a blank line before it; consecutive tool calls stay together. */
-export function EntryView(props: { entry: Entry; spaced: boolean; folder: string; columns: number; band?: string }) {
-  const { entry, spaced, folder, columns, band } = props;
-  return <Box marginTop={spaced ? 1 : 0}>{content(entry, folder, columns, band)}</Box>;
+export function EntryView(props: { entry: Entry; spaced: boolean; folder: string; columns: number }) {
+  const { entry, spaced, folder, columns } = props;
+  return <Box marginTop={spaced ? 1 : 0}>{content(entry, folder, columns)}</Box>;
 }
 
-function content(entry: Entry, folder: string, columns: number, band?: string) {
+/** A dark gray behind your messages, from the 256-color palette, which no theme changes. Most terminals are dark;
+ *  on a light one it shows as a darker bar. */
+const BAND = "ansi256(236)";
+
+function content(entry: Entry, folder: string, columns: number) {
   switch (entry.kind) {
     case "header":
       // The welcome screen's, in the same place, so opening a session moves nothing.
@@ -23,16 +27,14 @@ function content(entry: Entry, folder: string, columns: number, band?: string) {
     case "earlier":
       return <Text dimColor>({entry.count} earlier {entry.count === 1 ? "message" : "messages"})</Text>;
     case "you":
-      // The band runs the full width. Without one, the › marks where you spoke.
-      return band !== undefined ? (
-        <Box width={columns} paddingX={1} backgroundColor={band}>
-          <Text>{entry.text}</Text>
+      // The band runs the full width.
+      return (
+        <Box width={columns} paddingX={1} backgroundColor={BAND}>
+          <Text>
+            <Text color="gray">› </Text>
+            {entry.text}
+          </Text>
         </Box>
-      ) : (
-        <Text>
-          <Text color="cyan">› </Text>
-          {entry.text}
-        </Text>
       );
     case "reply":
       return <Text>{toTerminal(entry.text, columns)}</Text>;

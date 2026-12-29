@@ -35,7 +35,7 @@ describe("checkRuntime", () => {
     expect(await checkRuntime(runtime)).toContain("Python");
   });
 
-  test.skipIf(process.platform === "win32")("rejects a non-executable Python file", async () => {
+  test("rejects a non-executable Python file", async () => {
     await writeFile(join(runtime, "version"), RUNTIME_VERSION);
     await mkdir(join(runtime, "python", "bin"), { recursive: true });
     await writeFile(join(runtime, "python", "bin", "python3"), "", { mode: 0o644 });

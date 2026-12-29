@@ -52,13 +52,13 @@ function Watch({ onUnmount, children }: { onUnmount: () => void; children: React
   return children;
 }
 
-async function chat(fake: ReturnType<typeof fakeSession>, band?: string) {
+async function chat(fake: ReturnType<typeof fakeSession>) {
   const exited = vi.fn();
   let screen!: ReturnType<typeof render>;
   await settle(() => {
     screen = render(
       <Watch onUnmount={exited}>
-        <Chat session={fake.session} folder="~/books" band={band} />
+        <Chat session={fake.session} folder="~/books" />
       </Watch>,
     );
   });
@@ -84,13 +84,6 @@ test("a resumed session shows the header and its last run with the earlier count
   expect(screenText()).toContain("› Draft the entries");
   expect(screenText()).toContain("Drafted two of three.");
   expect(lastFrame()).toContain("Ask mode · shift+tab to change");
-});
-
-test("on a band your message has no ›", async () => {
-  const { screenText } = await chat(fakeSession({ items: [{ id: 1, kind: "user", text: "Draft the entries" }] }), "ansi256(236)");
-
-  expect(screenText()).toMatch(/^ Draft the entries/m);
-  expect(screenText()).not.toContain("› Draft the entries");
 });
 
 test("a message runs; a tool call waits as ●, then prints ✓ with two lines of output", async () => {
@@ -207,7 +200,7 @@ test("an unknown command is explained and never sent to the model", async () => 
 
   await press("/mode plan", keys.enter);
 
-  expect(screenText()).toContain("Unknown command: /mode. Use shift+tab to change the mode.");
+  expect(screenText()).toContain("Unknown command: /mode");
   expect(fake.session.run).not.toHaveBeenCalled();
 });
 

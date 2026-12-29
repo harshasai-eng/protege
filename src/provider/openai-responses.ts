@@ -6,7 +6,6 @@ import type {
   ResponseInputItem,
   ResponseOutputItem,
 } from "openai/resources/responses/responses";
-import type { Json } from "../protocol/index.ts";
 import type { StoredItem, ToolDefinition } from "../storage/index.ts";
 import {
   ProviderError,
@@ -22,8 +21,6 @@ import {
 const BASE_URL = "https://api.openai.com/v1";
 const MODEL = "gpt-6.2-sol";
 const REASONING_EFFORT = "medium";
-
-const MAX_OUTPUT_TOKENS: number | undefined = undefined;
 
 /** The cheapest tier, for yes/no questions, without reasoning: they're judged at a glance. */
 const CLASSIFY_MODEL = "gpt-6-luna";
@@ -85,7 +82,7 @@ export function buildRequestBody(request: ModelRequest): ResponseCreateParamsStr
 
   return {
     model: MODEL,
-    instructions: prompt.instructions === "" ? null : prompt.instructions,
+    instructions: prompt.instructions,
     input,
     // The session's own tools, the same on every request, so they stay in the cached prefix.
     tools: prompt.tools.map(functionTool),
@@ -95,7 +92,6 @@ export function buildRequestBody(request: ModelRequest): ResponseCreateParamsStr
     include: ["reasoning.encrypted_content"],
     prompt_cache_key: cacheKey,
     reasoning: { effort: REASONING_EFFORT },
-    ...(MAX_OUTPUT_TOKENS !== undefined && { max_output_tokens: MAX_OUTPUT_TOKENS }),
   };
 }
 
@@ -185,7 +181,7 @@ function toInput(items: StoredItem[]): ResponseInputItem[] {
 }
 
 function functionTool(tool: ToolDefinition): FunctionTool {
-  return { type: "function", name: tool.name, description: tool.description, parameters: asObject(tool.parameters), strict: tool.strict ?? true };
+  return { type: "function", name: tool.name, description: tool.description, parameters: tool.parameters, strict: tool.strict ?? true };
 }
 
 /** A model item's native form as it came. One another API saved is rebuilt from Protege's content: its text, and its
@@ -204,15 +200,6 @@ function replay(item: StoredItem): ResponseInputItem | null {
     default:
       return null;
   }
-}
-
-/** Tool parameters are JSON Schema objects; the API types them as a plain object. */
-function asObject(json: Json): { [key: string]: unknown } {
-  if (typeof json !== "object" || json === null || Array.isArray(json)) {
-    throw new Error("Tool parameters must be an object");
-  }
-
-  return json;
 }
 
 /** Translates the response; a failed or unfinished one is a ProviderError. */

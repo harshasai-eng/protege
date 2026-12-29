@@ -2,7 +2,6 @@ import { render } from "ink";
 import { styleText } from "node:util";
 import { ApiError, createEngine, setUp, type Engine } from "../api/index.ts";
 import { App } from "./app.tsx";
-import { messageBand } from "./background.ts";
 import { parseWorkerArgs, runWorker, WORKER_USAGE } from "./worker.ts";
 
 const [command, ...rest] = process.argv.slice(2);
@@ -60,9 +59,7 @@ if (!process.stdin.isTTY) {
   process.exit(1);
 }
 
-const band = await messageBand(process.stdin, process.stdout);
-
-const app = render(<App engine={engine} workspaceId={process.cwd()} animate={process.stdout.isTTY === true} band={band} />, {
+const app = render(<App engine={engine} workspaceId={process.cwd()} animate={process.stdout.isTTY === true} />, {
   exitOnCtrlC: false,
 });
 

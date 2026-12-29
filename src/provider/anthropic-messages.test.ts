@@ -70,13 +70,6 @@ describe("the request", () => {
     });
   });
 
-  test("leaves out empty instructions and an empty tool list", () => {
-    const body = buildRequestBody({ ...request([user(1, "Hi")]), prompt: { ...prompt, instructions: "", tools: [] } });
-
-    expect(body).not.toHaveProperty("system");
-    expect(body).not.toHaveProperty("tools");
-  });
-
   test("a strict tool's limits that strict mode can't take move into descriptions; a server's tool goes as it came", () => {
     const limited = (name: string, strict?: boolean): ToolDefinition => ({
       name,

@@ -1,9 +1,6 @@
 type Stream = "stdout" | "stderr";
 
-type Chunk = {
-  stream: Stream;
-  data: Buffer;
-};
+type Chunk = { stream: Stream; data: Buffer };
 
 export class OutputBuffer {
   private readonly head: Chunk[] = [];
@@ -30,12 +27,7 @@ export class OutputBuffer {
     if (remaining > 0) {
       const bytes = data.subarray(0, remaining);
 
-      this.head.push({
-        stream,
-        data: data.buffer.byteLength > this.headLimit
-          ? Buffer.from(bytes)
-          : bytes,
-      });
+      this.head.push({ stream, data: data.buffer.byteLength > this.headLimit ? Buffer.from(bytes) : bytes });
 
       this.headSize += bytes.length;
       data = data.subarray(bytes.length);
@@ -51,12 +43,7 @@ export class OutputBuffer {
       data = data.subarray(data.length - this.tailLimit);
     }
 
-    this.tail.push({
-      stream,
-      data: data.buffer.byteLength > this.tailLimit
-        ? Buffer.from(data)
-        : data,
-    });
+    this.tail.push({ stream, data: data.buffer.byteLength > this.tailLimit ? Buffer.from(data) : data });
 
     this.tailSize += data.length;
     this.trimTail();
@@ -92,10 +79,7 @@ export class OutputBuffer {
   }
 
   private collect(stream?: Stream): Buffer {
-    return Buffer.concat(
-      [...this.head, ...this.tail]
-        .filter(chunk => stream === undefined || chunk.stream === stream)
-        .map(chunk => chunk.data),
-    );
+    const chunks = [...this.head, ...this.tail].filter((chunk) => stream === undefined || chunk.stream === stream);
+    return Buffer.concat(chunks.map((chunk) => chunk.data));
   }
 }

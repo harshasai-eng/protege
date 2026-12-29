@@ -146,8 +146,7 @@ export type ApiErrorCode =
   | "in_use"
   | "invalid_name"
   | "too_long"
-  | "invalid_request"
-  | "internal_error";
+  | "invalid_request";
 
 export type ApiErrorData = { code: ApiErrorCode; message: string };
 
@@ -160,4 +159,6 @@ export class ApiError extends Error implements ApiErrorData {
   }
 }
 
-export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+export type Json = string | number | boolean | null | Json[] | JsonObject;
+
+export type JsonObject = { [key: string]: Json };

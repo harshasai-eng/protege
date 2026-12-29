@@ -11,9 +11,8 @@ import { CALL_INDENT, EntryView, isSpaced } from "./transcript.tsx";
 /** How long "Press Ctrl-C again to exit" waits for the second press. */
 export const EXIT_WARNING_MS = 2000;
 
-/** The conversation: finished entries in scrollback, and below them what's live, the input and the footer.
- *  band: the color behind your messages, or none */
-export function Chat({ session, folder, band }: { session: Session; folder: string; band?: string }) {
+/** The conversation: finished entries in scrollback, and below them what's live, the input and the footer. */
+export function Chat({ session, folder }: { session: Session; folder: string }) {
   const { exit } = useApp();
   const { columns } = useWindowSize();
   const [state, dispatch] = useReducer(chatReducer, undefined, () => openChat(session.info));
@@ -53,7 +52,7 @@ export function Chat({ session, folder, band }: { session: Session; folder: stri
 
     if (/^\/[a-zA-Z]+$/.test(word)) {
       setInput("");
-      return command(word, text);
+      return command(word);
     }
 
     // While a run goes, Enter waits: the draft stays for when it ends.
@@ -63,7 +62,7 @@ export function Chat({ session, folder, band }: { session: Session; folder: stri
     void send(text);
   }
 
-  function command(word: string, text: string) {
+  function command(word: string) {
     if (word === "/exit") return exit();
 
     if (word === "/finish") {
@@ -72,11 +71,7 @@ export function Chat({ session, folder, band }: { session: Session; folder: stri
       return;
     }
 
-    dispatch({ type: "you", text });
-    dispatch({
-      type: "notice",
-      text: word === "/mode" ? "Unknown command: /mode. Use shift+tab to change the mode." : `Unknown command: ${word}`,
-    });
+    dispatch({ type: "notice", text: `Unknown command: ${word}` });
   }
 
   function stop() {
@@ -135,7 +130,7 @@ export function Chat({ session, folder, band }: { session: Session; folder: stri
     <>
       <Static items={state.entries}>
         {(entry, index) => (
-          <EntryView key={entry.key} entry={entry} spaced={isSpaced(state.entries, index)} folder={folder} columns={columns} band={band} />
+          <EntryView key={entry.key} entry={entry} spaced={isSpaced(state.entries, index)} folder={folder} columns={columns} />
         )}
       </Static>
       <Box flexDirection="column" marginTop={1} marginBottom={aboveInput ? 1 : 0} rowGap={1}>

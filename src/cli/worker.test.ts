@@ -44,8 +44,17 @@ const args = { domain: "Finance", task: "Reconcile the March feed" };
 test("reads the domain and the task in either order, and nothing else", () => {
   expect(parseWorkerArgs(["--domain", "Finance", "Reconcile"])).toEqual({ domain: "Finance", task: "Reconcile" });
   expect(parseWorkerArgs(["Reconcile", "--domain", "Finance"])).toEqual({ domain: "Finance", task: "Reconcile" });
+  expect(parseWorkerArgs(["--domain=Finance", "Reconcile"])).toEqual({ domain: "Finance", task: "Reconcile" });
 
-  for (const bad of [[], ["Reconcile"], ["--domain", "Finance"], ["--domain", "Finance", "a", "b"], ["--domain", "Finance", " "]]) {
+  for (const bad of [
+    [],
+    ["Reconcile"],
+    ["--domain"],
+    ["--domain", "Finance"],
+    ["--domain", "Finance", "a", "b"],
+    ["--domain", "Finance", " "],
+    ["--help", "--domain", "Finance", "Reconcile"],
+  ]) {
     expect(parseWorkerArgs(bad)).toBeNull();
   }
 });

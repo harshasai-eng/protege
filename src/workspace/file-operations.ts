@@ -4,27 +4,10 @@ import { runSandboxed, type SandboxOptions } from "./sandbox.ts";
 
 const TIMEOUT_MS = 30_000;
 
-export type FileError = {
-  code:
-    | "not_found"
-    | "is_directory"
-    | "permission_denied"
-    | "not_text"
-    | "not_a_directory"
-    | "no_match"
-    | "ambiguous_match"
-    | "not_image"
-    | "invalid_pattern"
-    | "too_large"
-    | "timeout"
-    | "cancelled";
-  message: string;
-};
+export type FileError = { code: z.infer<typeof helperError>["code"] | "timeout" | "cancelled"; message: string };
 
 /** Expected failures are values. A broken helper or sandbox throws. */
-export type FileResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; error: FileError };
+export type FileResult<T> = { ok: true; value: T } | { ok: false; error: FileError };
 
 export type ReadFileOptions = {
   /** Relative to the workspace root, or absolute */
@@ -122,13 +105,7 @@ const imageContent = z.object({
 });
 
 const searchMatches = z.object({
-  matches: z.array(
-    z.object({
-      path: z.string(),
-      line: z.number().int().positive(),
-      text: z.string(),
-    }),
-  ),
+  matches: z.array(z.object({ path: z.string(), line: z.number().int().positive(), text: z.string() })),
   truncated: z.boolean(),
   warning: z.string().nullable(),
 });
@@ -139,93 +116,26 @@ const foundFiles = z.object({
   warning: z.string().nullable(),
 });
 
-/** Lines keep their original endings. Nothing past offset+limit or EOF is read. */
-export function readFile(
-  sandbox: SandboxOptions,
-  options: ReadFileOptions,
-): Promise<FileResult<string>> {
-  const { path, offset, limit, signal } = options;
-
-  return runFileOperation(
-    sandbox,
-    { operation: "read_file", path, offset, limit },
-    z.string(),
-    signal,
-  );
-}
-
-export function writeFile(
-  sandbox: SandboxOptions,
-  options: WriteFileOptions,
-): Promise<FileResult<null>> {
-  const { path, content, signal } = options;
-
-  return runFileOperation(
-    sandbox,
-    { operation: "write_file", path, content },
-    z.null(),
-    signal,
-  );
-}
-
-export function editFile(
-  sandbox: SandboxOptions,
-  options: EditFileOptions,
-): Promise<FileResult<null>> {
-  const { path, oldText, newText, signal } = options;
-
-  return runFileOperation(
-    sandbox,
-    { operation: "edit_file", path, oldText, newText },
-    z.null(),
-    signal,
-  );
-}
-
-export function viewImage(
-  sandbox: SandboxOptions,
-  options: ViewImageOptions,
-): Promise<FileResult<ImageContent>> {
-  const { path, signal } = options;
-
-  return runFileOperation(
-    sandbox,
-    { operation: "view_image", path },
-    imageContent,
-    signal,
-  );
-}
-
-export function searchFiles(
-  sandbox: SandboxOptions,
-  options: SearchFilesOptions,
-): Promise<FileResult<SearchMatches>> {
-  const { pattern, path, glob, ignoreCase, signal } = options;
-
-  return runFileOperation(
-    sandbox,
-    { operation: "search_files", pattern, path, glob, ignoreCase },
-    searchMatches,
-    signal,
-  );
-}
-
-export function findFiles(
-  sandbox: SandboxOptions,
-  options: FindFilesOptions,
-): Promise<FileResult<FoundFiles>> {
-  const { pattern, path, signal } = options;
-
-  return runFileOperation(
-    sandbox,
-    { operation: "find_files", pattern, path },
-    foundFiles,
-    signal,
-  );
+/** The helper's operations, each run in its own sandboxed process. */
+export function fileOperations(sandbox: SandboxOptions) {
+  return {
+    readFile: ({ signal, ...args }: ReadFileOptions) =>
+      run(sandbox, { operation: "read_file", ...args }, z.string(), signal),
+    writeFile: ({ signal, ...args }: WriteFileOptions) =>
+      run(sandbox, { operation: "write_file", ...args }, z.null(), signal),
+    editFile: ({ signal, ...args }: EditFileOptions) =>
+      run(sandbox, { operation: "edit_file", ...args }, z.null(), signal),
+    viewImage: ({ signal, ...args }: ViewImageOptions) =>
+      run(sandbox, { operation: "view_image", ...args }, imageContent, signal),
+    searchFiles: ({ signal, ...args }: SearchFilesOptions) =>
+      run(sandbox, { operation: "search_files", ...args }, searchMatches, signal),
+    findFiles: ({ signal, ...args }: FindFilesOptions) =>
+      run(sandbox, { operation: "find_files", ...args }, foundFiles, signal),
+  };
 }
 
 /** Sends one JSON request to the helper inside the sandbox and validates its JSON response. */
-async function runFileOperation<T>(
+async function run<T>(
   sandbox: SandboxOptions,
   request: { operation: string; [key: string]: unknown },
   value: z.ZodType<T>,
@@ -255,9 +165,7 @@ async function runFileOperation<T>(
   }
 
   if (result.exitCode !== 0) {
-    throw new Error(
-      `File helper exited with ${result.exitCode}: ${result.output.stderr().toString()}`,
-    );
+    throw new Error(`File helper exited with ${result.exitCode}: ${result.output.stderr().toString()}`);
   }
 
   const response = z.union([

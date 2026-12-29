@@ -85,13 +85,13 @@ async function runTool(tools: Map<string, Tool>, call: ToolCall, context: ToolCo
       return { output: noSuchTool(call.name), error: "invalid_call", image: null };
     }
 
-    const decision = checkPermission({ mode: context.mode, effect: tool.effect });
+    const decision = checkPermission(context.mode, tool.effect);
 
-    if (decision.kind === "deny") {
+    if (decision === "deny") {
       return { output: PLAN_MODE_BLOCKED, error: "declined", image: null };
     }
 
-    if (decision.kind === "ask") {
+    if (decision === "ask") {
       const { title, detail } = prepared;
       const answer = await context.ask({ kind: "approval", title, ...(detail !== undefined && { detail }) });
       const approved = answer.kind === "approval" && answer.approved;

@@ -13,7 +13,6 @@ function fakeWorkspace(overrides: Partial<Workspace> = {}): Workspace {
   };
 
   return {
-    id: "/workspace",
     readFile: unexpected,
     writeFile: unexpected,
     editFile: unexpected,

@@ -51,6 +51,7 @@ import {
 } from "../storage/index.ts";
 import type { ClassifyForRun, Knowledge } from "../knowledge/index.ts";
 import { listBuiltInTools, searchTools, type ToolContext, type ToolResult, type Tools } from "../tools/index.ts";
+import { firstLine } from "../utils/index.ts";
 import { createWorkspace, type Workspace } from "../workspace/index.ts";
 
 /** Each turn is one model call and the tools it asks for. A run stops with turn_limit after this many. */
@@ -170,7 +171,8 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
               workspaceId: options.workspaceId,
               kind: options.kind,
               parent: parent && { sessionId: parent.sessionId, callItemId: parent.callItemId },
-              title: titleFrom(message),
+              // The first line, short enough for a session list.
+              title: firstLine(message, 60),
               mode: currentMode(),
               prompt,
             },
@@ -431,7 +433,8 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
           }
 
           // One workspace per batch, so a mode change applies from the next batch.
-          const workspace = workspaceForBatch(deps.paths, options.workspaceId, currentMode());
+          const access = currentMode() === "plan" ? "read_only" : "read_write";
+          const workspace = createWorkspace({ workspaceId: options.workspaceId, paths: deps.paths, access });
 
           while (unanswered[0]) {
             signal.throwIfAborted();
@@ -505,13 +508,15 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
 
   /** After release or finish: drops the hold and tells the engine. An unsaved session was never held; a sub-agent never is. */
   async function letGo() {
-    if (saved && options.kind !== "subagent") {
+    if (options.kind === "subagent") {
+      return;
+    }
+
+    if (saved) {
       await deps.storage.releaseSession(id);
     }
 
-    if (options.kind !== "subagent") {
-      options.onRelease?.();
-    }
+    options.onRelease?.();
   }
 
   /** Saves the mode, once the session itself is saved; until then beginRun saves it. */
@@ -670,7 +675,7 @@ export async function resumeLiveSession(deps: SessionDependencies, options: Resu
         domain: row.domain,
         workspaceId: row.workspaceId,
         kind: "interactive",
-        ...(options.onRelease && { onRelease: options.onRelease }),
+        onRelease: options.onRelease,
       },
       { id: row.id, prompt, mode: row.mode, history, saved: true },
     );
@@ -701,15 +706,6 @@ function buildPrompt(version: string, kind: SessionKind): SessionPrompt {
   return { protegeVersion: version, instructions: instructionsFor(kind), tools: listBuiltInTools(kind) };
 }
 
-/** Snapshot access once per tool batch so a mode change applies to the next batch. */
-function workspaceForBatch(paths: ProtegePaths, workspaceId: string, mode: Mode): Workspace {
-  return createWorkspace({
-    workspaceId,
-    paths,
-    access: mode === "plan" ? "read_only" : "read_write",
-  });
-}
-
 /** The answer must be for the same kind of request, with one answer per question. */
 function answerFits(request: UserRequest, answer: UserAnswer): boolean {
   if (request.kind === "questions") {
@@ -717,12 +713,6 @@ function answerFits(request: UserRequest, answer: UserAnswer): boolean {
   }
 
   return answer.kind === request.kind;
-}
-
-/** The message's first line, short enough for a session list; "…" says when it was cut. */
-function titleFrom(message: string): string {
-  const firstLine = message.trim().split("\n")[0] ?? "";
-  return firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine;
 }
 
 function isToolCall(item: StoredItem): item is ToolCallItem {

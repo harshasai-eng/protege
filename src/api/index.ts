@@ -157,7 +157,6 @@ export async function createEngine(paths: ProtegePaths = installPaths()): Promis
   };
 }
 
-/** For the user: how many tools didn't fit, by server in config order, or none when all did. */
 /** A server's entry with its variables' values, as mcp starts it. */
 function serverStart(server: McpServerConfig, values: Record<string, string>): McpServerStart {
   switch (server.kind) {
@@ -170,6 +169,7 @@ function serverStart(server: McpServerConfig, values: Record<string, string>): M
   }
 }
 
+/** For the user: how many tools didn't fit, by server in config order, or none when all did. */
 function leftOutNotice(leftOut: McpTool[]): string | null {
   if (leftOut.length === 0) {
     return null;

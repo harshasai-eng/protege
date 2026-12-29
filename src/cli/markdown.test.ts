@@ -14,20 +14,14 @@ test("replies are cyan, without magenta or the colors of success, attention and 
   const text = toTerminal(`# March\n\n## Close\n\n- Post in \`march.xlsx\`\n\n${TABLE}\n\n\`\`\`ts\nconst n = "x"; // 1\n\`\`\``, 80);
 
   expect(text).toContain("\u001B[36m\u001B[1mClose");
-  expect(text).toContain("\u001B[36m•");
   expect(text).toContain("\u001B[36mmarch.xlsx");
   expect(text).not.toMatch(/\u001B\[3[1235]m/);
 });
 
-test("lists get bullets, aligned numbers, and nested lists under their item's text", () => {
-  expect(plain("- One\n  - Inner\n- Two")).toEqual(["  • One", "    • Inner", "  • Two"]);
-  expect(plain("9. Ask\n10. Post")).toEqual(["   9. Ask", "  10. Post"]);
-});
-
-test("a long item wraps under its own text, within the width", () => {
-  const lines = plain("- one two three four five six seven eight", 30);
-
-  expect(lines).toEqual(["  • one two three four five", "    six seven eight"]);
+test("lists keep their numbers, nest under their item, and wrap under their own text", () => {
+  expect(plain("- One\n  - Inner\n- Two")).toEqual(["* One", "  * Inner", "* Two"]);
+  expect(plain("9. Ask\n10. Post")).toEqual(["9.  Ask", "10. Post"]);
+  expect(plain("- one two three four five six seven eight", 30)).toEqual(["* one two three four five", "  six seven eight"]);
 });
 
 test("a table has one line, under its header, and lines up numbers on the right", () => {

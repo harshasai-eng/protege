@@ -36,22 +36,21 @@ const lost = process.platform === "linux" ? { ok: true } : { ok: false, error: {
 describe.runIf(existsSync(paths.runtime))(
   "file operations",
   () => {
+    let root: string;
     let workspace: Workspace;
 
     beforeEach(async () => {
-      const workspaceId = await realpath(
-        await mkdtemp(join(tmpdir(), "protege-files-")),
-      );
-      workspace = createWorkspace({ workspaceId, paths, access: "read_only" });
+      root = await realpath(await mkdtemp(join(tmpdir(), "protege-files-")));
+      workspace = createWorkspace({ workspaceId: root, paths, access: "read_only" });
     });
 
     afterEach(async () => {
-      await rm(workspace.id, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     });
 
     /** The same folder as `workspace`, with write access. */
     function writable(): Workspace {
-      return createWorkspace({ workspaceId: workspace.id, paths, access: "read_write" });
+      return createWorkspace({ workspaceId: root, paths, access: "read_write" });
     }
 
     describe("readFile", () => {
@@ -65,7 +64,7 @@ describe.runIf(existsSync(paths.runtime))(
       }
 
       test("returns a range of lines with their original endings", async () => {
-        await writeFile(join(workspace.id, "notes.txt"), "one\ntwo\r\nthree\nfour");
+        await writeFile(join(root, "notes.txt"), "one\ntwo\r\nthree\nfour");
         expect(await read("notes.txt", 2, 2)).toEqual({
           ok: true,
           value: "two\r\nthree\n",
@@ -73,15 +72,15 @@ describe.runIf(existsSync(paths.runtime))(
       }, 10000);
 
       test("reads to the end without a limit", async () => {
-        await writeFile(join(workspace.id, "notes.txt"), "one\ntwo\n");
-        expect(await read(join(workspace.id, "notes.txt"))).toEqual({
+        await writeFile(join(root, "notes.txt"), "one\ntwo\n");
+        expect(await read(join(root, "notes.txt"))).toEqual({
           ok: true,
           value: "one\ntwo\n",
         });
       }, 10000);
 
       test("stops at the end of the file", async () => {
-        await writeFile(join(workspace.id, "notes.txt"), "one\ntwo\n");
+        await writeFile(join(root, "notes.txt"), "one\ntwo\n");
         expect(await read("notes.txt", 2, 100)).toEqual({ ok: true, value: "two\n" });
         expect(await read("notes.txt", 5, 100)).toEqual({ ok: true, value: "" });
       }, 10000);
@@ -89,14 +88,14 @@ describe.runIf(existsSync(paths.runtime))(
       test("rejects a range over 1 MiB but reads a smaller range of the same file", async () => {
         // 1,025 lines of 1 KiB each: just over 1 MiB.
         const line = `${"x".repeat(1023)}\n`;
-        await writeFile(join(workspace.id, "big.txt"), line.repeat(1025));
+        await writeFile(join(root, "big.txt"), line.repeat(1025));
         expect(await read("big.txt")).toMatchObject({ ok: false, error: { code: "too_large" } });
         expect(await read("big.txt", 1, 2)).toEqual({ ok: true, value: line.repeat(2) });
       }, 10000);
 
       test("reports expected failures as values", async () => {
-        await mkdir(join(workspace.id, "folder"));
-        await writeFile(join(workspace.id, "image.bin"), Buffer.from([0xff, 0xfe, 0x00]));
+        await mkdir(join(root, "folder"));
+        await writeFile(join(root, "image.bin"), Buffer.from([0xff, 0xfe, 0x00]));
 
         expect(await read("missing.txt")).toMatchObject({ ok: false, error: { code: "not_found" } });
         expect(await read("folder")).toMatchObject({ ok: false, error: { code: "is_directory" } });
@@ -105,9 +104,9 @@ describe.runIf(existsSync(paths.runtime))(
 
       test("applies the sandbox's protected and outside paths", async () => {
         const outside = join(paths.home, "protege-read-test.txt");
-        await writeFile(join(workspace.id, ".env"), "SECRET=1");
+        await writeFile(join(root, ".env"), "SECRET=1");
         await writeFile(outside, "");
-        await symlink(outside, join(workspace.id, "link.txt"));
+        await symlink(outside, join(root, "link.txt"));
 
         try {
           expect(await read(".env")).toMatchObject({ ok: false, error: { code: "permission_denied" } });
@@ -137,51 +136,51 @@ describe.runIf(existsSync(paths.runtime))(
           ok: true,
           value: null,
         });
-        expect(await readFile(join(workspace.id, "reports/2026/q1.md"), "utf8")).toBe("a\r\nb ü\n");
+        expect(await readFile(join(root, "reports/2026/q1.md"), "utf8")).toBe("a\r\nb ü\n");
       }, 10000);
 
       test("creates a file with the permissions allowed by the process umask", async () => {
         const result = execFileSync("/bin/sh", ["-c", 'umask 027 && exec "$@"', "sh", python, "-I", "-B", fileOperations], {
-          cwd: workspace.id,
+          cwd: root,
           input: JSON.stringify({ operation: "write_file", path: "report.md", content: "draft" }),
           encoding: "utf8",
         });
         expect(JSON.parse(result)).toEqual({ ok: true, value: null });
-        expect((await stat(join(workspace.id, "report.md"))).mode & 0o777).toBe(0o640);
+        expect((await stat(join(root, "report.md"))).mode & 0o777).toBe(0o640);
       });
 
       test.each([0o600, 0o755])("preserves mode %i when replacing a file", async mode => {
-        const file = join(workspace.id, "run.sh");
+        const file = join(root, "run.sh");
         await writeFile(file, "echo old");
         await chmod(file, mode);
 
         expect(await write(writable(), "run.sh", "echo new")).toEqual({ ok: true, value: null });
         expect(await readFile(file, "utf8")).toBe("echo new");
         expect((await stat(file)).mode & 0o777).toBe(mode);
-        expect(await readdir(workspace.id)).toEqual(["run.sh"]);
+        expect(await readdir(root)).toEqual(["run.sh"]);
       }, 10000);
 
       test("writes through a symlink to the file it points to", async () => {
-        await writeFile(join(workspace.id, "target.txt"), "old");
-        await symlink("target.txt", join(workspace.id, "link.txt"));
+        await writeFile(join(root, "target.txt"), "old");
+        await symlink("target.txt", join(root, "link.txt"));
 
         expect(await write(writable(), "link.txt", "new")).toEqual({ ok: true, value: null });
-        expect(await readFile(join(workspace.id, "target.txt"), "utf8")).toBe("new");
-        expect((await lstat(join(workspace.id, "link.txt"))).isSymbolicLink()).toBe(true);
+        expect(await readFile(join(root, "target.txt"), "utf8")).toBe("new");
+        expect((await lstat(join(root, "link.txt"))).isSymbolicLink()).toBe(true);
       }, 10000);
 
       test("reports a directory at the path", async () => {
-        await mkdir(join(workspace.id, "folder"));
+        await mkdir(join(root, "folder"));
         expect(await write(writable(), "folder", "")).toMatchObject({
           ok: false,
           error: { code: "is_directory" },
         });
-        expect((await stat(join(workspace.id, "folder"))).isDirectory()).toBe(true);
-        expect(await readdir(workspace.id)).toEqual(["folder"]);
+        expect((await stat(join(root, "folder"))).isDirectory()).toBe(true);
+        expect(await readdir(root)).toEqual(["folder"]);
       }, 10000);
 
       test("reports a parent that is a file", async () => {
-        await writeFile(join(workspace.id, "notes.txt"), "");
+        await writeFile(join(root, "notes.txt"), "");
         expect(await write(writable(), "notes.txt/inner.txt", "")).toMatchObject({
           ok: false,
           error: { code: "not_a_directory" },
@@ -193,7 +192,7 @@ describe.runIf(existsSync(paths.runtime))(
           ok: false,
           error: { code: "permission_denied" },
         });
-        expect(existsSync(join(workspace.id, "plan.md"))).toBe(false);
+        expect(existsSync(join(root, "plan.md"))).toBe(false);
       }, 10000);
 
       test("applies the sandbox's protected and outside paths", async () => {
@@ -208,14 +207,14 @@ describe.runIf(existsSync(paths.runtime))(
         });
         expect(await write(writable(), outside, "")).toMatchObject(lost);
 
-        expect(existsSync(join(workspace.id, ".env"))).toBe(false);
-        expect(existsSync(join(workspace.id, ".git"))).toBe(false);
+        expect(existsSync(join(root, ".env"))).toBe(false);
+        expect(existsSync(join(root, ".git"))).toBe(false);
         expect(existsSync(outside)).toBe(false);
       }, 20000);
     });
 
     describe("editFile", () => {
-      const file = () => join(workspace.id, "notes.txt");
+      const file = () => join(root, "notes.txt");
 
       function edit(oldText: string, newText: string, target = writable(), path = "notes.txt") {
         return target.editFile({ path, oldText, newText, signal: new AbortController().signal });
@@ -250,12 +249,12 @@ describe.runIf(existsSync(paths.runtime))(
       test("keeps the file's mode and edits through a symlink", async () => {
         await writeFile(file(), "echo old");
         await chmod(file(), 0o755);
-        await symlink(file(), join(workspace.id, "link.txt"));
+        await symlink(file(), join(root, "link.txt"));
 
         expect(await edit("old", "new", writable(), "link.txt")).toEqual({ ok: true, value: null });
         expect(await readFile(file(), "utf8")).toBe("echo new");
         expect((await stat(file())).mode & 0o777).toBe(0o755);
-        expect((await lstat(join(workspace.id, "link.txt"))).isSymbolicLink()).toBe(true);
+        expect((await lstat(join(root, "link.txt"))).isSymbolicLink()).toBe(true);
       }, 10000);
 
       test("changes nothing in a read-only workspace", async () => {
@@ -265,7 +264,7 @@ describe.runIf(existsSync(paths.runtime))(
           error: { code: "permission_denied" },
         });
         expect(await readFile(file(), "utf8")).toBe("alpha");
-        expect(await readdir(workspace.id)).toEqual(["notes.txt"]);
+        expect(await readdir(root)).toEqual(["notes.txt"]);
       }, 10000);
 
       test("reports a missing file", async () => {
@@ -279,7 +278,7 @@ describe.runIf(existsSync(paths.runtime))(
         execFileSync(python, [
           "-I", "-B", "-c",
           `import sys\nfrom PIL import Image\npath = sys.argv[1]\n${code}`,
-          join(workspace.id, name),
+          join(root, name),
         ]);
       }
 
@@ -327,7 +326,7 @@ describe.runIf(existsSync(paths.runtime))(
       }, 10000);
 
       test("reports files that aren't images", async () => {
-        await writeFile(join(workspace.id, "notes.txt"), "not an image");
+        await writeFile(join(root, "notes.txt"), "not an image");
         expect(await view("notes.txt")).toMatchObject({ ok: false, error: { code: "not_image" } });
         expect(await view("missing.png")).toMatchObject({ ok: false, error: { code: "not_found" } });
       }, 20000);
@@ -342,7 +341,7 @@ describe.runIf(existsSync(paths.runtime))(
       }, 10000);
 
       test("applies the sandbox's protected paths", async () => {
-        await mkdir(join(workspace.id, ".git"));
+        await mkdir(join(root, ".git"));
         makeImage(".git/logo.png", `Image.new("RGB", (4, 4)).save(path)`);
         expect(await view(".git/logo.png")).toMatchObject({
           ok: false,
@@ -354,7 +353,7 @@ describe.runIf(existsSync(paths.runtime))(
     /** Writes each file, creating its folders, outside the sandbox. */
     async function makeFiles(files: Record<string, string>): Promise<void> {
       for (const [name, content] of Object.entries(files)) {
-        const path = join(workspace.id, name);
+        const path = join(root, name);
         await mkdir(join(path, ".."), { recursive: true });
         await writeFile(path, content);
       }
@@ -394,7 +393,7 @@ describe.runIf(existsSync(paths.runtime))(
           value: { matches: [], truncated: false, warning: null },
         });
 
-        await chmod(join(workspace.id, "billing.txt"), 0);
+        await chmod(join(root, "billing.txt"), 0);
         const warning = expect.stringContaining("billing.txt");
         expect(await search("invoice")).toEqual({
           ok: true,
@@ -509,7 +508,7 @@ describe.runIf(existsSync(paths.runtime))(
           value: { paths: [], truncated: false, warning: null },
         });
 
-        const directory = join(workspace.id, "private");
+        const directory = join(root, "private");
         await chmod(directory, 0);
         try {
           // On Linux the sandbox hides a folder it can't read, so there's nothing to warn about.

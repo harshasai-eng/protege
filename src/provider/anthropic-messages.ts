@@ -14,7 +14,6 @@ import type {
   BetaToolResultBlockParam,
 } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { Message, MessageStreamParams } from "@anthropic-ai/sdk/resources/messages/messages";
-import type { Json } from "../protocol/index.ts";
 import type { StoredItem, ToolDefinition } from "../storage/index.ts";
 import {
   ProviderError,
@@ -122,9 +121,9 @@ export function buildRequestBody(request: ModelRequest): BetaMessageStreamParams
   return {
     model: MODEL,
     max_tokens: MAX_OUTPUT_TOKENS,
-    ...(prompt.instructions !== "" && { system: prompt.instructions }),
+    system: prompt.instructions,
     // The session's own tools, the same on every request, so they stay in the cached prefix.
-    ...(prompt.tools.length > 0 && { tools: prompt.tools.map(tool) }),
+    tools: prompt.tools.map(tool),
     messages: toMessages(items, summaryInstruction),
     // A thinking block is valid only while everything before it is unchanged. Protege only appends, except when an
     // upgrade refreshes a resumed session's prompt; then the API drops the old thinking rather than refusing them all.
@@ -258,7 +257,7 @@ function toolResult(callId: string, item: Extract<StoredItem, { kind: "tool_outp
  *  minLength, into descriptions the model reads. The tool still checks its full schema when called. */
 function tool(definition: ToolDefinition): BetaTool {
   const strict = definition.strict ?? true;
-  const schema = asObject(definition.parameters);
+  const schema = definition.parameters;
 
   return {
     name: definition.name,
@@ -298,15 +297,6 @@ function toolInput(args: string): { [key: string]: unknown } {
   } catch {
     return {};
   }
-}
-
-/** Tool parameters are JSON Schema objects; the API types them as an object schema. */
-function asObject(json: Json): { [key: string]: unknown } {
-  if (typeof json !== "object" || json === null || Array.isArray(json)) {
-    throw new Error("Tool parameters must be an object");
-  }
-
-  return json;
 }
 
 /** Translates the response. A thinking block cut off mid-stream has an empty signature and would be refused on every

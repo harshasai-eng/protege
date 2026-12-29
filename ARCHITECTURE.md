@@ -36,7 +36,8 @@ mcp. Context and knowledge can use prompts. Provider uses storage's item
 types. Storage has no dependency on provider. Workspace imports the
 `ProtegePaths` type from config. Workspace and mcp both stop the processes
 they start with `stopGroup` from `utils`, which neither owns, as Codex shares
-its process-group code in `codex-utils-pty`.
+its process-group code in `codex-utils-pty`. Tools and session both cut
+titles with its `firstLine`.
 
 Pass callbacks down when a lower module needs help from session. For example,
 a tool asks for approval through `ToolContext.ask`. Session queues the request
@@ -63,11 +64,11 @@ Storage records that string as `workspaceId` without registration or a
 workspace table. A future cloud-backed workspace can use a different ID
 scheme and implement the same `Workspace` interface.
 
-Session owns the mode. At the start of each tool batch, `workspaceForBatch`
-selects read-only access for Plan and read-write access for Ask and Auto.
-Tools receive the handle through `ToolContext.workspace`. Session passes
-the installation paths and workspace ID separately. Local workspaces
-resolve the ID to a filesystem root for the sandbox. Protege's own
+Session owns the mode. At the start of each tool batch, session creates a
+workspace: read-only for Plan, read-write for Ask and Auto. Tools receive the
+handle through `ToolContext.workspace`. Session passes the installation paths
+and workspace ID separately. The API has already made the ID an absolute path
+(`localWorkspaceId`), and the sandbox uses it as the root. Protege's own
 storage and artifacts stay separate. Tools read session artifacts through
 `ToolContext.readArtifact`.
 
@@ -1476,13 +1477,12 @@ can't run JSX, so `index.ts` registers `tsx` (pointed at Protege's own
 tsconfig, wherever it runs) and imports `main.tsx`; it is compiled for
 distribution later.
 
-`main.tsx` checks readiness first and prints any problems as plain text, asks
-the terminal for its background color, then renders `App`, waits for it to
-exit, and disconnects the engine in one place, which lets go of the session.
-Components never disconnect; they call Ink's `exit()`. `App` shows the
-welcome screen until a session opens, then the chat. The welcome screen is in
-Ink's live area, so the switch erases it, and the chat prints the same header
-in the same place.
+`main.tsx` checks readiness first and prints any problems as plain text,
+then renders `App`, waits for it to exit, and disconnects the engine in one
+place, which lets go of the session. Components never disconnect; they call
+Ink's `exit()`. `App` shows the welcome screen until a session opens, then
+the chat. The welcome screen is in Ink's live area, so the switch erases it,
+and the chat prints the same header in the same place.
 
 `protege setup` and `protege worker` run before any of that, without Ink.
 `protege worker --domain <name> "<task>"` (`worker.ts`) runs one worker
@@ -1533,25 +1533,26 @@ so the welcome screen always stays at least a row shorter.
   session…", so a second Enter can't open another. Ctrl-C leaves at once,
   since nothing is held yet.
 - **Chat.** Finished entries go into `<Static>` and stay in scrollback: the
-  header, your messages from the engine's `user` items on a gray band,
-  replies rendered from Markdown, and each finished tool call (`✓` or `✗`,
-  its title and two lines of output), indented so replies stand out. Recalled
-  knowledge is indented too, as "◆ Learned from past work" and the pages it
-  came from by name, and added tools the same way, as "◆ Added 42
+  header, your messages from the engine's `user` items on a gray band after a
+  gray `›`, replies rendered from Markdown, and each finished tool call (`✓`
+  or `✗`, its title and two lines of output), indented so replies stand out.
+  Recalled knowledge is indented too, as "◆ Learned from past work" and the
+  pages it came from by name, and added tools the same way, as "◆ Added 42
   tools" and two lines of their names (none, nothing). The engine's notices
-  follow the header in yellow, and a run's land in yellow where they happen.
-  A resumed session replays its last run the same way, after "(N earlier
+  follow the header in yellow, and a run's land in yellow where they happen. A
+  resumed session replays its last run the same way, after "(N earlier
   messages)". The live area holds tool calls still running (`●`), then the
   spinner (braille wings, the activity's word shimmering in cyan, elapsed
-  time) or a request,
-  then the input and a footer with the mode (Auto in yellow, Plan in cyan),
-  the domain and the folder, since the header scrolls away;
-  short of room, the folder goes first. `chat-state.ts` turns each run event
-  into state, a pure reducer that is tested on its own. Enter during a run
-  waits and keeps the draft. Esc or Ctrl-C stops a run; Ctrl-C again while it
-  stops leaves, once disconnecting has saved the run's end. Shift+Tab cycles
-  Ask, Auto and Plan. Only `/finish` and `/exit` are commands; another
-  `/word` is explained, not sent. A refused message comes back to the input.
+  time) or a request, then the input and a footer with the mode (Auto in
+  yellow, Plan in cyan), the domain and the folder, since the header scrolls
+  away; short of room, the folder goes first. `chat-state.ts` turns each run
+  event into state, a pure reducer that is tested on its own; a resumed
+  session's items go through it too, so they show as they did live. Enter
+  during a run waits and keeps the draft. Esc or Ctrl-C stops a run; Ctrl-C
+  again while it stops leaves, once disconnecting has saved the run's end.
+  Shift+Tab cycles Ask, Auto and Plan. Only `/finish` and `/exit` are
+  commands; another `/word` is explained, not sent. A refused message comes
+  back to the input.
 - **Requests** replace the spinner and the input with one prompt in a gray
   rounded box titled with the wings at rest. Approval shows at most four
   detail lines. "Don't allow, and say what to do instead", "Something else…"
@@ -1567,14 +1568,12 @@ so the welcome screen always stays at least a row shorter.
 Colors are the terminal's named colors, so they suit light and dark themes:
 cyan for Protege, yellow for attention, green and red for results, magenta
 for what Protege gains (knowledge and tools), and dim for detail.
-`markdown.ts` styles replies the same way: headings, bullets, numbers and
-names in code marks in cyan, links in blue, and never the colors of results.
-Its tables have one line, under the header, and numbers on the right. The
-band is the exception, since no named color is a subtle gray in every theme:
-`background.ts` asks the terminal for its background (OSC 11) before Ink
-starts and picks a gray slightly lighter or darker from the 256-color
-palette. With no answer, or too few colors, there is no band and a cyan `›`
-marks your messages instead. Tests render components with
+`markdown.ts` styles replies the same way: headings and names in code marks
+in cyan, links in blue, and never the colors of results; lists are the
+library's own. Its tables have one line, under the header, and numbers on the
+right. The band is the exception: it is one dark gray from the 256-color
+palette. Most terminals are dark; on a light one it shows as a darker bar.
+Tests render components with
 `ink-testing-library`, typing keys into a fake stdin against a fake engine or
 session. Each key, event and first render goes through `settle` in
 `keys.ts`, which runs it inside React's `act()`, so every render and effect

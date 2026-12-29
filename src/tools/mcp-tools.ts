@@ -1,5 +1,5 @@
 import type { McpServers, McpTool } from "../mcp/index.ts";
-import type { Json } from "../protocol/index.ts";
+import type { JsonObject } from "../protocol/index.ts";
 import type { Tool } from "./define.ts";
 
 /** MCP tools as ordinary tools, so the runner, the permission gate and the output limit treat them as they treat
@@ -18,7 +18,12 @@ function mcpTool(entry: McpTool, call: McpServers["call"]): Tool {
 
   return {
     // Not strict: servers' schemas rarely meet its rules, and the server checks the arguments itself.
-    definition: { name: entry.name, description: entry.description, parameters: parameters as Json, strict: false },
+    definition: {
+      name: entry.name,
+      description: entry.description,
+      parameters: parameters as JsonObject,
+      strict: false,
+    },
     effect: entry.readOnly ? "read" : "write",
     overflow: "artifact",
     needsUser: false,

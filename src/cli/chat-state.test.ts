@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ClientItem, RunEvent, SessionInfo } from "../api/index.ts";
-import { chatReducer, historyEntries, openChat, type ChatState } from "./chat-state.ts";
+import { chatReducer, openChat, type ChatState } from "./chat-state.ts";
 
 const info: SessionInfo = { id: "s1", domain: "Finance", mode: "ask", items: [], notices: [] };
 
@@ -68,10 +68,10 @@ test("the engine's notices show under the header, and later notices, a run's or 
 
   expect(later.entries).toEqual([
     { key: "header", kind: "header" },
-    { key: "notice:0", kind: "notice", text: "MCP server github didn't start" },
-    { key: "notice:1", kind: "notice", text: "MCP server notes didn't start" },
-    { key: "notice:2", kind: "notice", text: "Past work wasn't used for this task: an error in Protege." },
-    { key: "notice:3", kind: "notice", text: "Unknown command: /mode" },
+    { key: "notice:1", kind: "notice", text: "MCP server github didn't start" },
+    { key: "notice:2", kind: "notice", text: "MCP server notes didn't start" },
+    { key: "notice:3", kind: "notice", text: "Past work wasn't used for this task: an error in Protege." },
+    { key: "notice:4", kind: "notice", text: "Unknown command: /mode" },
   ]);
 });
 
@@ -104,11 +104,14 @@ test("a resumed session shows its last run, with how many messages came before",
     { id: 6, kind: "assistant", text: "Two" },
   ];
 
-  expect(historyEntries(items)).toEqual([
+  const opened = openChat({ ...info, items });
+
+  expect(opened.entries.slice(1)).toEqual([
     { key: "earlier", kind: "earlier", count: 1 },
     { key: "item:3", kind: "you", text: "Second" },
     { key: "item:5", kind: "call", title: "Read a.md", output: "a", failed: false },
     { key: "item:6", kind: "reply", text: "Two" },
   ]);
-  expect(historyEntries([])).toEqual([]);
+  expect(opened.calls).toEqual([]);
+  expect(openChat(info).entries).toEqual([{ key: "header", kind: "header" }]);
 });

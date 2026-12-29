@@ -19,7 +19,7 @@ function errno(code: string): Error {
   return Object.assign(new Error(`kill ${code}`), { code });
 }
 
-test.skipIf(process.platform === "win32")("a group that stops on SIGTERM is done as soon as its output closes", async () => {
+test("a group that stops on SIGTERM is done as soon as its output closes", async () => {
   const { pid, closed } = await group("/bin/sleep 30 &");
   const started = performance.now();
 
@@ -28,7 +28,7 @@ test.skipIf(process.platform === "win32")("a group that stops on SIGTERM is done
   expect(performance.now() - started).toBeLessThan(1_000);
 });
 
-test.skipIf(process.platform === "win32")("a group that ignores SIGTERM and holds the output is sent SIGKILL after 2 s", async () => {
+test("a group that ignores SIGTERM and holds the output is sent SIGKILL after 2 s", async () => {
   const { pid, closed } = await group(`trap "" TERM; /bin/sleep 30 &`);
   const started = performance.now();
 

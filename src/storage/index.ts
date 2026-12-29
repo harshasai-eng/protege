@@ -7,7 +7,7 @@ import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { drizzle, type NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 import { migrate } from "drizzle-orm/node-sqlite/migrator";
-import type { RunEndReason, Json, Mode, SessionOutcome, RunStopReason, ToolError } from "../protocol/index.ts";
+import type { RunEndReason, JsonObject, Mode, SessionOutcome, RunStopReason, ToolError } from "../protocol/index.ts";
 import { translateBusy } from "./busy.ts";
 import { domains, holds, items, runs, sessions } from "./schema.ts";
 
@@ -39,22 +39,19 @@ export async function checkHome(home: string): Promise<string | null> {
     return `The home folder ${home} is missing. ${RUN_SETUP}`;
   }
 
-  // Sessions and the API key live here, so only the owner may read it. Windows has no such bits.
-  if (process.platform !== "win32" && (mode & 0o077) !== 0) {
+  // Sessions and the API key live here, so only the owner may read it.
+  if ((mode & 0o077) !== 0) {
     return `The home folder ${home} can be read by other users. ${RUN_SETUP}`;
   }
 
   return null;
 }
 
-/** Creates the home folder if missing and makes it private (Mac and Linux). Safe to repeat */
+/** Creates the home folder if missing and makes it private. Safe to repeat */
 export async function prepareHome(home: string): Promise<void> {
   await mkdir(home, { recursive: true, mode: 0o700 });
-
   // mkdir's mode applies only to a folder it creates.
-  if (process.platform !== "win32") {
-    await chmod(home, 0o700);
-  }
+  await chmod(home, 0o700);
 }
 
 /** A problem line if the database is missing, needs updating, or was made by a newer Protege;
@@ -168,7 +165,7 @@ const ERROR_LOG = join("logs", "error.log");
 const MAX_LOG_BYTES = 1_000_000;
 
 /** Writes one error to logs/error.log. Never fails; writes nothing if the home folder is missing */
-export async function logError(home: string, error: unknown, where?: string): Promise<void> {
+export async function logError(home: string, error: unknown, where: string): Promise<void> {
   try {
     // mkdir below would recreate a home folder that's gone.
     if (!existsSync(home)) {
@@ -197,8 +194,8 @@ export async function logError(home: string, error: unknown, where?: string): Pr
 const MAX_CAUSES = 5;
 
 /** The time and where, then the error's stack and each error it wraps, indented under it. */
-function errorEntry(error: unknown, where?: string): string {
-  const lines = [`${new Date().toISOString()}${where ? ` ${where}` : ""}`];
+function errorEntry(error: unknown, where: string): string {
+  const lines = [`${new Date().toISOString()} ${where}`];
   let current: unknown = error;
 
   for (let depth = 0; current !== undefined && depth <= MAX_CAUSES; depth++) {
@@ -277,7 +274,7 @@ export type SessionPrompt = { protegeVersion: string; instructions: string; tool
 
 /** strict: whether the provider holds the model to the schema exactly; unset means it does. MCP tools turn it off,
  *  since servers' schemas rarely meet its rules */
-export type ToolDefinition = { name: string; description: string; parameters: Json; strict?: boolean };
+export type ToolDefinition = { name: string; description: string; parameters: JsonObject; strict?: boolean };
 
 export type SessionResult = { outcome: SessionOutcome; note: string | null };
 
@@ -295,19 +292,15 @@ export type NewSession = {
   prompt: SessionPrompt;
 };
 
+/** What resuming a session needs of it */
 export type SessionRow = {
   id: string;
   domain: DomainRow;
   workspaceId: string;
   kind: SessionKind;
-  parent: ParentToolCall | null;
-  createdAt: string;
-  lastActiveAt: string;
-  title: string;
   mode: Mode;
   prompt: SessionPrompt;
   finishedAt: string | null;
-  outcome: SessionResult | null;
   unfinishedRun: number | null;
 };
 
@@ -597,17 +590,9 @@ class SqliteStorage implements Storage {
         domain,
         workspaceId: session.workspaceId,
         kind: session.kind,
-        parent:
-          session.parentSessionId !== null && session.parentCallItemId !== null
-            ? { sessionId: session.parentSessionId, callItemId: session.parentCallItemId }
-            : null,
-        createdAt: session.createdAt,
-        lastActiveAt: session.lastActiveAt,
-        title: session.title,
         mode: session.mode,
         prompt: session.prompt,
         finishedAt: session.finishedAt,
-        outcome: session.outcome,
         unfinishedRun: unfinished?.runIndex ?? null,
       };
     });

@@ -24,7 +24,7 @@ import {
 const BUDGET = 100_000;
 
 test("an output within the limit passes through with a token estimate", () => {
-  expect(capToolOutput("12345678", 7, "error")).toEqual({ output: "12345678", tokens: 2, cut: false });
+  expect(capToolOutput("12345678", 7, "error")).toEqual({ output: "12345678", cut: false });
 
   const atLimit = "x".repeat(MAX_TOOL_OUTPUT_CHARS);
   expect(capToolOutput(atLimit, 7, "error")).toMatchObject({ output: atLimit, cut: false });

@@ -1,3 +1,4 @@
+import { parseArgs } from "node:util";
 import { ApiError, type Engine, type RunEndReason, type RunEvent } from "../api/index.ts";
 import { ACTIVITY_WORDS, STOP_REASONS } from "./format.ts";
 
@@ -10,15 +11,23 @@ export const WORKER_USAGE = 'Usage: protege worker --domain <name> "<task>"';
 
 /** `--domain <name>` and the task, in either order; anything else is a mistake. */
 export function parseWorkerArgs(args: string[]): WorkerArgs | null {
-  const at = args.indexOf("--domain");
-  const domain = at === -1 ? undefined : args[at + 1];
-  const rest = at === -1 ? args : args.filter((_arg, index) => index !== at && index !== at + 1);
+  let parsed;
 
-  if (domain === undefined || rest.length !== 1 || rest[0]!.trim() === "") {
+  try {
+    parsed = parseArgs({ args, options: { domain: { type: "string" } }, allowPositionals: true });
+  } catch {
+    // An option it doesn't know, or --domain without a name.
     return null;
   }
 
-  return { domain, task: rest[0]! };
+  const { values, positionals } = parsed;
+  const [task] = positionals;
+
+  if (values.domain === undefined || positionals.length !== 1 || !task?.trim()) {
+    return null;
+  }
+
+  return { domain: values.domain, task };
 }
 
 /** Runs one worker session in this workspace to its end and returns the exit code: 0 when the run completed.

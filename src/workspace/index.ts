@@ -1,12 +1,7 @@
 import { resolve } from "node:path";
 import type { ProtegePaths } from "../config/index.ts";
 import {
-  editFile,
-  findFiles,
-  readFile,
-  searchFiles,
-  viewImage,
-  writeFile,
+  fileOperations,
   type EditFileOptions,
   type FileResult,
   type FindFilesOptions,
@@ -23,25 +18,13 @@ import { runSandboxed } from "./sandbox.ts";
 export { checkSandbox, MAX_OUTPUT_BYTES } from "./sandbox.ts";
 
 export { checkRuntime, runtimePaths, RUNTIME_VERSION } from "./runtime.ts";
-export type {
-  EditFileOptions,
-  FileError,
-  FileResult,
-  FindFilesOptions,
-  FoundFiles,
-  ImageContent,
-  ReadFileOptions,
-  SearchFilesOptions,
-  SearchMatches,
-  ViewImageOptions,
-  WriteFileOptions,
-} from "./file-operations.ts";
+export type { FileResult } from "./file-operations.ts";
 
 export type WorkspaceAccess = "read_only" | "read_write";
 
 export interface Workspace {
-  readonly id: string;
-  /** Reads UTF-8 text inside the sandbox, under the same restrictions as runCommand. */
+  /** Reads UTF-8 text inside the sandbox, under the same restrictions as runCommand. Lines keep their original
+   *  endings, and nothing past offset+limit or EOF is read. */
   readFile(options: ReadFileOptions): Promise<FileResult<string>>;
   /** Creates or replaces a UTF-8 file and any missing parent folders. Never half-written. */
   writeFile(options: WriteFileOptions): Promise<FileResult<null>>;
@@ -67,40 +50,10 @@ export function createWorkspace(options: {
   paths: ProtegePaths;
   access: WorkspaceAccess;
 }): Workspace {
-  const id = localWorkspaceId(options.workspaceId);
-
-  const sandbox = {
-    root: id,
-    paths: options.paths,
-    access: options.access,
-  };
+  const sandbox = { root: options.workspaceId, paths: options.paths, access: options.access };
 
   return {
-    id,
-
-    readFile(options) {
-      return readFile(sandbox, options);
-    },
-
-    writeFile(options) {
-      return writeFile(sandbox, options);
-    },
-
-    editFile(options) {
-      return editFile(sandbox, options);
-    },
-
-    viewImage(options) {
-      return viewImage(sandbox, options);
-    },
-
-    searchFiles(options) {
-      return searchFiles(sandbox, options);
-    },
-
-    findFiles(options) {
-      return findFiles(sandbox, options);
-    },
+    ...fileOperations(sandbox),
 
     async runCommand(request) {
       const result = await runSandboxed(sandbox, request);
@@ -117,7 +70,6 @@ export function createWorkspace(options: {
 
 export type CommandOptions = {
   command: string;
-  stdin?: Uint8Array;
   timeoutMs: number;
   signal: AbortSignal;
 };

@@ -20,8 +20,6 @@ export type ChatState = {
   mode: Mode;
   run: { startedAt: number; activity: RunActivity; stopping: boolean } | null;
   request: { callItemId: number; request: UserRequest } | null;
-  /** Counts notices, so each gets its own key. */
-  notices: number;
 };
 
 export type ChatAction =
@@ -31,10 +29,10 @@ export type ChatAction =
   | { type: "ended" }
   | { type: "answered" }
   | { type: "mode"; mode: Mode }
-  | { type: "you"; text: string }
   | { type: "notice"; text: string };
 
-/** A session as it opens: the header and the engine's notices, then a resumed session's last run. */
+/** A session as it opens: the header and the engine's notices, then a resumed session's last run, after how many
+ *  messages came before it. */
 export function openChat(info: SessionInfo): ChatState {
   const empty: ChatState = {
     entries: [{ key: "header", kind: "header" }],
@@ -42,36 +40,21 @@ export function openChat(info: SessionInfo): ChatState {
     mode: info.mode,
     run: null,
     request: null,
-    notices: 0,
   };
   // Shown as a run's notices are, as if they had come before you were listening.
   const opened = info.notices.reduce(withNotice, empty);
-
-  return { ...opened, entries: [...opened.entries, ...historyEntries(info.items)] };
-}
-
-/** The last run, with your message, and how many messages came before it. */
-export function historyEntries(items: ClientItem[]): Entry[] {
-  const lastStart = items.findLastIndex((item) => item.kind === "user");
+  const lastStart = info.items.findLastIndex((item) => item.kind === "user");
 
   if (lastStart === -1) {
-    return [];
+    return opened;
   }
 
-  const earlier = items.slice(0, lastStart).filter((item) => item.kind === "user").length;
-  const titles = new Map<number, string>();
-  const entries: Entry[] = earlier > 0 ? [{ key: "earlier", kind: "earlier", count: earlier }] : [];
+  const earlier = info.items.slice(0, lastStart).filter((item) => item.kind === "user").length;
+  const start = earlier > 0 ? withEntry(opened, { key: "earlier", kind: "earlier", count: earlier }) : opened;
 
-  for (const item of items.slice(lastStart)) {
-    if (item.kind === "tool_call") {
-      titles.set(item.id, item.title);
-    } else {
-      const entry = itemEntry(item, titles.get(item.kind === "tool_output" ? item.callItemId : -1));
-      if (entry) entries.push(entry);
-    }
-  }
-
-  return entries;
+  // Replayed as a run's events are, so each call finds its title the same way. Nothing in history is running.
+  const replay = (state: ChatState, item: ClientItem) => applyEvent(state, { kind: "item", item });
+  return { ...info.items.slice(lastStart).reduce(replay, start), calls: [] };
 }
 
 /** What the transcript shows for a finished item; none for what's only for the model, or an empty list of added tools. */
@@ -115,16 +98,18 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, request: null };
     case "mode":
       return { ...state, mode: action.mode };
-    case "you":
-      return { ...state, entries: [...state.entries, { key: `you:${state.notices}`, kind: "you", text: action.text }], notices: state.notices + 1 };
     case "notice":
       return withNotice(state, action.text);
   }
 }
 
-/** A line for the user, the engine's or the CLI's own, with a key of its own. */
+/** A line for the user, the engine's or the CLI's own. Entries only grow, so their count makes a key of its own. */
 function withNotice(state: ChatState, text: string): ChatState {
-  return { ...state, entries: [...state.entries, { key: `notice:${state.notices}`, kind: "notice", text }], notices: state.notices + 1 };
+  return withEntry(state, { key: `notice:${state.entries.length}`, kind: "notice", text });
+}
+
+function withEntry(state: ChatState, entry: Entry): ChatState {
+  return { ...state, entries: [...state.entries, entry] };
 }
 
 function applyEvent(state: ChatState, event: RunEvent): ChatState {
@@ -151,6 +136,7 @@ function applyEvent(state: ChatState, event: RunEvent): ChatState {
     case "notice":
       return withNotice(state, event.text);
     case "run_result":
-      return { ...state, run: null, calls: [], request: null };
+      // The run's end is "ended", dispatched once run() returns, refused or not.
+      return state;
   }
 }

@@ -41,7 +41,6 @@ export function toTerminal(markdown: string, width: number): string {
         link: (text) => text,
         hr: (line) => paint("gray")(line.replaceAll("-", "─")),
         blockquote: quote,
-        list,
         table,
         tableOptions,
       },
@@ -66,28 +65,6 @@ export function toTerminal(markdown: string, width: number): string {
 /** Styles each line on its own, so a color never runs into the indent of the next. */
 function paint(format: Format): (text: string) => string {
   return (text) => text.split("\n").map((line) => (line === "" ? line : styleText(format, line))).join("\n");
-}
-
-/** Bullets and numbers in cyan. The library marks each of the list's own items with "* "; other lines continue an
- *  item, or are a nested list that has been through here already. */
-function list(body: string, ordered: boolean, _indent: string, start = 1): string {
-  const lines = body.trim().split("\n").filter((line) => line !== "");
-  const last = `${start + lines.filter((line) => line.startsWith("* ")).length - 1}.`;
-  let number = start;
-  let nested = false;
-
-  return lines
-    .map((line) => {
-      if (line.startsWith("* ")) {
-        nested = false;
-        const marker = ordered ? `${number++}.`.padStart(last.length) : "•";
-        return `  ${styleText("cyan", marker)} ${line.slice(2)}`;
-      }
-
-      nested ||= /^\s+(•|\d+\.) /.test(stripStyle(line));
-      return nested ? line : " ".repeat(ordered ? last.length + 3 : 4) + line;
-    })
-    .join("\n");
 }
 
 /** A quote, which arrives indented by two, behind a gray bar. */

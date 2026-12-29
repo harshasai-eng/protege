@@ -15,8 +15,6 @@ describe("checkPermission", () => {
     ["plan", "write", "deny"],
     ["plan", "execute", "allow"],
   ] as const)("%s mode + %s → %s", (mode, effect, expected) => {
-    const decision = checkPermission({ mode, effect });
-
-    expect(decision.kind).toBe(expected);
+    expect(checkPermission(mode, effect)).toBe(expected);
   });
 });

@@ -1,27 +1,16 @@
 import type { Mode } from "../protocol/index.ts";
 
-export function checkPermission(check: PermissionCheck): PermissionDecision {
-  const { mode, effect } = check;
+export type ToolEffect = "read" | "write" | "execute";
 
+/** Whether a tool with this effect runs, waits for the user's approval, or is refused, in this mode. */
+export function checkPermission(mode: Mode, effect: ToolEffect): "allow" | "ask" | "deny" {
   if (mode === "plan" && effect === "write") {
-    return { kind: "deny", reason: "plan_mode" };
+    return "deny";
   }
 
   if (mode === "ask" && effect !== "read") {
-    return { kind: "ask" };
+    return "ask";
   }
 
-  return { kind: "allow" };
+  return "allow";
 }
-
-export type ToolEffect = "read" | "write" | "execute";
-
-type PermissionCheck = {
-  mode: Mode;
-  effect: ToolEffect;
-};
-
-type PermissionDecision =
-  | { kind: "allow" }
-  | { kind: "ask" }
-  | { kind: "deny"; reason: "plan_mode" };

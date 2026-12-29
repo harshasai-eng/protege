@@ -13,17 +13,16 @@ const { python, ripgrep } = runtimePaths(paths.runtime);
 describe.runIf(existsSync(paths.runtime))(
   "installed runtime",
   () => {
+    let root: string;
     let workspace: Workspace;
 
     beforeEach(async () => {
-      const workspaceId = await realpath(
-        await mkdtemp(join(tmpdir(), "protege-installed-")),
-      );
-      workspace = createWorkspace({ workspaceId, paths, access: "read_only" });
+      root = await realpath(await mkdtemp(join(tmpdir(), "protege-installed-")));
+      workspace = createWorkspace({ workspaceId: root, paths, access: "read_only" });
     });
 
     afterEach(async () => {
-      await rm(workspace.id, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     });
 
     test("runs managed Python and Pillow", async () => {
@@ -37,7 +36,7 @@ describe.runIf(existsSync(paths.runtime))(
     }, 10000);
 
     test("uses managed ripgrep to search workspace files", async () => {
-      await writeFile(join(workspace.id, "report.txt"), "invoice");
+      await writeFile(join(root, "report.txt"), "invoice");
       const result = await workspace.runCommand({
         command: "command -v rg && rg invoice report.txt",
         timeoutMs: 5000,

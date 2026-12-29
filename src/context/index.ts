@@ -54,6 +54,9 @@ async function compact(request: ModelRequest, callModel: CallModelForRun, estima
   };
 }
 
+/** No tokenizer, so a rough estimate: English runs about four characters per token, code and JSON a bit fewer. */
+const CHARS_PER_TOKEN = 4;
+
 /** A flat guess for an image, whose tokens depend on its pixels, not its bytes. */
 const IMAGE_TOKENS = 1_500;
 
@@ -202,7 +205,7 @@ export const MAX_ADDED_TOOLS_CHARS = 50_000;
  *  "error" tells the model to narrow the request. */
 export function capToolOutput(output: string, callItemId: number, overflow: "artifact" | "error"): CappedToolOutput {
   if (output.length <= MAX_TOOL_OUTPUT_CHARS) {
-    return { output, tokens: estimateTokens(output), cut: false };
+    return { output, cut: false };
   }
 
   // The start shows what ran and the end how it finished; the note says where the rest is.
@@ -212,21 +215,10 @@ export function capToolOutput(output: string, callItemId: number, overflow: "art
       ? `${output.slice(0, half)}\n\n${cutNote(artifactName(callItemId, "txt"))}\n\n${output.slice(-half)}`
       : outputTooLargeText(output.length, MAX_TOOL_OUTPUT_CHARS);
 
-  return { output: text, tokens: estimateTokens(text), cut: true };
+  return { output: text, cut: true };
 }
 
-/** No tokenizer, so a rough estimate: English runs about four characters per token, code and JSON a bit fewer. */
-const CHARS_PER_TOKEN = 4;
-
-function estimateTokens(text: string): number {
-  return Math.ceil(text.length / CHARS_PER_TOKEN);
-}
-
-export type CappedToolOutput = {
-  output: string;
-  tokens: number;
-  cut: boolean;
-};
+export type CappedToolOutput = { output: string; cut: boolean };
 
 /** Session binds cancellation and retry notifications. */
 export type CallModelForRun = (request: ModelRequest) => Promise<ModelResponse>;

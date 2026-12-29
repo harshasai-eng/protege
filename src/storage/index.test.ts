@@ -431,14 +431,9 @@ test("getSession reads a saved session back, and knows when a run was left unfin
     domain: { id: session.domainId, name: "Work" },
     workspaceId: "/workspace",
     kind: "interactive",
-    parent: null,
-    createdAt: expect.any(String),
-    lastActiveAt: expect.any(String),
-    title: "First chat",
     mode: "ask",
     prompt: session.prompt,
     finishedAt: null,
-    outcome: null,
     unfinishedRun: 1,
   });
 
@@ -446,14 +441,22 @@ test("getSession reads a saved session back, and knows when a run was left unfin
   expect(await storage.getSession("s1")).toMatchObject({ unfinishedRun: null });
   expect(await storage.getSession("missing")).toBeNull();
 
-  // A sub-agent's parent call comes back too.
+  // A sub-agent is saved with its parent call.
   await storage.beginRun({
     sessionId: "a1",
     newSession: { ...(await newSession("a1", session.domainId)), kind: "subagent", parent: { sessionId: "s1", callItemId: 7 } },
     message: userMessage("Task"),
   });
-  expect(await storage.getSession("a1")).toMatchObject({ kind: "subagent", parent: { sessionId: "s1", callItemId: 7 } });
+  expect(sessionColumns("a1")).toMatchObject({ kind: "subagent", parent_session_id: "s1", parent_call_item_id: 7 });
 });
+
+/** A session's row straight from the table, for what storage saves but never reads back. */
+function sessionColumns(id: string): Record<string, unknown> | undefined {
+  const db = new DatabaseSync(join(home, "protege.db"), { readOnly: true });
+  const row = db.prepare("SELECT * FROM sessions WHERE session_id = ?").get(id);
+  db.close();
+  return row;
+}
 
 /** Every saved item's ID and kind, straight from the table: the full record, which storage no longer lists. */
 function allItemRows(): { item_id: number; kind: string }[] {
@@ -512,10 +515,11 @@ test("finishSession records the outcome and when, once, and only for a session t
 
   await storage.finishSession("s1", { outcome: "success", note: "Done" });
 
-  expect(await storage.getSession("s1")).toMatchObject({ finishedAt: expect.any(String), outcome: { outcome: "success", note: "Done" } });
+  const outcome = JSON.stringify({ outcome: "success", note: "Done" });
+  expect(sessionColumns("s1")).toMatchObject({ finished_at: expect.any(String), outcome });
   await expect(storage.finishSession("s1", { outcome: "failure", note: null })).rejects.toThrow("isn't open");
   await expect(storage.finishSession("missing", { outcome: "success", note: null })).rejects.toThrow("isn't open");
-  expect((await storage.getSession("s1"))?.outcome).toEqual({ outcome: "success", note: "Done" });
+  expect(sessionColumns("s1")).toMatchObject({ outcome });
 });
 
 test("the database runs in WAL mode, so readers and the writer don't block each other", async () => {
@@ -544,30 +548,30 @@ test("logError appends the time, where, the stack and what the error wraps, priv
   const failure = new Error("Failed query: insert", { cause: new Error("database is locked") });
 
   await logError(home, failure, "run s1");
-  await logError(home, "a plain string");
+  await logError(home, "a plain string", "listener");
 
   const path = join(home, "logs", "error.log");
   const log = await readFile(path, "utf8");
   expect(log).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z run s1\n  Error: Failed query: insert\n      at /);
   expect(log).toContain("  Caused by: Error: database is locked\n");
-  expect(log).toMatch(/Z\n  a plain string\n\n$/);
+  expect(log).toMatch(/Z listener\n  a plain string\n\n$/);
   expect((await stat(path)).mode & 0o777).toBe(0o600);
 });
 
 test("logError writes nothing, and doesn't throw, when the home folder is gone", async () => {
   const gone = join(home, "gone");
 
-  await expect(logError(gone, new Error("x"))).resolves.toBeUndefined();
+  await expect(logError(gone, new Error("x"), "test")).resolves.toBeUndefined();
   expect((await readdir(home)).includes("gone")).toBe(false);
 });
 
 test("past 1 MB the log moves to error.log.1, replacing the older one, and a new log starts", async () => {
   const folder = join(home, "logs");
-  await logError(home, new Error("first"));
+  await logError(home, new Error("first"), "test");
   await writeFile(join(folder, "error.log"), "x".repeat(1_000_001));
   await writeFile(join(folder, "error.log.1"), "oldest");
 
-  await logError(home, new Error("after"));
+  await logError(home, new Error("after"), "test");
 
   expect((await readFile(join(folder, "error.log.1"), "utf8")).length).toBe(1_000_001);
   expect(await readFile(join(folder, "error.log"), "utf8")).toContain("Error: after");

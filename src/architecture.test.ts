@@ -16,7 +16,7 @@ const allowedImports: Record<string, string[]> = {
   prompts: ["protocol"],
   knowledge: ["protocol", "storage", "prompts"],
   context: ["protocol", "storage", "provider", "prompts"],
-  tools: ["protocol", "storage", "prompts", "workspace", "mcp"],
+  tools: ["protocol", "storage", "prompts", "workspace", "mcp", "utils"],
 
   session: [
     "protocol",
@@ -28,6 +28,7 @@ const allowedImports: Record<string, string[]> = {
     "knowledge",
     "tools",
     "prompts",
+    "utils",
   ],
 
   api: ["protocol", "config", "storage", "provider", "workspace", "knowledge", "tools", "session", "mcp", "context"],
