@@ -205,6 +205,23 @@ describe.runIf(canSandbox)("runSandboxed", () => {
     }
   }, 10000);
 
+  // Stopped early in its start, bubblewrap's inner process can be left orphaned in a session of its own, holding the
+  // output. The race can't be staged from inside a command, so this provokes the real one: it hits about one stop in
+  // 25, so 50 attempts catch a regression in most runs, not every one.
+  test.runIf(process.platform === "linux")("a stop early in a command's start always finishes", async () => {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const run = runSandboxed(options, { command: "/bin/sleep 2", timeoutMs: 100, signal: new AbortController().signal });
+      let guard: NodeJS.Timeout | undefined;
+      const stuck = new Promise<"stuck">((resolve) => (guard = setTimeout(() => resolve("stuck"), 6_000)));
+
+      try {
+        expect(await Promise.race([run.then((result) => result.ended), stuck])).toBe("timeout");
+      } finally {
+        clearTimeout(guard);
+      }
+    }
+  }, 120_000);
+
   test("does not execute an already cancelled request", async () => {
     const result = await runSandboxed(options, {
       command: "echo hello",

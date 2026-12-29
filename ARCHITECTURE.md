@@ -146,10 +146,28 @@ the rest as soon as the main process closes would cut short programs still
 cleaning up after a wrapper such as `sh` has gone. `stopGroup` in `utils` does
 this for workspace and for mcp's local servers; only ESRCH and EPERM from a
 signal are ignored, so a platform where `process.kill(-pid)` means something
-else fails loudly. After an abnormal end (a crash, `kill -9`, the terminal
-closing) nothing stops a running command or server: most exit when their stdin
-ends or their next write finds no reader. There is no exit hook, since Node
-runs one only for a crash, not a signal.
+else fails loudly.
+
+On Linux a stop early in a command's start can hit a race in bubblewrap: its
+inner process, the sandbox's PID 1, ties its life to the outer one with
+`--die-with-parent` only at the end of its setup, and as a namespace's PID 1
+it ignores SIGTERM. A SIGTERM that kills the outer one in that window leaves
+the inner one orphaned in a session of its own, which a stop's signals don't
+reach. It runs the command to its end and stays, with the sandbox's two
+`socat` relays, until the machine restarts, holding the command's output all
+along. So once a stopped command's launcher has exited, the output gets 2 more
+seconds to close, and then Protege closes its own ends: a stop always
+finishes, in at most about 4 seconds, as Codex's 2-second drain deadline does
+for the same bubblewrap. What the orphan does stays inside its sandbox, and
+macOS doesn't have the race. Killing it, by the run's HOME, which every
+process of a run inherits, is possible on Linux but left out: a cloud
+deployment's container sandbox has no such race. A test provokes the race 50
+times on Linux, since it can't be staged from inside a command.
+
+After an abnormal end (a crash, `kill -9`, the terminal closing) nothing stops
+a running command or server: most exit when their stdin ends or their next
+write finds no reader. There is no exit hook, since Node runs one only for a
+crash, not a signal.
 
 ## Tools
 

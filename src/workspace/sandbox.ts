@@ -10,6 +10,12 @@ import type { CommandOptions, WorkspaceAccess } from "./index.ts";
 import { OutputBuffer } from "./output-buffer.ts";
 import { runtimePaths } from "./runtime.ts";
 
+/** How long a stopped command's output may stay open once the launcher has exited. On Linux, a stop early in a
+ *  command's start can kill bubblewrap's outer process before its inner one has tied its life to it, a race in
+ *  bubblewrap: the inner one runs on in a session of its own, which a stop's signals don't reach, still holding the
+ *  output. Closing our ends then is what lets the stop finish; the orphan, still sandboxed, is left. */
+const STRAY_OUTPUT_MS = 2_000;
+
 /** The most of a command's output that's kept; past it, the middle is dropped. */
 export const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 const sandboxCli = fileURLToPath(import.meta.resolve("@anthropic-ai/sandbox-runtime/dist/cli.js"));
@@ -117,13 +123,29 @@ function executeSandbox(
 
     let ended: SandboxResult["ended"] = "exited";
     let termination: Promise<void> | undefined;
+    let release: NodeJS.Timeout | undefined;
+
+    /** Once a stopped command's launcher has exited, gives its output a grace to close, then closes our ends. */
+    function releaseOutput() {
+      release ??= setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, STRAY_OUTPUT_MS);
+    }
 
     function stop(reason: "timeout" | "cancelled") {
       if (ended !== "exited" || child.pid === undefined) return;
 
       ended = reason;
       termination = stopGroup(child.pid, closed).catch(reject);
+      // The launcher is gone already: the grace starts once stopGroup has signalled what's left, so it can't cut
+      // that short.
+      if (child.exitCode !== null || child.signalCode !== null) void termination.then(releaseOutput);
     }
+
+    child.once("exit", () => {
+      if (ended !== "exited") releaseOutput();
+    });
 
     const timeout = setTimeout(() => stop("timeout"), request.timeoutMs);
     const onAbort = () => stop("cancelled");
@@ -141,6 +163,7 @@ function executeSandbox(
 
     child.on("close", async (exitCode) => {
       clearTimeout(timeout);
+      clearTimeout(release);
       request.signal.removeEventListener("abort", onAbort);
 
       await termination;
