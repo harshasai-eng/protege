@@ -313,6 +313,18 @@ test("call_agent hands the task to a sub-agent and returns its result, without a
   expect((await runTool(blank, context)).error).toBe("invalid_call");
 });
 
+test("a call_agent task longer than a message may be goes back to the model with why, and no sub-agent starts", async () => {
+  const context = fakeContext({ mode: "auto" });
+  const long = call("call_agent", { description: "Too long", task: "x".repeat(100_001) });
+
+  const result = await runTool(long, context);
+
+  expect(result.error).toBe("invalid_call");
+  expect(result.output).toMatch(/task/);
+  expect(result.output).toMatch(/100000/);
+  expect(context.runSubagent).not.toHaveBeenCalled();
+});
+
 test("search_tools hands the query to the session, in any mode and session kind, without asking first", async () => {
   const result = { output: "Found 1 tool. It's available now.", error: null, image: null };
 

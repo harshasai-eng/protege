@@ -3,6 +3,7 @@ import {
   ApiError,
   type ClientItem,
   type CreateSessionOptions,
+  MAX_MESSAGE_CHARS,
   type Mode,
   type ResumeSessionOptions,
   type RunEndReason,
@@ -59,9 +60,6 @@ import { createWorkspace, type Workspace } from "../workspace/index.ts";
 
 /** Each turn is one model call and the tools it asks for. A run stops with turn_limit after this many. */
 const MAX_TURNS = 50;
-
-/** The longest message a run accepts. It also bounds the message a compaction keeps. */
-const MAX_MESSAGE_CHARS = 100_000;
 
 /** The longest note finish accepts: a sentence or two on how it went, for learning. */
 const MAX_NOTE_CHARS = 2_000;

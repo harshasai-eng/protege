@@ -16,7 +16,7 @@ afterEach(async () => {
   await Promise.all(fixtures.map((fixture) => fixture.close()));
 });
 
-async function fixture(options: { token?: string } = {}): Promise<RemoteTestServer> {
+async function fixture(options: { token?: string; stream?: boolean } = {}): Promise<RemoteTestServer> {
   const started = await startRemoteTestServer(options);
   fixtures.push(started);
   return started;
@@ -48,6 +48,8 @@ test("a remote server's tools join a local one's in the catalog, and its calls c
     ["mcp__notes__wipe", false],
     ["mcp__docs__search", true],
     ["mcp__docs__wait", false],
+    ["mcp__docs__huge", false],
+    ["mcp__docs__chatty", false],
   ]);
   expect(await servers.call("mcp__docs__search", {}, running)).toEqual({ output: "found it", image: null, error: null });
   expect(new Set(docs.authorizations)).toEqual(new Set(["Bearer secret"]));
@@ -112,6 +114,31 @@ test("a call to a server that has forgotten the session says to restart, every t
 
   expect(await servers.call("mcp__docs__search", {}, running)).toEqual(forgotten);
   expect(await servers.call("mcp__docs__search", {}, running)).toEqual(forgotten);
+});
+
+test("a message over 10 MB, whole or streamed, stops the server at once, and every later call says why", async () => {
+  for (const stream of [false, true]) {
+    const docs = await fixture({ stream });
+    const servers = start([remote("docs", docs.url)]);
+    await servers.ready();
+    const stopped = {
+      output: "MCP server docs stopped (it sent a message over 10 MB), so its tools aren't available until Protege restarts.",
+      image: null,
+      error: "failed",
+    };
+
+    expect(await servers.call("mcp__docs__huge", {}, running)).toEqual(stopped);
+    expect(await servers.call("mcp__docs__search", {}, running)).toEqual(stopped);
+  }
+});
+
+test("a streamed answer is counted message by message: many small ones past 10 MB together are fine", async () => {
+  const docs = await fixture({ stream: true });
+  const servers = start([remote("docs", docs.url)]);
+  await servers.ready();
+
+  expect(await servers.call("mcp__docs__chatty", {}, running)).toEqual({ output: "found it", image: null, error: null });
+  expect(await servers.call("mcp__docs__search", {}, running)).toEqual({ output: "found it", image: null, error: null });
 });
 
 test("close ends a call still waiting on a remote server", async () => {

@@ -21,10 +21,11 @@ export type RemoteTestServer = {
   close(): Promise<void>;
 };
 
-/** token: the bearer token it requires; without one, it requires none */
-export async function startRemoteTestServer({ token }: { token?: string } = {}): Promise<RemoteTestServer> {
-  const mcp = new Server({ name: "remote-test-server", version: "1.0.0" }, { capabilities: { tools: {} } });
-  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true });
+/** token: the bearer token it requires; without one, it requires none. stream: answer calls as an SSE stream, not
+ *  one JSON body */
+export async function startRemoteTestServer({ token, stream = false }: { token?: string; stream?: boolean } = {}): Promise<RemoteTestServer> {
+  const mcp = new Server({ name: "remote-test-server", version: "1.0.0" }, { capabilities: { tools: {}, logging: {} } });
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: !stream });
   const authorizations: string[] = [];
   let next: number | null = null;
   let release = () => {};
@@ -34,11 +35,17 @@ export async function startRemoteTestServer({ token }: { token?: string } = {}):
     tools: [
       { name: "search", description: "Search the docs", inputSchema: { type: "object" as const }, annotations: { readOnlyHint: true } },
       { name: "wait", description: "Answer once the server stops", inputSchema: { type: "object" as const } },
+      { name: "huge", description: "Answer with 11 MB of text", inputSchema: { type: "object" as const } },
+      { name: "chatty", description: "Log 1 MB 11 times, then answer", inputSchema: { type: "object" as const } },
     ],
   }));
 
-  mcp.setRequestHandler("tools/call", async (request) => {
+  mcp.setRequestHandler("tools/call", async (request, ctx) => {
+    if (request.params.name === "chatty") {
+      for (let n = 0; n < 11; n++) await ctx.mcpReq.notify({ method: "notifications/message", params: { level: "info", data: "x".repeat(1024 * 1024) } });
+    }
     if (request.params.name === "wait") await released;
+    if (request.params.name === "huge") return { content: [{ type: "text" as const, text: "x".repeat(11 * 1024 * 1024) }] };
     return { content: [{ type: "text" as const, text: "found it" }] };
   });
 

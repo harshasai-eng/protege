@@ -279,7 +279,9 @@ tool the session doesn't offer as `invalid_call`. A client's `setMode` before
 the first run is saved by `beginRun` with the session.
 
 `call_agent` takes a short `description`, shown as the call's title, and a
-`task`. Session starts a sub-agent: a session of kind `subagent`, saved with
+`task`, at most as long as a message (`MAX_MESSAGE_CHARS`, in `protocol`), so
+a longer one goes back to the model as `invalid_call` rather than failing in
+the sub-agent's run. Session starts a sub-agent: a session of kind `subagent`, saved with
 its parent session and tool call, running the same loop with its own history,
 prompt and artifacts. Its only message is the task. The call waits for it to
 end and returns its last assistant text, or which way it stopped, as
@@ -618,8 +620,9 @@ SQL), and after a live compaction session drops older items from memory, so a
 session's memory stays bounded however long it runs. Older items stay saved; a
 client that wants them for scrollback would need a call that lists items
 before a given one. The estimate counts the instructions, tool definitions and
-the text the model reads of each item at four characters a token, plus 1,500
-per image. A compaction records the estimate before it, to compare with the
+the text the model reads of each item at four characters a token, plus 3,000
+per image, about a 2,048-px screenshot on Anthropic, whose largest images cost
+up to 4,784. A compaction records the estimate before it, to compare with the
 tokens the provider reported.
 
 ## Knowledge and tool search
@@ -1233,8 +1236,8 @@ the user under that call, that it stopped and that restarting Protege brings
 it back. It isn't restarted, and its stderr from that stop is shown to no one;
 logging it is the fix if that's ever missed.
 
-A message too big for the SDK's `ReadBuffer` (10 MB without a newline, set
-explicitly) would throw where nothing can catch it, so the transport stops
+A message over `MAX_MESSAGE_BYTES` (10 MB, the SDK's `ReadBuffer` default,
+set explicitly) would throw where nothing can catch it, so the transport stops
 that server instead and says why: once part of a message is lost, the rest of
 the stream can't be trusted. Once a transport has stopped, the SDK fails every
 call at once, so the call in flight and every later one answer that the server
@@ -1256,7 +1259,16 @@ knows this session. Restart Protege to reconnect.", any other status is "it
 answered HTTP 502", never the reply, and anything else is the error's message
 with its cause, since `fetch` keeps the reason in `cause`. A remote server is
 never marked stopped: a failed call leaves it up and the next call tries
-again, since a 502 or a dropped connection may pass.
+again, since a 502 or a dropped connection may pass. The one exception is a
+message over `MAX_MESSAGE_BYTES`, the same limit as a local server's, as Codex,
+Claude Code and pi cap theirs at 8 to 16 MB: the SDK holds a JSON answer or a
+streamed event whole, with no limit of its own. So the transport's `fetch`
+counts each message as its body arrives, every stream's included, the
+long-lived one for notifications too: a blank line ends an event, so the count
+starts again there, and a JSON answer, which has none, is counted whole. Past
+the limit, it closes the transport and marks it stopped ("it sent a message
+over 10 MB"). Closing fails every waiting call at once, where an error in a
+streamed response alone would leave its call waiting for the timeout.
 
 **The catalog.** Once connected, the servers' tools form the engine's catalog,
 fixed until exit (`buildCatalog`). A tool's model name is
@@ -1333,16 +1345,21 @@ time is `timeout`, saying the call may have partly run.
 
 `translateResult` builds what the model sees. Text blocks, and embedded
 resources' text, are joined with blank lines. The first image is kept when its
-first bytes say it is PNG, JPEG or WebP and it is at most 2 MB, with the type
-its bytes give: a provider refuses an image that isn't what its type claims,
+first bytes say it is PNG, JPEG or WebP, it is at most 5 MB of base64 (as
+`view_image`'s are), and its header says it is at most 3,000 px a side, with
+the type its bytes give: a provider refuses an image that isn't what its type claims,
 and the item would be replayed in every later request. GIF is left out, since
 OpenAI refuses animated ones. Every image is mentioned in the output, as
 `[image: image/png]` or why it wasn't shown. Audio, resource links and other
 embedded resources are one-line mentions; `structuredContent` is JSON only
-when there is no content; and a result with nothing says "(no output)". An
-image's size in pixels isn't checked, since a provider refuses one only over
-8000 px a side and servers rarely send one; replacing an image a provider
-refused in later requests is the fuller answer if such refusals appear.
+when there is no content; and a result with nothing says "(no output)". The
+pixel limit is Anthropic's for a request holding more than 20 images, counting
+earlier turns: since every image is replayed, one over it would get every
+later request refused, compaction's too. `view_image` resizes to 2,048 px; an
+MCP image isn't resized, so it's left out only over the provider's own limit,
+or when its size can't be read (a JPEG's is found after its metadata).
+Resizing, as Codex and Claude Code do, can come if large images are often left
+out.
 
 **Later.** Caching tool search's questions on Anthropic, which OpenAI caches on
 its own (the questions are the same for every search in an engine, but the

@@ -24,6 +24,10 @@ export interface Engine {
 
 export type Domain = { name: string };
 
+/** The longest message a run accepts, and so the longest task call_agent hands on: a longer one is refused as
+ *  too_long. It also bounds the message a compaction keeps. */
+export const MAX_MESSAGE_CHARS = 100_000;
+
 /** Whether a name is made of the characters a domain name may use: ASCII letters, digits, spaces, - and _, starting
  *  with a letter or digit. A domain's name is also its knowledge folder's name, so this keeps it a plain folder name on
  *  every filesystem. ASCII, because SQLite ignores case only in ASCII letters while macOS folders ignore it in all. */

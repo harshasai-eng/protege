@@ -2,15 +2,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { ReadBuffer, serializeMessage, type JSONRPCMessage, type Transport } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
 import { stopGroup } from "../utils/index.ts";
-import type { Link } from "./link.ts";
+import { MAX_MESSAGE_BYTES, type Link } from "./link.ts";
 
 /** How much of a server's stderr is kept, and how many of its last lines the user is shown: the end is where a
  *  server usually says why it failed. The first line kept may have lost its start. */
 const STDERR_TAIL_CHARS = 1_000;
 const STDERR_TAIL_LINES = 3;
-
-/** The most of one message the ReadBuffer holds before it throws, as the SDK allows by default. */
-const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
 
 /** A local server. env holds the values of its variables, already looked up; it gets them on top of the SDK's
  *  safe defaults (HOME, LOGNAME, PATH, SHELL, TERM, USER), so nothing else of Protege's reaches it */

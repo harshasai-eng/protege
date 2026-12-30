@@ -125,7 +125,7 @@ test("the estimate counts the prompt and what the model reads, at four character
 
   // 400 + "[]" + 100 + "grep{}" + 200 + 5,001 = 5,709 characters, then one image.
   const estimate = estimateRequestTokens({ ...request(items), prompt: { ...prompt, instructions: "a".repeat(400) } });
-  expect(estimate).toBe(Math.ceil(5_709 / 4) + 1_500);
+  expect(estimate).toBe(Math.ceil(5_709 / 4) + 3_000);
 });
 
 const info = { model: "test-model", tokens: null };

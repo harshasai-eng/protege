@@ -1,5 +1,13 @@
-import { InsufficientScopeError, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError } from "@modelcontextprotocol/client";
-import type { Link } from "./link.ts";
+import {
+  InsufficientScopeError,
+  SdkHttpError,
+  StreamableHTTPClientTransport,
+  UnauthorizedError,
+  type FetchLike,
+} from "@modelcontextprotocol/client";
+import { MAX_MESSAGE_BYTES, type Link } from "./link.ts";
+
+const NEWLINE = 0x0a;
 
 /** A remote server. token's value is sent as its bearer token; env is the variable it came from */
 export type RemoteServerStart = { kind: "remote"; name: string; url: string; token: { env: string; value: string } | null };
@@ -9,12 +17,56 @@ export type RemoteServerStart = { kind: "remote"; name: string; url: string; tok
  *  session isn't ended with a DELETE, and the server lets it lapse */
 export function remoteLink(server: RemoteServerStart): Link {
   const token = server.token;
-  const transport = new StreamableHTTPClientTransport(
-    new URL(server.url),
-    token ? { authProvider: { token: async () => token.value } } : {},
-  );
+  let broken: string | null = null;
 
-  return { transport, failure: (error) => requestFailure(error, transport, token?.env) };
+  // A message over the limit stops the server, as a local one's does: closing fails every call waiting on it at
+  // once, where an error in a streamed response alone would leave its call waiting for the timeout.
+  const capped = cappedFetch(() => {
+    broken ??= `it sent a message over ${MAX_MESSAGE_BYTES / 1024 / 1024} MB`;
+    void transport.close();
+  });
+  const transport = new StreamableHTTPClientTransport(new URL(server.url), {
+    fetch: capped,
+    ...(token ? { authProvider: { token: async () => token.value } } : {}),
+  });
+
+  return {
+    transport,
+    failure: (error) => broken ?? requestFailure(error, transport, token?.env),
+    stoppedReason: () => (broken ? `stopped (${broken})` : null),
+  };
+}
+
+/** fetch, with each message in a body counted, as pi and Codex count theirs: past MAX_MESSAGE_BYTES, onOver is
+ *  called and the body fails. A blank line ends an event in a stream, so the count starts again there; a JSON
+ *  answer has none and is counted whole. Events ending in \r\n\r\n are counted together, a rare server's loss.
+ *  Anything but a success passes as it came, for the SDK's own checks. */
+function cappedFetch(onOver: () => void): FetchLike {
+  return async (url, init) => {
+    const response = await fetch(url, init);
+    if (!response.ok || !response.body) return response;
+
+    let bytes = 0;
+    let last = 0;
+    const body = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          for (let index = 0; index < chunk.length; index++) {
+            const byte = chunk[index]!;
+            bytes = byte === NEWLINE && last === NEWLINE ? 0 : bytes + 1;
+            last = byte;
+            if (bytes > MAX_MESSAGE_BYTES) {
+              onOver();
+              controller.error(new Error("Message over the limit"));
+              return;
+            }
+          }
+          controller.enqueue(chunk);
+        },
+      }),
+    );
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+  };
 }
 
 /** Why a request failed, in plain words. Never the server's reply, which may be a whole page */

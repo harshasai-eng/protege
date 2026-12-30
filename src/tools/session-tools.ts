@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { declinedText, planApprovedText, SKIPPED_ANSWER } from "../prompts/index.ts";
+import { MAX_MESSAGE_CHARS } from "../protocol/index.ts";
 import { defineTool, type Tool } from "./define.ts";
 
 const readArtifact = defineTool({
@@ -105,7 +106,8 @@ const callAgent = defineTool({
   overflow: "artifact",
   schema: z.strictObject({
     description: z.string().min(1).describe('3 to 5 words the user sees, such as "Find the config loader"'),
-    task: z.string().trim().min(1).describe("The complete task, with the context it needs and the reply you want"),
+    // As long as a message may be: the sub-agent's run takes the task as its message.
+    task: z.string().trim().min(1).max(MAX_MESSAGE_CHARS).describe("The complete task, with the context it needs and the reply you want"),
   }),
   title: (args) => args.description,
   async run(args, context) {

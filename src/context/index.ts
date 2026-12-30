@@ -58,8 +58,9 @@ async function compact(request: ModelRequest, callModel: CallModelForRun, estima
 /** No tokenizer, so a rough estimate: English runs about four characters per token, code and JSON a bit fewer. */
 const CHARS_PER_TOKEN = 4;
 
-/** A flat guess for an image, whose tokens depend on its pixels, not its bytes. */
-const IMAGE_TOKENS = 1_500;
+/** A flat guess for an image, whose tokens depend on its pixels, not its bytes: about a 2,048-px screenshot on
+ *  Anthropic, a middle between its smaller images and its largest, which cost up to 4,784. */
+const IMAGE_TOKENS = 3_000;
 
 /** Roughly what the request costs in tokens: instructions, tool definitions and what the model reads of each item. */
 export function estimateRequestTokens(request: ModelRequest): number {
