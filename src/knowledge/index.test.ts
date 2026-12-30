@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { knowledgeQuestion, knowledgeText } from "../prompts/index.ts";
+import { MAX_KNOWLEDGE_CHARS } from "../context/index.ts";
 import { createKnowledge, MAX_DESCRIPTION_CHARS, MAX_PAGE_CHARS, parsePage, readPages, type ClassifyForRun } from "./index.ts";
 
 let home: string;
@@ -161,6 +162,28 @@ describe("a search", () => {
     const classify = answering({ "Topic a": 0.8, "Topic b": 0.8, "Topic c": 0.8, "Topic d": 0.8, "Topic e": 0.9, "Topic f": 0.8, "Topic g": 0.8 });
 
     expect((await search(classify))?.metadata.pages).toEqual(["e", "a", "b", "c", "d"]);
+  });
+
+  test("keeps within Protege's limit by construction: 5 of the largest pages, with the longest ids, fit", async () => {
+    const ids = ["a", "b", "c", "d", "e"].map((letter) => letter.repeat(200));
+    for (const id of ids) await write(`${id}.md`, page(`Topic ${id}`, "x".repeat(MAX_PAGE_CHARS)));
+    const classify = vi.fn<ClassifyForRun>(async ({ questions }) => questions.map(() => 1));
+
+    const item = await search(classify);
+
+    expect(item?.metadata.pages).toHaveLength(5);
+    expect(item?.content.text.length).toBeLessThanOrEqual(MAX_KNOWLEDGE_CHARS);
+  });
+
+  test("asks about at most the first 400 pages, by id, which is all classify takes", async () => {
+    const ids = Array.from({ length: 401 }, (_, n) => `p${String(n).padStart(3, "0")}`);
+    for (const id of ids) await write(`${id}.md`, page(`Topic ${id}`, `Lesson ${id}.`));
+    const classify = answering({ "Topic p399": 0.9, "Topic p400": 0.9 });
+
+    const item = await search(classify);
+
+    expect(classify.mock.calls[0]?.[0].questions).toHaveLength(400);
+    expect(item?.metadata.pages).toEqual(["p399"]);
   });
 
   test("adds nothing when no page is likely needed", async () => {

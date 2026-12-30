@@ -183,13 +183,14 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
     const server = (name: string, behavior: string, env: string[] = []) =>
       [`  ${name}:`, `    command: '${process.execPath}'`, `    args: ['${fixture}', ${behavior}]`, `    env: [${env.join(", ")}]`];
 
-    async function engineWith(settings: string[]): Promise<Engine> {
+    async function engineWith(settings: string[], more: string[] = []): Promise<Engine> {
       const ready = await readyPaths();
       const yaml = [
         ...settings,
         "mcp_servers:",
         ...server("notes", "tools", ["PID_FILE"]),
         ...server("large", "large"),
+        ...more,
         ...server("github", "tools", ["PROTEGE_TEST_TOKEN"]),
         ...server("broken", "fail"),
         "  wrong:",
@@ -232,7 +233,26 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
       }).toBe(false);
     });
 
-    test("with tool search on, every tool is available, so none is left out", async () => {
+    test("with tool search on, the first 400 tools are available, with a notice for the rest by server", async () => {
+      vi.stubEnv("PID_FILE", join(folder, "notes.pid"));
+      vi.stubEnv("PROTEGE_TEST_TOKEN", "token");
+      // large's 3 are too large, and notes has 3, so many's last 3 and all of github's 3 are past the first 400.
+      const withServers = await engineWith(["tool_search: on"], server("many", "many"));
+
+      try {
+        await withServers.createDomain("Notes");
+        const session = await withServers.createSession({ domain: "Notes", workspaceId: folder, kind: "interactive" });
+
+        expect(session.info.notices.slice(-2)).toEqual([
+          "3 MCP tools are too large for tool search and aren't available: large (3).",
+          "Tool search covers the first 400 MCP tools, so 6 aren't available: many (3), github (3).",
+        ]);
+      } finally {
+        await withServers.disconnect();
+      }
+    });
+
+    test("with tool search on, a tool too large for 5 like it to fit a search's result is left out, with a notice", async () => {
       vi.stubEnv("PID_FILE", join(folder, "notes.pid"));
       vi.stubEnv("PROTEGE_TEST_TOKEN", "token");
       const withServers = await engineWith(["tool_search: on"]);
@@ -241,7 +261,12 @@ describe.runIf(existsSync(installedRuntime))("a ready engine", () => {
         await withServers.createDomain("Notes");
         const session = await withServers.createSession({ domain: "Notes", workspaceId: folder, kind: "interactive" });
 
-        expect(session.info.notices).toEqual([expect.stringMatching(/^MCP server wrong/), expect.stringMatching(/^MCP server broken/)]);
+        // Each of large's is 20,000 characters: 5 would be twice the 50,000 a search's result may add.
+        expect(session.info.notices).toEqual([
+          expect.stringMatching(/^MCP server wrong/),
+          expect.stringMatching(/^MCP server broken/),
+          "3 MCP tools are too large for tool search and aren't available: large (3).",
+        ]);
       } finally {
         await withServers.disconnect();
       }

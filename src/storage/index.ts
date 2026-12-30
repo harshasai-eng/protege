@@ -12,6 +12,8 @@ import { translateBusy } from "./busy.ts";
 import { domains, holds, items, runs, sessions } from "./schema.ts";
 
 const DATABASE_FILE = "protege.db";
+/** How long a connection waits for another's write lock before failing with busy. */
+const BUSY_TIMEOUT_MS = 5_000;
 
 /** The SQL that drizzle-kit generated from schema.ts, one folder per migration. */
 const MIGRATIONS_FOLDER = join(import.meta.dirname, "migrations");
@@ -93,8 +95,7 @@ export async function checkDatabase(home: string): Promise<string | null> {
  *  Fails with the problem line, changing nothing, if a newer Protege made it */
 export async function prepareDatabase(home: string): Promise<void> {
   const path = join(home, DATABASE_FILE);
-  // timeout: wait up to 5 s for another connection's write lock instead of failing at once.
-  const db = new DatabaseSync(path, { timeout: 5000 });
+  const db = new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
 
   try {
     const { applied, known } = countMigrations(db);
@@ -154,8 +155,7 @@ export async function openStorage(home: string): Promise<Storage> {
     throw new Error(`No database at ${path}`);
   }
 
-  // timeout: wait up to 5 s for another connection's write lock instead of failing at once.
-  const db = new DatabaseSync(path, { enableForeignKeyConstraints: true, timeout: 5000 });
+  const db = new DatabaseSync(path, { enableForeignKeyConstraints: true, timeout: BUSY_TIMEOUT_MS });
   return new SqliteStorage(db, home);
 }
 
@@ -332,11 +332,11 @@ export type ItemBody =
   | { kind: "tool_output"; callItemId: number; content: { output: string; artifact?: { name: string; mediaType: string }; image?: Image }; metadata: { error: ToolError } | null }
   | { kind: "stopped"; content: { text: string }; metadata: { endReason: RunStopReason } }
   | { kind: "compaction"; content: { summary: string }; metadata: { keep: number[]; responseInfo: ModelResponseInfo; estimateBefore: number } }
-  | { kind: "reminder"; content: { text: string }; metadata: { mode: Mode } }
+  /** metadata: everything the model has been told as of this reminder; the text says only what changed */
+  | { kind: "reminder"; content: { text: string }; metadata: { mode: Mode; mcpServers: string[] } }
   /** pages: the ids of the knowledge pages the text came from */
   | { kind: "knowledge"; content: { text: string }; metadata: { summary: string; pages: string[] } }
-  /** summary: the task summary the tool search used; null for tools added without one, such as a sub-agent's */
-  | { kind: "added_tools"; content: { tools: ToolDefinition[] }; metadata: { summary: string | null } }
+  | { kind: "added_tools"; content: { tools: ToolDefinition[] }; metadata: null }
   /** A provider item Protege doesn't read, kept only to replay to the API that made it */
   | { kind: "other"; content: null; metadata: ResponseMetadata };
 

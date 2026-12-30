@@ -50,9 +50,9 @@ const ConfigSchema = z.strictObject({
   provider: z.enum(["openai", "anthropic"]).default("openai"),
   /** on: a run starts by finding what Protege has learned that the task needs */
   knowledge: z.enum(["off", "on"]).default("off"),
-  /** on: a run starts by searching for the tools the task needs */
+  /** on: the model finds the MCP tools a task needs with search_tools, rather than being offered the first that fit */
   tool_search: z.enum(["off", "on"]).default("off"),
-  /** How Protege answers the yes/no questions knowledge asks (and tool search will): with the provider's cheapest
+  /** How Protege answers the yes/no questions knowledge and tool search ask: with the provider's cheapest
    *  model, or OpenAI's Decisions API, which needs provider openai */
   classifier: z.enum(["model", "decisions"]).default("model"),
   /** Checked one server at a time by readMcpServers, so a mistake leaves out only that server */
@@ -207,7 +207,7 @@ export async function prepareApiKeyFile(home: string): Promise<void> {
 const CONFIG_TEMPLATE = `# Protege settings. Restart protege after changing them.
 provider: openai   # openai or anthropic: which model provider Protege uses
 knowledge: off     # off or on: use what Protege has learned about the task
-tool_search: off   # off or on: search for the tools the task needs
+tool_search: off   # off or on: the model searches for the MCP tools it needs
 classifier: model  # model or decisions (openai only): how Protege answers yes/no questions
 `;
 

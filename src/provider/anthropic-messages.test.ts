@@ -38,9 +38,9 @@ const toolUse = { type: "tool_use", id: "toolu_1", name: "grep", input: {} };
 const said = { type: "text", text: "Found it.", citations: null };
 
 const user = (itemId: number, text: string) => item(itemId, { kind: "user", content: { text }, metadata: null });
-const reminder = (itemId: number, text = "You're in Ask mode.") => item(itemId, { kind: "reminder", content: { text }, metadata: { mode: "ask" } });
+const reminder = (itemId: number, text = "You're in Ask mode.") => item(itemId, { kind: "reminder", content: { text }, metadata: { mode: "ask", mcpServers: [] } });
 const knowledge = (itemId: number) => item(itemId, { kind: "knowledge", content: { text: "Check the feed date." }, metadata: { summary: "s", pages: ["bank"] } });
-const added = (itemId: number) => item(itemId, { kind: "added_tools", content: { tools: [grep] }, metadata: { summary: "s" } });
+const added = (itemId: number) => item(itemId, { kind: "added_tools", content: { tools: [grep] }, metadata: null });
 const stopped = (itemId: number) => item(itemId, { kind: "stopped", content: { text: "The user stopped this run." }, metadata: { endReason: "cancelled" } });
 const reasoning = (itemId: number) => item(itemId, { kind: "reasoning", content: null, metadata: null }, native(thinking));
 const call = (itemId: number) => item(itemId, { kind: "tool_call", content: { name: "grep", arguments: "{}" }, metadata: { title: "Search", responseInfo: null } }, native(toolUse));
@@ -170,7 +170,7 @@ describe("the request", () => {
         user(1, "Look"),
         call(2),
         item(3, { kind: "tool_output", callItemId: 2, content: { output: "", image }, metadata: null }),
-        item(4, { kind: "added_tools", content: { tools: [] }, metadata: { summary: null } }),
+        item(4, { kind: "added_tools", content: { tools: [] }, metadata: null }),
       ]),
     );
 
@@ -467,10 +467,34 @@ test.skipIf(!apiKey)("smoke: a tool added in a system message beside a note, wit
       prompt: { ...smokePrompt, tools: [] },
       items: [
         user(1, "Look up Paris with the lookup tool."),
-        item(2, { kind: "added_tools", content: { tools: [lookup] }, metadata: { summary: "Paris" } }),
+        item(2, { kind: "added_tools", content: { tools: [lookup] }, metadata: null }),
         reminder(3),
       ],
       cacheKey: "smoke-added",
+    },
+    signal,
+  );
+
+  expect(reply.items.some((answer) => answer.kind === "tool_call" && answer.content.name === "lookup_city")).toBe(true);
+});
+
+test.skipIf(!apiKey)("smoke: a tool a search found, added after the search's output, can be called", { timeout: 300_000 }, async () => {
+  const attempt = createAnthropicAttempt(apiKey ?? "");
+  const { signal } = new AbortController();
+  const lookup: ToolDefinition = { name: "lookup_city", description: "Facts about a city, by name", parameters: { type: "object", properties: { name: { type: "string" } } }, strict: false };
+
+  // As session saves a search: the call, its output, then the tools it found before the next model call.
+  const reply = await attempt(
+    {
+      prompt: smokePrompt,
+      items: [
+        user(1, "Look up Paris. Search for a tool that can."),
+        reminder(2),
+        item(3, { kind: "tool_call", content: { name: "search_tools", arguments: '{"query":"look up a city"}' }, metadata: { title: "Search for tools", responseInfo: null } }),
+        item(4, { kind: "tool_output", callItemId: 3, content: { output: "Found 1 tool. It's available now." }, metadata: null }),
+        item(5, { kind: "added_tools", content: { tools: [lookup] }, metadata: null }),
+      ],
+      cacheKey: "smoke-searched",
     },
     signal,
   );

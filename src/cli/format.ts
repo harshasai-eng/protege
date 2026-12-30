@@ -102,7 +102,6 @@ export function modeColor(mode: Mode): "yellow" | "cyan" | undefined {
 export const ACTIVITY_WORDS: Record<RunActivity, string> = {
   working: "Working…",
   learning: "Learning…",
-  searching: "Searching…",
   compacting: "Compacting…",
   retrying: "Retrying…",
 };

@@ -13,16 +13,17 @@ import {
 } from "../config/index.ts";
 import { countToolsWithinLimit } from "../context/index.ts";
 import { createKnowledge } from "../knowledge/index.ts";
-import { startServers, type McpServerStart, type McpTool } from "../mcp/index.ts";
+import { startServers, type McpServerStart } from "../mcp/index.ts";
 import { ApiError, isDomainName, type Engine, type Session } from "../protocol/index.ts";
 import { createProvider } from "../provider/index.ts";
 import { createLiveSession, resumeLiveSession, type SessionDependencies } from "../session/index.ts";
-import { checkDatabase, checkHome, openStorage, prepareDatabase, prepareHome } from "../storage/index.ts";
-import { createTools, mcpTools } from "../tools/index.ts";
+import { checkDatabase, checkHome, openStorage, prepareDatabase, prepareHome, type ToolDefinition } from "../storage/index.ts";
+import { createTools, MAX_TOOLS_ASKED, MAX_TOOLS_FOUND, mcpTools } from "../tools/index.ts";
 import { checkRuntime, checkSandbox, localWorkspaceId } from "../workspace/index.ts";
 
 export * from "../protocol/index.ts";
 
+/** Short enough to read in a session list and to keep as a folder name. */
 const MAX_DOMAIN_NAME_CHARS = 50;
 
 /** Reports not_ready with guidance. Never installs software or migrates data.
@@ -60,10 +61,18 @@ export async function createEngine(paths: ProtegePaths = installPaths()): Promis
   // Built once the servers have started or failed, and shared by every session this engine starts. Never
   // rejects: ready() doesn't, and the rest works only on what it gave.
   const ready: Promise<SessionDependencies> = servers.ready().then(({ catalog, problems }) => {
-    const all = mcpTools(catalog, servers.call);
-    // With tool search off, the model is offered every one, so only the first that fit are available.
-    const count = config.tool_search === "on" ? all.length : countToolsWithinLimit(all.map((tool) => tool.definition));
-    const leftOut = leftOutNotice(catalog.slice(count));
+    const searching = config.tool_search === "on";
+    const all = mcpTools(catalog, servers.call).map((tool, index) => ({ tool, server: catalog[index]!.server }));
+    // With tool search on, a tool too large for a search's result to always fit is left out, and of the rest only
+    // the first a search asks about are available. With it off, the model is offered every one, so only the first
+    // that fit together are. The notices name the rest.
+    const tooLarge = searching ? all.filter(({ tool }) => !fitsSearch(tool.definition)) : [];
+    const candidates = all.filter((one) => !tooLarge.includes(one));
+    const count = searching
+      ? Math.min(candidates.length, MAX_TOOLS_ASKED)
+      : countToolsWithinLimit(candidates.map(({ tool }) => tool.definition));
+    const available = candidates.slice(0, count);
+    const leftOut = [tooLargeNotice(tooLarge), leftOutNotice(candidates.slice(count), searching)].filter((notice) => notice !== null);
 
     return {
       paths,
@@ -71,9 +80,10 @@ export async function createEngine(paths: ProtegePaths = installPaths()): Promis
       storage,
       provider,
       knowledge: createKnowledge(paths.home),
-      tools: createTools(all.slice(0, count)),
+      tools: createTools(available.map(({ tool }) => tool)),
       config,
-      notices: [...config.mcpProblems, ...envProblems, ...problems, ...(leftOut ? [leftOut] : [])],
+      mcpServers: searching ? [...new Set(available.map(({ server }) => server))] : [],
+      notices: [...config.mcpProblems, ...envProblems, ...problems, ...leftOut],
     };
   });
 
@@ -169,19 +179,45 @@ function serverStart(server: McpServerConfig, values: Record<string, string>): M
   }
 }
 
-/** For the user: how many tools didn't fit, by server in config order, or none when all did. */
-function leftOutNotice(leftOut: McpTool[]): string | null {
+/** Whether as many tools like this one as a search finds fit Protege's limit for added tools together, so whatever a
+ *  search returns does. */
+function fitsSearch(definition: ToolDefinition): boolean {
+  return countToolsWithinLimit(Array(MAX_TOOLS_FOUND).fill(definition)) === MAX_TOOLS_FOUND;
+}
+
+/** For the user: how many tools are too large for tool search, by server, or none. */
+function tooLargeNotice(tooLarge: { server: string }[]): string | null {
+  if (tooLarge.length === 0) {
+    return null;
+  }
+
+  return tooLarge.length === 1
+    ? `1 MCP tool is too large for tool search and isn't available: ${byServer(tooLarge)}.`
+    : `${tooLarge.length} MCP tools are too large for tool search and aren't available: ${byServer(tooLarge)}.`;
+}
+
+/** For the user: how many tools aren't available, by server in config order, or none when all are. With tool search,
+ *  they're past what one search asks about; without, past what fits. */
+function leftOutNotice(leftOut: { server: string }[], searching: boolean): string | null {
   if (leftOut.length === 0) {
     return null;
   }
 
-  const counts = new Map<string, number>();
-  for (const tool of leftOut) counts.set(tool.server, (counts.get(tool.server) ?? 0) + 1);
-  const servers = [...counts].map(([server, count]) => `${server} (${count})`).join(", ");
+  const servers = byServer(leftOut);
+  if (searching) {
+    return `Tool search covers the first ${MAX_TOOLS_ASKED} MCP tools, so ${leftOut.length === 1 ? "1 isn't" : `${leftOut.length} aren't`} available: ${servers}.`;
+  }
 
   return leftOut.length === 1
     ? `1 MCP tool didn't fit and isn't available: ${servers}.`
     : `${leftOut.length} MCP tools didn't fit and aren't available: ${servers}.`;
+}
+
+/** How many tools each server has here, in config order, as "github (10), notes (2)". */
+function byServer(tools: { server: string }[]): string {
+  const counts = new Map<string, number>();
+  for (const { server } of tools) counts.set(server, (counts.get(server) ?? 0) + 1);
+  return [...counts].map(([server, count]) => `${server} (${count})`).join(", ");
 }
 
 /** Prepares the home, the key file, the config and the database, each kept if it's there, then says what's left.

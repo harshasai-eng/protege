@@ -63,7 +63,7 @@ describe("the request", () => {
     const body = buildRequestBody(
       request([
         item(1, { kind: "user", content: { text: "Look" }, metadata: null }),
-        item(2, { kind: "reminder", content: { text: "You're in Ask mode." }, metadata: { mode: "ask" } }),
+        item(2, { kind: "reminder", content: { text: "You're in Ask mode." }, metadata: { mode: "ask", mcpServers: [] } }),
         item(3, { kind: "reasoning", content: null, metadata: null }, native(nativeReasoning)),
         item(4, call, native(nativeCall)),
         item(5, { kind: "tool_output", callItemId: 4, content: { output: "logo.png", image }, metadata: null }),
@@ -101,7 +101,7 @@ describe("the request", () => {
   });
 
   test("tools a search added go where they were added, leaving tools as it was; a search that added none sends nothing", () => {
-    const added = (tools: SessionPrompt["tools"]) => item(3, { kind: "added_tools", content: { tools }, metadata: { summary: "Close March" } });
+    const added = (tools: SessionPrompt["tools"]) => item(3, { kind: "added_tools", content: { tools }, metadata: null });
     const ledger = { name: "post_entry", description: "Post a journal entry", parameters: { type: "object", properties: {}, required: [], additionalProperties: false } };
     const user = item(1, { kind: "user", content: { text: "Close March" }, metadata: null });
     const knowledge = item(2, { kind: "knowledge", content: { text: "No lessons from past sessions yet" }, metadata: { summary: "Close March", pages: ["bank"] } });
@@ -121,7 +121,7 @@ describe("the request", () => {
   test("a tool that turns strict off, as MCP tools do, is sent with strict off", () => {
     const tool = { name: "mcp__notes__search", description: "Search the notes", parameters: { type: "object" }, strict: false };
     const body = buildRequestBody(
-      request([item(1, { kind: "added_tools", content: { tools: [tool] }, metadata: { summary: null } })]),
+      request([item(1, { kind: "added_tools", content: { tools: [tool] }, metadata: null })]),
     );
 
     expect(body.input).toEqual([{ type: "additional_tools", role: "developer", tools: [{ type: "function", ...tool }] }]);
@@ -141,7 +141,7 @@ describe("the request", () => {
         said(3, "Checking."),
         item(4, { ...call, content: { name: "grep", arguments: '{"q":"a"}' } }, anthropic({ type: "tool_use", id: "toolu_1", name: "grep", input: { q: "a" } })),
         output(5, 4),
-        item(6, { kind: "reminder", content: { text: "You're in Ask mode." }, metadata: { mode: "ask" } }),
+        item(6, { kind: "reminder", content: { text: "You're in Ask mode." }, metadata: { mode: "ask", mcpServers: [] } }),
         // One with nothing this API can read.
         thought(7),
         said(8, ""),
@@ -446,9 +446,34 @@ test.skipIf(!apiKey)("smoke: a tool added partway through the conversation can b
       prompt: smokePrompt,
       items: [
         item(1, { kind: "user", content: { text: "What's the weather in Paris? Use the tool." }, metadata: null }),
-        item(2, { kind: "added_tools", content: { tools: [weather] }, metadata: { summary: "Weather in Paris" } }),
+        item(2, { kind: "added_tools", content: { tools: [weather] }, metadata: null }),
       ],
       cacheKey: "smoke-added",
+    },
+    signal,
+  );
+
+  expect(reply.items.some((answer) => answer.kind === "tool_call" && answer.content.name === "get_weather")).toBe(true);
+});
+
+test.skipIf(!apiKey)("smoke: a tool a search found, added after the search's output, can be called", { timeout: 300_000 }, async () => {
+  const attempt = createOpenAIAttempt(apiKey ?? "");
+  const { signal } = new AbortController();
+  const search = { name: "search_tools", description: "Finds tools for a task", parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false } };
+  const smokePrompt = { protegeVersion: "smoke", instructions: "Use tools when they help.", tools: [search] };
+  const weather = { name: "get_weather", description: "Today's weather in a city", parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"], additionalProperties: false } };
+
+  // As session saves a search: the call, its output, then the tools it found before the next model call.
+  const reply = await attempt(
+    {
+      prompt: smokePrompt,
+      items: [
+        item(1, { kind: "user", content: { text: "What's the weather in Paris? Search for a tool that can tell." }, metadata: null }),
+        item(2, { kind: "tool_call", content: { name: "search_tools", arguments: '{"query":"weather in a city"}' }, metadata: { title: "Search for tools", responseInfo: null } }),
+        item(3, { kind: "tool_output", callItemId: 2, content: { output: "Found 1 tool. It's available now." }, metadata: null }),
+        item(4, { kind: "added_tools", content: { tools: [weather] }, metadata: null }),
+      ],
+      cacheKey: "smoke-searched",
     },
     signal,
   );

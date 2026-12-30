@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import type { Mode, UserAnswer } from "../protocol/index.ts";
 import type { SessionKind } from "../storage/index.ts";
 import { MAX_OUTPUT_BYTES, type Workspace } from "../workspace/index.ts";
-import { createTools, listBuiltInTools, type ToolCall, type ToolContext } from "./index.ts";
+import { createTools, listBuiltInTools, searchTools, type ToolCall, type ToolContext } from "./index.ts";
 
 const { run: runTool, title: buildToolTitle } = createTools();
 
@@ -39,6 +39,7 @@ function fakeContext(
     setMode: vi.fn(),
     readArtifact: vi.fn(),
     runSubagent: vi.fn(),
+    searchTools: vi.fn(),
     logError: vi.fn(),
   };
 }
@@ -310,6 +311,65 @@ test("call_agent hands the task to a sub-agent and returns its result, without a
 
   const blank = call("call_agent", { description: "Nothing", task: "  " });
   expect((await runTool(blank, context)).error).toBe("invalid_call");
+});
+
+test("search_tools hands the query to the session, in any mode and session kind, without asking first", async () => {
+  const result = { output: "Found 1 tool. It's available now.", error: null, image: null };
+
+  for (const kind of ["interactive", "worker", "subagent"] as const) {
+    const context = fakeContext({ kind, mode: "ask" });
+    vi.mocked(context.searchTools).mockResolvedValue(result);
+
+    expect(await runTool(call("search_tools", { query: "unpaid invoices" }), context)).toEqual(result);
+    expect(context.searchTools).toHaveBeenCalledWith("unpaid invoices");
+    expect(context.ask).not.toHaveBeenCalled();
+  }
+
+  expect((await runTool(call("search_tools", { query: " " }), fakeContext())).error).toBe("invalid_call");
+});
+
+const tool = (name: string, description = `${name} things`) => ({ name, description, parameters: {} });
+
+test("tool search asks about every tool and keeps the new ones at or above the cutoff, best first", async () => {
+  const tools = ["crm_find", "crm_add", "notes_search", "mail_send"].map((name) => tool(name));
+  const classify = vi.fn(async () => [0.6, 0.9, 0.49, 0.95]);
+
+  const found = await searchTools({ query: "find a customer", tools, toolsInView: ["mail_send"], classify });
+
+  // Asked about mail_send too, though it's in view: judged next to the rest, then dropped.
+  expect(classify).toHaveBeenCalledWith({
+    context: "find a customer",
+    questions: tools.map((one) => `Does the task need this tool? ${one.name}: ${one.description}`),
+  });
+  expect(found.map((one) => one.name)).toEqual(["crm_add", "crm_find"]);
+});
+
+test("tool search finds at most 5 tools, the most likely", async () => {
+  const tools = ["a", "b", "c", "d", "e", "f", "g"].map((name) => tool(name));
+  const classify = vi.fn(async () => [0.6, 0.7, 0.8, 0.9, 0.95, 0.5, 0.99]);
+
+  const found = await searchTools({ query: "q", tools, toolsInView: [], classify });
+
+  expect(found.map((one) => one.name)).toEqual(["g", "e", "d", "c", "b"]);
+});
+
+test("tool search asks with at most 1,024 characters of a description, and ties keep the engine's order", async () => {
+  const tools = [tool("long", "d".repeat(2_000)), tool("short")];
+  const classify = vi.fn(async (_request: { context: string; questions: string[] }) => [0.7, 0.7]);
+
+  const found = await searchTools({ query: "q", tools, toolsInView: [], classify });
+
+  expect(classify.mock.calls[0]?.[0].questions[0]).toBe(`Does the task need this tool? long: ${"d".repeat(1_024)}`);
+  expect(found.map((one) => one.name)).toEqual(["long", "short"]);
+});
+
+test("tool search asks about at most the first 400 tools, which is all classify takes", async () => {
+  const tools = Array.from({ length: 401 }, (_, n) => tool(`t${n}`));
+  const classify = vi.fn(async ({ questions }: { context: string; questions: string[] }) => questions.map(() => 0));
+
+  await searchTools({ query: "q", tools, toolsInView: [], classify });
+
+  expect(classify.mock.calls[0]?.[0].questions).toHaveLength(400);
 });
 
 test("ask_user asks, and gives the model each question with its answer", async () => {

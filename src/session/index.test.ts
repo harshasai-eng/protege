@@ -8,15 +8,9 @@ import { ApiError, type RunEvent, type Session } from "../protocol/index.ts";
 import { instructionsFor, stoppedText, TASK_SUMMARY_INSTRUCTION, TOOL_NOT_RUN } from "../prompts/index.ts";
 import { ProviderError, type CallModel, type Classify, type ModelRequest, type ModelResponse } from "../provider/index.ts";
 import { openStorage, prepareDatabase, type DomainRow, type Storage, type StoredItem } from "../storage/index.ts";
-import { createTools, listBuiltInTools, mcpTools, searchTools, type RunTool, type ToolCall, type Tools } from "../tools/index.ts";
+import { createTools, mcpTools, type RunTool, type ToolCall, type Tools } from "../tools/index.ts";
 import type { Knowledge } from "../knowledge/index.ts";
 import { createLiveSession, resumeLiveSession } from "./index.ts";
-
-// The real tool search, spied on so a test can make it return something the placeholder doesn't.
-vi.mock("../tools/index.ts", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../tools/index.ts")>();
-  return { ...real, searchTools: vi.fn(real.searchTools) };
-});
 
 const config: Config = { provider: "openai", knowledge: "off", tool_search: "off", classifier: "model", mcpServers: [], mcpProblems: [] };
 const info = { model: "test-model", tokens: { input: 10, output: 2, cached: null } };
@@ -103,7 +97,7 @@ const ranTool: RunTool = async (call) => {
  *  figure other than the provider's. */
 const COMPACT_ABOVE_TOKENS = 150_000;
 
-/** The provider's yes/no questions; only knowledge asks them, through these tests' searchKnowledge. */
+/** The provider's yes/no questions, all answered yes unless a test says otherwise. */
 const classify = vi.fn<Classify>(async ({ questions }) => questions.map(() => 1));
 
 /** The lesson these tests' knowledge finds for any task, from one page, until that page is in view. */
@@ -114,7 +108,7 @@ const searchKnowledge = vi.fn<Knowledge["search"]>(async ({ summary, pagesInView
 
 /** What a session is built from, for these tests. */
 function deps(callModel: CallModel, runTool: RunTool = ranTool) {
-  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, provider: { callModel, classify, compactAboveTokens: COMPACT_ABOVE_TOKENS }, knowledge: { search: searchKnowledge }, tools: toolsWith(runTool), config, notices: [] };
+  return { paths: { app: home, runtime: home, home }, version: "0.0.0-test", storage, provider: { callModel, classify, compactAboveTokens: COMPACT_ABOVE_TOKENS }, knowledge: { search: searchKnowledge }, tools: toolsWith(runTool), config, mcpServers: [] as string[], notices: [] };
 }
 
 /** The domain these tests' sessions work in. */
@@ -194,6 +188,7 @@ test("a first run saves the message, asks the model and saves its reply", async 
     "ask_user",
     "submit_plan",
     "call_agent",
+    "search_tools",
   ]);
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
 });
@@ -840,7 +835,7 @@ test("a sub-agent that stops early is a failed call that says why", async () => 
 
 test("only an interactive session's mode can change", async () => {
   const domain = await workDomain();
-  const parent = { sessionId: "p", callItemId: 1, mode: () => "ask" as const, waiting: new Map(), tools: [] };
+  const parent = { sessionId: "p", callItemId: 1, mode: () => "ask" as const, waiting: new Map() };
   const subagent = createLiveSession(deps(model(text("Hi"))), { domain, workspaceId: home, kind: "subagent", parent });
   const worker = createLiveSession(deps(model(text("Hi"))), { domain, workspaceId: home, kind: "worker" });
 
@@ -1246,7 +1241,7 @@ test("a busy database refuses the run before it starts, saving and sending nothi
 });
 
 const knowledgeOn: Config = { ...config, knowledge: "on" };
-const bothOn: Config = { ...config, knowledge: "on", tool_search: "on" };
+const toolSearchOn: Config = { ...config, tool_search: "on" };
 let taskSummaries: ModelRequest[] = [];
 
 /** Answers the task-summary call itself, so a test's scripted steps are only the real model calls. */
@@ -1272,8 +1267,6 @@ function notices(events: RunEvent[]): string[] {
   return events.flatMap((event) => (event.kind === "notice" ? [event.text] : []));
 }
 
-const readFileTool = listBuiltInTools("interactive").find((tool) => tool.name === "read_file")!;
-
 test("with knowledge and tool search off, a run neither summarizes the task nor searches", async () => {
   const session = await startSession(summarizingTasks(model(text("Hi"))));
   taskSummaries = [];
@@ -1291,7 +1284,6 @@ test("with knowledge on, a run starts by summarizing the task and learning, and 
   const events = await runToEnd(session, "Close the March books");
 
   expect(activities(events)).toEqual(["learning", "working"]);
-  expect(searchTools).not.toHaveBeenCalled();
   expect(taskSummaries.map((request) => request.items.map((item) => item.kind))).toEqual([["user"]]);
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "knowledge", "reminder"]);
   expect(requests[0]?.items[1]).toMatchObject({ content: { text: LESSON }, metadata: { summary: "Closing March", pages: ["bank"] } });
@@ -1303,33 +1295,14 @@ test("with knowledge on, a run starts by summarizing the task and learning, and 
   expect(requests[1]?.items.filter((item) => item.kind === "knowledge")).toHaveLength(1);
 });
 
-test("with both on, tool search gets the lesson just found, and the model sees the tools it adds", async () => {
-  vi.mocked(searchTools).mockResolvedValueOnce([readFileTool]);
-  const session = await startSearchingSession(bothOn, model(text("Hi")));
+test("with only tool search on, a run neither summarizes the task nor searches before its first call", async () => {
+  const session = await startSearchingSession(toolSearchOn, model(text("Hi")));
 
-  const events = await runToEnd(session, "Read the notes");
+  const events = await runToEnd(session, "Hello");
 
-  expect(activities(events)).toEqual(["learning", "searching", "working"]);
-  expect(searchTools).toHaveBeenCalledWith({ summary: "Closing March", knowledge: LESSON, toolsInView: [] });
-  expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "knowledge", "added_tools", "reminder"]);
-  expect(requests[0]?.items[2]).toMatchObject({ content: { tools: [{ name: "read_file" }] }, metadata: { summary: "Closing March" } });
-  expect(events).toContainEqual({ kind: "item", item: { id: expect.any(Number), kind: "added_tools", tools: ["read_file"] } });
-});
-
-test("with only tool search on, it searches without knowledge, and a later run passes the tools in view", async () => {
-  vi.mocked(searchTools).mockResolvedValueOnce([readFileTool]);
-  const session = await startSearchingSession({ ...config, tool_search: "on" }, model(text("Hi")));
-
-  const events = await runToEnd(session, "Read the notes");
-  await runToEnd(session, "And again");
-
-  expect(activities(events)).toEqual(["searching", "working"]);
-  expect(searchKnowledge).not.toHaveBeenCalled();
-  expect(vi.mocked(searchTools).mock.calls.map(([input]) => input)).toEqual([
-    { summary: "Closing March", knowledge: null, toolsInView: [] },
-    { summary: "Closing March", knowledge: null, toolsInView: ["read_file"] },
-  ]);
-  expect(requests[1]?.items.map((item) => item.kind)).toEqual(["user", "added_tools", "reminder", "assistant", "user"]);
+  expect(taskSummaries).toEqual([]);
+  expect(activities(events)).toEqual(["working"]);
+  expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
 });
 
 test("after a compaction drops what search added, the next call searches again", async () => {
@@ -1347,14 +1320,13 @@ test("after a compaction drops what search added, the next call searches again",
   expect(requests[3]?.items.map((item) => item.kind)).toEqual(["user", "compaction", "knowledge", "reminder"]);
 });
 
-test("a lesson over its limit is logged, the user told, and left out, and tool search never sees it", async () => {
+test("a lesson over Protege's limit, from a knowledge search that doesn't keep within it, is logged, the user told, and left out", async () => {
   searchKnowledge.mockResolvedValueOnce({ kind: "knowledge", content: { text: "x".repeat(50_001) }, metadata: { summary: "", pages: ["big"] } });
-  const session = await startSearchingSession(bothOn, model(text("Hi")));
+  const session = await startSearchingSession(knowledgeOn, model(text("Hi")));
 
   const events = await runToEnd(session, "Hello");
 
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
-  expect(searchTools).toHaveBeenCalledWith({ summary: "Closing March", knowledge: null, toolsInView: [] });
   expect(notices(events)).toEqual(["Past work wasn't used for this task: an error in Protege."]);
   await expectLogged(`search ${session.info.id}\n  Error: A knowledge result was over its limit`);
 });
@@ -1376,19 +1348,18 @@ test("knowledge asks the provider's questions within the run, so a retry shows",
   expect(classify).toHaveBeenCalledWith({ context: "Closing March", questions: ["Does the task need this?"] }, expect.any(AbortSignal), expect.any(Function));
 });
 
-test("a knowledge failure is logged, the user told, and the run goes on without lessons, tool search still running", async () => {
+test("a knowledge failure is logged, the user told, and the run goes on without lessons", async () => {
   searchKnowledge.mockRejectedValueOnce(new Error("The pages couldn't be read"));
-  const session = await startSearchingSession(bothOn, model(text("Hi")));
+  const session = await startSearchingSession(knowledgeOn, model(text("Hi")));
 
   const events = await runToEnd(session, "Hello");
 
   // Told as it happens: after the message, before the run's work.
   const kinds = events.map((event) => (event.kind === "activity" ? event.activity : event.kind === "item" ? event.item.kind : event.kind));
-  expect(kinds).toEqual(["user", "learning", "notice", "searching", "reminder", "working", "assistant", "run_result"]);
+  expect(kinds).toEqual(["user", "learning", "notice", "reminder", "working", "assistant", "run_result"]);
   expect(notices(events)).toEqual(["Past work wasn't used for this task: an error in Protege."]);
   expect(events.at(-1)).toEqual({ kind: "run_result", endReason: "completed" });
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
-  expect(searchTools).toHaveBeenCalledWith({ summary: "Closing March", knowledge: null, toolsInView: [] });
   await expectLogged(`search ${session.info.id}\n  Error: The pages couldn't be read`);
 });
 
@@ -1425,41 +1396,6 @@ test("a knowledge failure from the provider is told in the words a stopped run u
   ]);
 });
 
-test("a sub-agent gets its parent's added tools and nothing else from search", async () => {
-  vi.mocked(searchTools).mockResolvedValueOnce([readFileTool]);
-  const session = await startSearchingSession(
-    bothOn,
-    model(callAgent("Read the notes."), text("They say hi."), text("Done")),
-    runTool,
-  );
-
-  await runToEnd(session, "What do the notes say?");
-
-  // One summary and one of each search, all the parent's.
-  expect(taskSummaries).toHaveLength(1);
-  expect(searchKnowledge).toHaveBeenCalledTimes(1);
-  expect(searchTools).toHaveBeenCalledTimes(1);
-  expect(requests[1]?.items.map((item) => item.kind)).toEqual(["user", "added_tools", "reminder"]);
-  expect(requests[1]?.items[1]).toMatchObject({ content: { tools: [{ name: "read_file" }] }, metadata: { summary: null } });
-});
-
-test("a sub-agent's inherited tools keep only the parent's latest that fit one search's limit", async () => {
-  const tool = (name: string) => ({ name, description: "d".repeat(9_000), parameters: {} });
-  vi.mocked(searchTools).mockResolvedValueOnce(["a", "b", "c"].map(tool)).mockResolvedValueOnce(["d", "e", "f"].map(tool));
-  const session = await startSearchingSession(
-    { ...config, tool_search: "on" },
-    model(text("Hi"), callAgent("Look around."), text("Looked."), text("Done")),
-    runTool,
-  );
-
-  await runToEnd(session, "First");
-  await runToEnd(session, "Second");
-
-  // The parent's two searches added six tools; the sub-agent's request is the third.
-  const child = requests[2]?.items.find((item) => item.kind === "added_tools");
-  expect(child?.kind === "added_tools" && child.content.tools.map((found) => found.name)).toEqual(["b", "c", "d", "e", "f"]);
-});
-
 const notesTools = mcpTools(
   ["search", "add"].map((tool) => ({
     name: `mcp__notes__${tool}`,
@@ -1472,12 +1408,30 @@ const notesTools = mcpTools(
   async () => ({ output: "3 notes", error: null, image: null }),
 );
 
-/** A session whose engine offers the notes server's tools beyond the built-ins. */
+/** The engine's tools with the notes server's, run for real unless a test passes its own runner. */
+const notesRunTool = createTools(notesTools).run;
+
+/** A session whose engine offers the notes server's tools beyond the built-ins, and with tool search on, names the
+ *  server for search_tools. */
 async function startOfferingSession(settings: Config, callModel: CallModel, runTool: RunTool = ranTool): Promise<Session> {
   taskSummaries = [];
   const domain = await workDomain();
   const tools = { ...createTools(notesTools), run: runTool };
-  return createLiveSession({ ...deps(summarizingTasks(callModel)), tools, config: settings }, { domain, workspaceId: home, kind: "interactive" });
+  const mcpServers = settings.tool_search === "on" ? ["notes"] : [];
+  return createLiveSession({ ...deps(summarizingTasks(callModel)), tools, config: settings, mcpServers }, { domain, workspaceId: home, kind: "interactive" });
+}
+
+function searchFor(...queries: string[]): ModelResponse {
+  return callWith(...queries.map((query) => ({ name: "search_tools", arguments: JSON.stringify({ query }) })));
+}
+
+/** What each tool call's output said, in order. */
+function outputs(request: ModelRequest | undefined): string[] {
+  return (request?.items ?? []).flatMap((item) => (item.kind === "tool_output" ? [item.content.output] : []));
+}
+
+function addedNames(request: ModelRequest | undefined): string[][] {
+  return (request?.items ?? []).flatMap((item) => (item.kind === "added_tools" ? [item.content.tools.map((tool) => tool.name)] : []));
 }
 
 test("with tool search off, the model is offered the engine's tools once, without summarizing the task", async () => {
@@ -1491,7 +1445,7 @@ test("with tool search off, the model is offered the engine's tools once, withou
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "added_tools", "reminder"]);
   expect(requests[0]?.items[1]).toMatchObject({
     content: { tools: [{ name: "mcp__notes__search" }, { name: "mcp__notes__add" }] },
-    metadata: { summary: null },
+    metadata: null,
   });
   expect(events).toContainEqual({ kind: "item", item: { id: expect.any(Number), kind: "added_tools", tools: ["mcp__notes__search", "mcp__notes__add"] } });
   // Already in view, so the next run adds nothing.
@@ -1504,7 +1458,6 @@ test("with only knowledge on, the lesson comes first, then the engine's tools", 
   await runToEnd(session, "Find my notes");
 
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "knowledge", "added_tools", "reminder"]);
-  expect(requests[0]?.items[2]).toMatchObject({ metadata: { summary: null } });
 });
 
 test("after a compaction drops them, the engine's tools are offered again", async () => {
@@ -1532,13 +1485,148 @@ test("a resumed session that already has the engine's tools in view isn't offere
   expect(requests[0]?.items.filter((item) => item.kind === "added_tools")).toHaveLength(1);
 });
 
-test("a sub-agent gets the engine's tools through its parent", async () => {
-  const session = await startOfferingSession(config, model(callAgent("Search the notes."), text("Three notes."), text("Done")), runTool);
+test("with tool search on, the reminder names the servers, and search_tools adds what it finds before the next call", async () => {
+  classify.mockResolvedValueOnce([0.9, 0.2]);
+  const session = await startOfferingSession(toolSearchOn, model(searchFor("find a note"), text("Found it")), notesRunTool);
+
+  const events = await runToEnd(session, "Find my note on March");
+
+  // No tools up front: the model finds them.
+  expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
+  expect(requests[0]?.items[1]).toMatchObject({ content: { text: expect.stringContaining("Connected MCP servers: notes.") } });
+  expect(classify).toHaveBeenCalledWith(
+    { context: "find a note", questions: ["Does the task need this tool? mcp__notes__search: search notes", "Does the task need this tool? mcp__notes__add: add notes"] },
+    expect.any(AbortSignal),
+    expect.any(Function),
+  );
+  expect(requests[1]?.items.map((item) => item.kind)).toEqual(["user", "reminder", "tool_call", "tool_output", "added_tools"]);
+  expect(outputs(requests[1])).toEqual(["Found 1 tool. It's available now."]);
+  expect(addedNames(requests[1])).toEqual([["mcp__notes__search"]]);
+  expect(activities(events)).toEqual(["working", "working"]);
+  expect(taskSummaries).toEqual([]);
+});
+
+test("search_tools finds nothing already in view or found earlier in the turn, and saves what it found once", async () => {
+  const session = await startOfferingSession(toolSearchOn, model(searchFor("notes", "notes again"), searchFor("notes once more"), text("Done")), notesRunTool);
+
+  await runToEnd(session, "Look at my notes");
+
+  // Every question is answered yes: the first search finds both, and the rest nothing new.
+  expect(outputs(requests[1])).toEqual(["Found 2 tools. They're available now.", "No new tools matched."]);
+  expect(addedNames(requests[1])).toEqual([["mcp__notes__search", "mcp__notes__add"]]);
+  expect(outputs(requests[2]).at(-1)).toBe("No new tools matched.");
+  expect(addedNames(requests[2])).toEqual([["mcp__notes__search", "mcp__notes__add"]]);
+});
+
+test("a search_tools failure goes back to the model, logged, and the run goes on", async () => {
+  classify.mockRejectedValueOnce(new ProviderError("provider_unavailable", "busy"));
+  const session = await startOfferingSession(toolSearchOn, model(searchFor("notes"), text("Going on without it")), notesRunTool);
+
+  const events = await runToEnd(session, "Look at my notes");
+
+  expect(outputs(requests[1])).toEqual(["The search failed: the model provider couldn't be reached. Try again, or go on without it."]);
+  expect(requests[1]?.items.at(-1)).toMatchObject({ kind: "tool_output", metadata: { error: "failed" } });
+  expect(notices(events)).toEqual([]);
+  expect(events.at(-1)).toEqual({ kind: "run_result", endReason: "completed" });
+  await expectLogged(`search_tools ${session.info.id}\n  ProviderError: busy`);
+});
+
+test("the tools a search found are kept when the run stops before the next call, after the calls it never ran", async () => {
+  let session!: Session;
+  const calls = callWith(
+    { name: "search_tools", arguments: JSON.stringify({ query: "notes" }) },
+    { name: "read_file", arguments: "{}" },
+    { name: "read_file", arguments: "{}" },
+  );
+  session = await startOfferingSession(toolSearchOn, model(calls), async (call, context) => {
+    if (call.name === "read_file") await session.cancel();
+    return notesRunTool(call, context);
+  });
+
+  const events = await runToEnd(session, "Look at my notes");
+
+  expect(events.at(-1)).toEqual({ kind: "run_result", endReason: "cancelled" });
+  const saved = await storage.listItemsSinceCompaction(session.info.id);
+  expect(saved.slice(-5).map((item) => item.kind)).toEqual(["tool_output", "tool_output", "tool_output", "added_tools", "stopped"]);
+  expect(saved.at(-3)).toMatchObject({ content: { output: TOOL_NOT_RUN } });
+  expect(saved.at(-2)).toMatchObject({ content: { tools: [{ name: "mcp__notes__search" }, { name: "mcp__notes__add" }] } });
+});
+
+test("a tool search result over Protege's limit is logged and left out whole, and the model hears the search failed", async () => {
+  const huge = mcpTools(
+    [{ name: "mcp__notes__huge", server: "notes", tool: "huge", description: "d".repeat(50_000), parameters: { type: "object" }, readOnly: true }],
+    async () => ({ output: "", error: null, image: null }),
+  );
+  const domain = await workDomain();
+  const tools = createTools([...notesTools, ...huge]);
+  const session = createLiveSession(
+    { ...deps(model(searchFor("notes"), text("Going on without it"))), tools, config: toolSearchOn, mcpServers: ["notes"] },
+    { domain, workspaceId: home, kind: "interactive" },
+  );
+
+  const events = await runToEnd(session, "Look at my notes");
+
+  // Every question is answered yes: the three tools together are over the limit, so none is added.
+  expect(outputs(requests[1])).toEqual(["The search failed: an error in Protege. Try again, or go on without it."]);
+  expect(addedNames(requests[1])).toEqual([]);
+  expect(notices(events)).toEqual([]);
+  await expectLogged(`search_tools ${session.info.id}\n  Error: A tool search result was over its limit`);
+});
+
+test("with tool search off, search_tools says every tool is already available, without asking", async () => {
+  const session = await startOfferingSession(config, model(searchFor("notes"), text("Done")), notesRunTool);
+
+  await runToEnd(session, "Look at my notes");
+
+  expect(outputs(requests[1])).toEqual(["Tool search is off: every tool you can use is already available."]);
+  expect(classify).not.toHaveBeenCalled();
+});
+
+test("a resume on an engine with other servers tells the model only that they changed", async () => {
+  const session = await startOfferingSession(toolSearchOn, model(text("Hi")));
+  await runToEnd(session, "Hello");
+  await session.release();
+  requests = [];
+
+  const resumed = await resumeLiveSession(
+    { ...deps(model(text("Welcome back"))), tools: createTools(notesTools), config: toolSearchOn, mcpServers: ["notes", "crm"] },
+    { id: session.info.id, workspaceId: home },
+  );
+  await runToEnd(resumed, "Again");
+
+  const reminders = requests[0]?.items.filter((item) => item.kind === "reminder");
+  expect(reminders?.map((item) => item.kind === "reminder" && item.content.text)).toEqual([
+    expect.stringContaining("Connected MCP servers: notes."),
+    "Connected MCP servers: notes, crm. To use their tools, find them with search_tools.",
+  ]);
+});
+
+test("a sub-agent searches no knowledge and gets none of its parent's tools: the engine's tools come to it as to any session", async () => {
+  const session = await startOfferingSession(
+    { ...knowledgeOn },
+    model(callAgent("Search the notes."), text("Three notes."), text("Done")),
+    runTool,
+  );
 
   await runToEnd(session, "What do the notes say?");
 
+  expect(taskSummaries).toHaveLength(1);
+  expect(searchKnowledge).toHaveBeenCalledTimes(1);
   expect(requests[1]?.items.map((item) => item.kind)).toEqual(["user", "added_tools", "reminder"]);
-  expect(requests[1]?.items[1]).toMatchObject({ content: { tools: [{ name: "mcp__notes__search" }, { name: "mcp__notes__add" }] } });
+  expect(addedNames(requests[1])).toEqual([["mcp__notes__search", "mcp__notes__add"]]);
+});
+
+test("with tool search on, a sub-agent starts with no added tools, and its reminder names the servers", async () => {
+  const session = await startOfferingSession(toolSearchOn, model(searchFor("notes"), callAgent("Search the notes."), text("Three notes."), text("Done")), (call, context) =>
+    call.name === "call_agent" ? runTool(call, context) : notesRunTool(call, context),
+  );
+
+  await runToEnd(session, "What do the notes say?");
+
+  // The parent found both tools; the sub-agent's first request has neither.
+  expect(addedNames(requests[1])).toEqual([["mcp__notes__search", "mcp__notes__add"]]);
+  expect(requests[2]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
+  expect(requests[2]?.items[1]).toMatchObject({ content: { text: expect.stringContaining("Connected MCP servers: notes.") } });
 });
 
 test("a session's info carries the engine's notices", async () => {

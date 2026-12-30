@@ -23,7 +23,7 @@ export type KnowledgeSearch = {
  *  task, and gets back lessons and the ids of the pages they came from. */
 export type Knowledge = {
   /** The lessons the task needs that aren't in view, or none. Knows nothing of tools: a lesson may name one, as
-   *  advice. Stays within context's MAX_KNOWLEDGE_CHARS. */
+   *  advice. Stays within context's MAX_KNOWLEDGE_CHARS, which session checks. */
   search(input: KnowledgeSearch): Promise<KnowledgeItem | null>;
 };
 
@@ -31,10 +31,13 @@ export type Knowledge = {
 export const MAX_PAGE_CHARS = 8_000;
 /** As the Agent Skills format caps a skill's description. Every description goes into every search. */
 export const MAX_DESCRIPTION_CHARS = 1_024;
-/** The most pages one search adds: with MAX_PAGE_CHARS, well within MAX_KNOWLEDGE_CHARS. */
-const MAX_PAGES = 5;
+/** The most pages one search adds: with MAX_PAGE_CHARS, well within context's MAX_KNOWLEDGE_CHARS. */
+const MAX_PAGES_FOUND = 5;
 /** The probability of yes at which a page is added. */
 const CUTOFF = 0.5;
+/** The most pages one search asks about: classify takes at most 400 questions (provider's MAX_QUESTIONS, which
+ *  knowledge can't import). The rest are never found; a knowledge service may hold more than Protege can count. */
+const MAX_PAGES_ASKED = 400;
 
 export type Page = { id: string; description: string; body: string };
 
@@ -45,7 +48,7 @@ export function createKnowledge(home: string): Knowledge {
   return {
     async search({ domain, summary, pagesInView, classify }) {
       // Checked here too, so no name can lead outside knowledge's folder.
-      const pages = isDomainName(domain) ? await readPages(join(root, domain)) : [];
+      const pages = isDomainName(domain) ? (await readPages(join(root, domain))).slice(0, MAX_PAGES_ASKED) : [];
 
       if (pages.every((page) => pagesInView.includes(page.id))) {
         return null;
@@ -60,7 +63,7 @@ export function createKnowledge(home: string): Knowledge {
         .filter(({ page, probability }) => probability >= CUTOFF && !pagesInView.includes(page.id))
         // Highest first; sort is stable, so ties stay in id order.
         .sort((a, b) => b.probability - a.probability)
-        .slice(0, MAX_PAGES)
+        .slice(0, MAX_PAGES_FOUND)
         .map(({ page }) => page);
 
       if (chosen.length === 0) {

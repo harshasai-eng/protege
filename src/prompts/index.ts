@@ -18,8 +18,8 @@ How Protege works:
   was given, it tells you what to do instead.
 - Commands run in a sandbox, limited to the workspace and without network access. When the
   sandbox blocks something, say so rather than working around it.
-- Protege adds notes of its own to the conversation: your current mode, lessons from past
-  work, and why a run stopped.
+- Protege adds notes of its own to the conversation: your current mode, the MCP servers whose
+  tools you can search for, lessons from past work, and why a run stopped.
 - Output too long to show is cut, and the full version is saved for you to read.
 
 How to work:
@@ -57,8 +57,8 @@ not from the user, and you can't ask the user anything. You share its mode.
   }
 }
 
-/** The note that tells the model its current mode. */
-export function reminderText(mode: Mode): string {
+/** A reminder's line for the current mode. */
+export function modeText(mode: Mode): string {
   switch (mode) {
     case "ask":
       return "You're in Ask mode: the user approves each change and command before it runs.";
@@ -67,6 +67,13 @@ export function reminderText(mode: Mode): string {
     case "auto":
       return "You're in Auto mode: changes and commands run without asking.";
   }
+}
+
+/** A reminder's line for the MCP servers search_tools can find tools from. */
+export function mcpServersText(servers: string[]): string {
+  return servers.length === 0
+    ? "No MCP servers can be searched for tools now."
+    : `Connected MCP servers: ${servers.join(", ")}. To use their tools, find them with search_tools.`;
 }
 
 /** Asks the model to summarize the conversation so far, so it can continue from the summary. */
@@ -101,7 +108,7 @@ export function knowledgeQuestion(description: string): string {
 /** The lessons a search found, each page tagged with its id. A lesson may come from a session with other tools. */
 export function knowledgeText(pages: { id: string; body: string }[]): string {
   const lessons = pages.map((page) => `<page id="${page.id}">\n${page.body}\n</page>`);
-  const intro = "Lessons from past work that apply to this task. A lesson may name a tool you don't have; use only the tools you were given.";
+  const intro = "Lessons from past work that apply to this task. A lesson may name a tool you don't have.";
   return [intro, ...lessons].join("\n\n");
 }
 
@@ -132,11 +139,31 @@ export function stoppedText(endReason: RunStopReason): string {
 /** The output recorded for a tool call that never ran because the run stopped first. */
 export const TOOL_NOT_RUN = "Not run: the run stopped before this tool call started.";
 
-/** Asks for the task the user is on now, as the query for knowledge and tool search. */
+/** Asks for the task the user is on now, as the query for knowledge. */
 export const TASK_SUMMARY_INSTRUCTION =
   "In one or two sentences, describe the task the user is working on now, specific enough to look up " +
-  "relevant lessons from past work and the tools it needs. Say only the task. Answer in text only; don't call any " +
-  "tools.";
+  "relevant lessons from past work. Say only the task. Answer in text only; don't call any tools.";
+
+/** What tool search asks about each tool, for the model's query. */
+export function toolQuestion(name: string, description: string): string {
+  return `Does the task need this tool? ${name}: ${description}`;
+}
+
+/** search_tools' output: how many tools it added, whose definitions the model sees from its next step. */
+export function toolsFoundText(count: number): string {
+  return count === 1 ? "Found 1 tool. It's available now." : `Found ${count} tools. They're available now.`;
+}
+
+/** search_tools' output when nothing new matched; what's already in view isn't found again. */
+export const NO_TOOLS_FOUND = "No new tools matched.";
+
+/** search_tools' output with tool search off: the engine's tools were all added at the start. */
+export const TOOL_SEARCH_OFF = "Tool search is off: every tool you can use is already available.";
+
+/** search_tools' output when the search itself failed, in the words a failed knowledge search uses. */
+export function toolSearchFailedText(reason: string): string {
+  return `The search failed: ${reason}. Try again, or go on without it.`;
+}
 
 /** Marks where a command's output was cut; the full output is in the named artifact. */
 export function cutNote(name: string): string {

@@ -40,6 +40,7 @@ function context(options: { mode?: Mode; answer?: UserAnswer; signal?: AbortSign
     setMode: vi.fn(),
     readArtifact: vi.fn(),
     runSubagent: vi.fn(),
+    searchTools: vi.fn(),
     logError: vi.fn(),
   };
 }

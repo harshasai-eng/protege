@@ -427,8 +427,9 @@ classifier: model
 
 - `provider` is `openai` or `anthropic`, the model provider Protege uses.
 - `knowledge` and `tool_search` are each `off` or `on`: whether a run uses
-  what Protege has learned about its task, and whether it searches for the
-  tools the task needs (see Knowledge and tool search).
+  what Protege has learned about its task, and whether the model searches for
+  the MCP tools it needs rather than being offered the first that fit (see
+  Knowledge and tool search).
 - `classifier` is `model` or `decisions`: how yes/no questions are answered
   (see Provider boundary). `decisions` needs `provider: openai`, a rule
   `loadConfig` checks after the schema, since it spans two settings.
@@ -501,13 +502,15 @@ assistant's answer. A follow-up starts a new run at turn one.
 4. If the estimate is over the provider's budget, compact: save the compaction
    and drop what it replaced from memory.
 5. If it's time to search (a run's first call, or the first after a
-   compaction), find the knowledge and tools the task needs, or a sub-agent's
-   parent's tools. Add a reminder if needed. Save new items together.
+   compaction), find the lessons the task needs and, without tool search, add
+   the engine's tools. Add what `search_tools` found in the last turn, and a
+   reminder if needed. Save new items together.
 6. Call the model. Save the response items, then execute any tool calls if
    generation finished normally. Save artifacts before the outputs that
    reference them. Repeat from step 4 after tools.
-7. End the run. An early stop records missing tool outputs and a stopped item.
-   A completed run needs no stopped item.
+7. End the run. An early stop records missing tool outputs, any tools a search
+   found that no call has seen yet, and a stopped item. A completed run needs
+   no stopped item.
 
 A model can finish generating while the run continues. A run can finish while
 the session stays open. Finishing an interactive session records its outcome
@@ -565,10 +568,21 @@ every kind gets, name none that any kind lacks.
 
 Context is stateless: it reads session's history, which is what the model
 sees, and decides which items to add, and session saves them like any other
-item. Before each model call, a `reminder` item states the mode when the view
-has no reminder or its latest one shows another mode. So the first call gets
-one, every mode change adds one, and so does a compaction that hides the last.
-Reminders are appended, never inserted, so the cached prefix stays the same.
+item. A `reminder` tells the model the facts that can change during a session,
+which the instructions, fixed per version, can't carry: the mode, and with
+tool search on, the MCP servers `search_tools` finds tools from
+(`ReminderState`). Before each model call, `buildReminder` compares the
+current state with the latest reminder in view, whose metadata holds
+everything told so far, by value, never by its text. A fact that differs gets
+its line (`modeText`, `mcpServersText`), and a reminder holds only those lines,
+so a mode change doesn't repeat the servers. With no reminder in view, as on
+the first call or after a compaction, nothing has been told: the mode always
+gets a line, and the servers do when there are any. The mode changes during a
+session; the servers change only between engines, when a session resumes on
+one whose config or servers differ. They aren't saved on the session, as the
+mode is: the mode is the user's choice, but the servers are a fact about this
+engine, so the latest reminder is all the record they need. Reminders are
+appended, never inserted, so the cached prefix stays the same.
 
 Compaction comes before the reminder, and it is the only way the conversation
 shrinks. Protege doesn't clear old tool outputs when the provider's cache goes
@@ -610,58 +624,113 @@ tokens the provider reported.
 
 ## Knowledge and tool search
 
-Two searches find what a task needs, each in the module that holds its data,
-and session decides when they run.
+Two searches find what a task needs, each in the module that holds its data.
+They differ in who starts them. Knowledge is the harness's: session searches it
+before the model starts, so the model gets the lessons without asking. Tools
+are the model's: it calls `search_tools` when what it has isn't enough, as
+Codex, Claude Code and pi do. The model reads the lessons, so it can put what
+a lesson said into its query; the harness has no word on that, and a summary
+made before the run couldn't know what the work would turn up.
 
 `knowledge.search` takes the domain, the task summary and the ids of the pages
 in view, and returns a `knowledge` item, or none. It knows nothing of tools,
 so a knowledge service could be portable: an MCP server with one tool the
 harness calls itself, hidden from the model. A lesson may name tools, but only
-as advice in its text; the knowledge item says that a lesson may name a tool
-this session doesn't have and to use only the tools it was given, in the item
-rather than the instructions, so it comes only with lessons and the cached
-instructions don't change.
+as advice in its text; the knowledge item says only that a lesson may name a
+tool the model doesn't have, and `search_tools`' description says to search
+for one, since how to use a tool belongs in its description.
 
-`searchTools` in `tools` takes the summary, the lesson just found (or none)
-and the names of the tools in view, and returns definitions, so whatever it
-picks is called through Protege's own connections. The lesson just found is
-enough: an earlier one still in view already led to tools that stay in view
-until the compaction that drops both. Tool search is scaffolding for now (see
-MCP servers).
+`searchTools` in `tools` takes the model's query, the available tools, the
+names of those in view and a `classify`, and returns the new tools the query
+needs, best first, at most 5. How it ranks is behind that: `classify` today,
+keyword matching or anything else later. Like knowledge, it bounds what it
+returns itself, so session adds what it gets.
 
-**When.** Once a run starts, after the message is saved and before its first
-model call, and again on the first call after a compaction, which drops what
-search added. It comes after compaction, so results are never compacted
-straight away, and before the reminder. The step first asks the model for a
-task summary, one for both searches: the same request plus
-`TASK_SUMMARY_INSTRUCTION`, so its prefix is cached. A summary fails like a
-compaction's (no text, cut off, or a tool call) and ends the run before its
-first model call. With both searches off there is no summary call; with both
-on, knowledge goes first. The client sees `activity: "learning"` for the
-knowledge search and `"searching"` for tool search, then `"working"`, which
-session sends before each of the loop's own model calls.
+**Knowledge, when.** Once a run starts, after the message is saved and before
+its first model call, and again on the first call after a compaction, which
+drops what search added. It comes after compaction, so results are never
+compacted straight away, and before the reminder. The step first asks the
+model for a task summary: the same request plus `TASK_SUMMARY_INSTRUCTION`, so
+its prefix is cached. A summary fails like a compaction's (no text, cut off,
+or a tool call) and ends the run before its first model call. With knowledge
+off there is no summary call. The client sees `activity: "learning"`, then
+`"working"`, which session sends before each of the loop's own model calls.
+
+**Tools, when.** `search_tools` is a built-in every kind of session has, a
+read, so it never asks. It's always in the prompt, so the prompt depends on
+nothing but the version and the session's kind; with tool search off it
+answers "Tool search is off: every tool you can use is already available.".
+The reminder then names no servers, so the model rarely calls it, and only when
+a lesson names a tool it lacks. A search asks `classify` one question per
+available tool, the query as context: "Does the task need this tool? <name>:
+<description>", with the description cut to 1,024 characters, as much as a
+page's description may have, since an MCP
+server's can run long. Every tool is asked about, those in view too, and
+dropped after, as with pages; tools at a probability of 0.5 or more are kept,
+highest first, at most 5. The search bounds itself by a count, as Anthropic's
+and Codex's do, not by characters as the slice is: it answers which few tools
+fit a query, where the slice answers how much goes in up front, and a count
+keeps a vague query from adding dozens of small tools. So that 5 always fit
+the budget below, `api` leaves out a tool too large for 5 like it to fit
+(about 10,000 characters each), as Claude Code caps each tool's description,
+and names it in a startup notice; a big tool never takes good matches down
+with it. The output says only how many were
+found ("Found 2 tools. They're available now.") or "No new tools matched." (so
+a match already in view isn't mistaken for no such tool); the model reads the
+definitions themselves in the `added_tools` item.
+
+Found tools are held in the run, in memory like `needsSearch`, and saved as one
+`added_tools` item at the top of the loop: after any compaction, so they're
+never compacted straight away, and with the reminder, so every output of the
+turn comes before them. Saving them right after their output would put them
+between two outputs when the model calls tools in parallel, and a compaction
+at the top of the loop could drop them before the model saw them. A later
+search in the same turn skips what an earlier one found. A run that stops
+before its next call saves them with its end, so the next run has them; a
+crash loses them, and the model, seeing the output but not the tools, searches
+again. A failed search (the provider down, a bad answer) is logged and goes
+back to the model as a failed call in the words a knowledge notice uses ("The
+search failed: the model provider couldn't be reached. Try again, or go on
+without it."), with no notice, since the model sees it. A cancel still ends
+the run cancelled. A retry shows as `"retrying"` until the next model call.
 
 Each search gets what the view already holds (`searchedFor`: page ids and tool
 names) and returns only what's new, so nothing is added twice within a
 compaction window, and an item is added only when there's something new. The
 view is the record of what was added, so a compaction resets it to what the
 task needs then; compaction never keeps search results, which could otherwise
-grow past what it can bring down. Each result is bounded like one tool output:
-a knowledge item to `MAX_KNOWLEDGE_CHARS` and added tools to
-`MAX_ADDED_TOOLS_CHARS` of definitions as the model reads them, both 50,000,
-so the view after a compaction stays near a quarter of the budget. A result
-over its limit is a bug in a search: it's logged, the user is told, and it's
-left out, so tool search never sees such a lesson. The client sees the ids of
-a knowledge item's pages and the names of the tools added, not the lessons or
-the definitions.
+grow past what it can bring down.
 
-A worker searches like an interactive session. A sub-agent doesn't search: it
-gets the tools added to its parent's view when it started, in one
-`added_tools` item with no summary, at its start and again after it compacts,
-and no knowledge. Each of the parent's searches kept within the limit, but
-several can pass it together, so the sub-agent keeps the latest that fit
-(`latestToolsWithinLimit`). The parent waits on the call, so those tools can't
-change while it runs.
+Limits come in two layers, as for tool outputs, which `capToolOutput` bounds
+whoever produced them. A search owns relevance: how many it asks about and how
+many it returns, which is what makes a result good, so another search, or a
+service behind one, could choose differently. Knowledge asks about at most 400
+pages and returns at most 5; tool search asks about at most 400 tools
+(`MAX_TOOLS_ASKED`, which `api` also uses to choose the available tools) and
+returns at most 5. Protege owns the budget: how much a result may add to the
+view, a fact about the context, not the search. `context` holds it, as
+`MAX_KNOWLEDGE_CHARS` and `MAX_ADDED_TOOLS_CHARS`, both 50,000, one tool
+output's scale, and session checks every result where it enters the view
+(`overSearchLimit`), knowing nothing of how the search ranked. Protege's own
+searches keep within it by construction (5 pages of at most 8,000 characters;
+5 tools no larger than a fifth of it each), so a result over it is a bug in the search or a service
+that doesn't keep its word: it's logged and left out whole, since half a page
+or half a tool is worse than none. Who hears depends on who started the
+search: for knowledge, the user, in a notice ("Past work wasn't used for this
+task: an error in Protege."); for tool search, the model, in the tool's output
+("The search failed: an error in Protege. Try again, or go on without it.").
+Protege
+doesn't police a search's count, which is relevance, not budget. Parallel
+searches in one turn are each checked alone, as parallel tool outputs are and
+as other harnesses' searches are, though they're saved as one item. The client sees the ids of a knowledge item's pages
+and the names of the tools added, not the lessons or the definitions.
+
+A worker searches like an interactive session. A sub-agent doesn't search
+knowledge: its parent did, and its task says what it needs. It inherits none
+of its parent's added tools: it starts with what any session starts with, the
+slice without tool search, or `search_tools` and the servers in its reminder
+with it, so it finds what it needs itself, and the parent can name a tool in
+the task to make that search easy.
 
 **Pages.** `createKnowledge(home)`, which `api` makes once, keeps a domain's
 knowledge as the `.md` files directly in `<home>/knowledge/<domain name>/`.
@@ -699,10 +768,11 @@ the run as it does `callModel`, so a cancel reaches it and a retry shows.
 A knowledge failure (the provider down after its retries, a bad answer, a
 folder that can't be read, Anthropic's "prompt is too long", an account
 without the Decisions API) is logged and told as a notice, and the run goes on
-without lessons, tool search included: missing lessons never stop the work. A
-cancel still ends the run cancelled, and a failed task summary still ends it,
-since both searches need one. A domain of more than 400 pages, one `classify`
-call's limit, fails that way on every search until learning brings batching.
+without lessons: missing lessons never stop the work. A cancel still ends the
+run cancelled, and a failed task summary still ends it. A search asks about at
+most the first 400 pages by id, one `classify` call's limit, and the rest are
+never found, without a notice: Protege can't count the pages of a knowledge
+service that isn't its own, and a domain that large is far off.
 
 **Later.** Writing pages (learning), pages that always apply, linked reference
 files and keyword or embedding search. Learning is a separate background
@@ -901,11 +971,13 @@ Notices reach the client on whichever channel is open when they're known.
 `SessionInfo.notices`, in the answer to opening a session, holds what was
 found when the engine started, in this order: mistakes in the config's server
 entries, servers left out for a variable, servers that didn't start, and tools
-that didn't fit, as "12 MCP tools didn't fit and aren't available: github
-(10), notes (2)." During a run, a `notice` event says it at once, in order
-with the rest: today when a knowledge search fails, or a search's result is
-left out for its size, as "Past work wasn't used for this task: the model
-provider couldn't be reached." Session words it with the reason a stopped run
+left out, as "12 MCP tools didn't fit and aren't available: github (10), notes
+(2)." without tool search, or with it "1 MCP tool is too large for tool search
+and isn't available: notes (1)." and "Tool search covers the first 400 MCP
+tools, so 12 aren't available: github (12)." During a run, a `notice` event says it
+at once, in order with the rest: today when a knowledge search fails or its
+result is over Protege's limit, as "Past work wasn't used for this task: the
+model provider couldn't be reached." Session words it with the reason a stopped run
 gives for the same cause; the details go to the error log. Neither kind is
 saved or shown to the model, so a resumed session shows only the engine's.
 Nothing can arrive between runs, and nothing needs to yet. A client treats
@@ -934,8 +1006,8 @@ to suit the model's context window and pricing.
 
 `classify({ context, questions })` returns the probability that each
 question's answer is yes, in order: knowledge asks whether each page applies
-to the task, and tool search will ask the same of tools. It is cheap by
-design. `createClassify` holds the rules every way of answering shares: no
+to the task, and tool search whether each tool fits the model's query. It is
+cheap by design. `createClassify` holds the rules every way of answering shares: no
 questions makes no call, more than 400 (the Decisions API's limit) is refused,
 and a busy provider is retried as a model call is. It takes an
 `AnswerAttempt`, one try at a probability for each question, of which there
@@ -1054,8 +1126,8 @@ include cached ones.
 provider's append-only way of adding tools mid-conversation,
 `additional_tools` items and `tool_addition` blocks. A provider without one
 would get fixed tools that describe and call the added ones, rather than added
-tools moved into `tools`: once tool search picks tools per task, any run may
-add some, and moving them would miss the cache each time.
+tools moved into `tools`: with tool search, any turn may add some, and moving
+them would miss the cache each time.
 
 A session continues after `provider` changes in `protege.yaml`: an adapter
 replays its own items as they came and rebuilds another API's from Protege's
@@ -1207,8 +1279,13 @@ The catalog is derived and never saved.
 tool of every server that started; the available tools, which this engine
 offers and can run, chosen once by `api`; and those in a conversation's view.
 With tool search off, the available tools are the slice and the search step
-adds it less what's in the view; with it on, they are the whole catalog, which
-search picks from. The slice is the catalog's tools in order, stopping at the
+adds it less what's in the view; with it on, they are the first 400 of the
+catalog's tools small enough for a search's result (as many as a search asks
+about, `MAX_TOOLS_ASKED`), and `search_tools` adds what it finds. The tools
+left out are named by server in a
+startup notice, and with tool search on, the servers of the available tools,
+in config order, are what the reminder names (`SessionDependencies.mcpServers`,
+from `api`, which knows each tool's server, so names are never parsed). The slice is the catalog's tools in order, stopping at the
 first that would take the definitions past `MAX_ADDED_TOOLS_CHARS`
 (`countToolsWithinLimit`), so the tools left out are always the catalog's
 tail. There is no cap per tool: one huge schema early in the config crowds out
@@ -1216,15 +1293,13 @@ the rest, and the notice names the servers to check. The slice is computed
 once per engine, so every run takes the same one; choosing servers by domain,
 when it comes, belongs where it's built. An item is added only when something
 is new: a session's first run, the first call after a compaction, or a resume
-with new servers. `tools` registers only the available tools, so with tool
-search off a tool past the slice doesn't exist in this process, and with it on
-a tool search could find but hasn't added can still be called. A tool whose
+with new servers. `tools` registers only the available tools, so a tool past
+either limit doesn't exist in this process, and with tool search on, a tool
+search could find but hasn't added can still be called. A tool whose
 server is gone in this process stays declared until a compaction, and calling
 it gets the error every unknown or unoffered tool gets: "There is no tool
 named X in this session. If the task needs it, say so." `mcp`'s `call` repeats
-that sentence as a guard, copied because `mcp` can't import `tools`. Tool
-search is scaffolding for now: it finds nothing, so while it's on, MCP tools
-aren't offered.
+that sentence as a guard, copied because `mcp` can't import `tools`.
 
 **Running a call.** `mcpTools(available, call)` turns catalog entries into
 ordinary `Tool`s, which `createTools` takes as `extra`, so one lookup,
@@ -1269,7 +1344,10 @@ image's size in pixels isn't checked, since a provider refuses one only over
 8000 px a side and servers rarely send one; replacing an image a provider
 refused in later requests is the fuller answer if such refusals appear.
 
-**Later.** Real tool search; OAuth (`protege mcp login`), custom headers and
+**Later.** Caching tool search's questions on Anthropic, which OpenAI caches on
+its own (the questions are the same for every search in an engine, but the
+shared prompt is one string, and splitting it for one provider's breakpoint
+waits until the cost shows it's worth it); OAuth (`protege mcp login`), custom headers and
 reconnecting after a session ends, for remote servers; logging the stderr of a
 server that stops mid-session; restarting servers; `protege mcp add`; the
 model adding servers with approval; server instructions beside the tools they

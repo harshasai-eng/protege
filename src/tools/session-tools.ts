@@ -96,8 +96,8 @@ const callAgent = defineTool({
   name: "call_agent",
   description:
     "Hands a task to a sub-agent and waits for its final reply. The sub-agent starts a fresh conversation " +
-    "in the same workspace and mode, with your tools except call_agent and asking the user. It sees only " +
-    "the task, so include everything it needs and say what to reply with. Use it for self-contained work " +
+    "in the same workspace and mode, without call_agent or asking the user. It sees only the task, so include " +
+    "everything it needs, such as the tools to use, and say what to reply with. Use it for self-contained work " +
     "whose steps you don't need to see, such as searching many files.",
   // Not gated itself: each tool the sub-agent calls goes through the gate.
   effect: "read",
@@ -113,5 +113,23 @@ const callAgent = defineTool({
   },
 });
 
+const searchTools = defineTool({
+  name: "search_tools",
+  description:
+    "Finds tools from the connected MCP servers that Protege's notes name, and adds the few that fit best to " +
+    "the tools you can call. Search when your tools aren't enough for the task, or a lesson names a tool you " +
+    "don't have. Describe what you need to do in plain words, including anything a lesson said about the tool, " +
+    'such as "look up a customer\'s unpaid invoices in the billing system".',
+  effect: "read",
+  overflow: "error",
+  schema: z.strictObject({
+    query: z.string().trim().min(1).describe("What you need a tool to do, in plain words"),
+  }),
+  title: () => "Search for tools",
+  async run(args, context) {
+    return context.searchTools(args.query);
+  },
+});
+
 /** Tools that work through the session rather than the workspace. */
-export const SESSION_TOOLS: Tool[] = [readArtifact, askUser, submitPlan, callAgent];
+export const SESSION_TOOLS: Tool[] = [readArtifact, askUser, submitPlan, callAgent, searchTools];

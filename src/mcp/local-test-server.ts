@@ -40,6 +40,9 @@ const CALL_TOOLS: Tool[] = [
 /** Tools too long for all of them to fit what the model is offered, for the large behavior. */
 const LARGE_TOOLS: Tool[] = [1, 2, 3].map((n) => ({ name: `big-${n}`, description: "d".repeat(20_000), inputSchema: { type: "object" as const } }));
 
+/** As many tools as one tool search asks about, so with any other server's, some are past it: the many behavior. */
+const MANY_TOOLS: Tool[] = Array.from({ length: 400 }, (_, n) => ({ name: `tool-${n + 1}`, inputSchema: { type: "object" as const } }));
+
 /** A 1×1 PNG. */
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
@@ -132,6 +135,10 @@ switch (process.argv[2]) {
 
   case "large":
     await serve([LARGE_TOOLS]);
+    break;
+
+  case "many":
+    await serve([MANY_TOOLS]);
     break;
 
   // Says why on stderr, then exits before the handshake. Written synchronously so exiting can't lose it.

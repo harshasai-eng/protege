@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { SessionKind } from "../storage/index.ts";
 import { listBuiltInTools } from "../tools/index.ts";
-import { instructionsFor, reminderText, SUMMARY_INSTRUCTION, TASK_SUMMARY_INSTRUCTION } from "./index.ts";
+import { instructionsFor, mcpServersText, modeText, SUMMARY_INSTRUCTION, TASK_SUMMARY_INSTRUCTION } from "./index.ts";
 
 const kinds: SessionKind[] = ["interactive", "worker", "subagent"];
 const allTools = listBuiltInTools("interactive").map((tool) => tool.name);
@@ -19,9 +19,11 @@ test("reminders, which every kind gets, name only tools every kind has", () => {
   const everywhere = listBuiltInTools("subagent").map((tool) => tool.name);
   const notEverywhere = allTools.filter((name) => !everywhere.includes(name));
 
-  for (const mode of ["ask", "plan", "auto"] as const) {
+  const lines = [...(["ask", "plan", "auto"] as const).map(modeText), mcpServersText([]), mcpServersText(["notes"])];
+
+  for (const line of lines) {
     for (const name of notEverywhere) {
-      expect(reminderText(mode)).not.toContain(name);
+      expect(line).not.toContain(name);
     }
   }
 });

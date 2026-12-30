@@ -9,7 +9,6 @@ import {
   compactContext,
   countToolsWithinLimit,
   estimateRequestTokens,
-  latestToolsWithinLimit,
   MAX_ADDED_TOOLS_CHARS,
   MAX_KNOWLEDGE_CHARS,
   MAX_TOOL_OUTPUT_CHARS,
@@ -52,23 +51,48 @@ function user(itemId: number): StoredItem {
   return { ...base, kind: "user", content: { text: "Hi" }, metadata: null };
 }
 
-function reminder(itemId: number, mode: Mode): StoredItem {
+function reminder(itemId: number, mode: Mode, mcpServers: string[] = []): StoredItem {
   const base = { itemId, runIndex: 1, turnIndex: 1, createdAt: "", providerItem: null };
-  return { ...base, kind: "reminder", content: { text: "" }, metadata: { mode } };
+  return { ...base, kind: "reminder", content: { text: "" }, metadata: { mode, mcpServers } };
 }
 
-test("a reminder is added when the view has none, or its latest one shows another mode", () => {
-  expect(buildReminder({ mode: "plan", view: [user(1)] })).toEqual({
+const PLAN = "You're in Plan mode: you can read and run commands, but not change anything.";
+const ASK = "You're in Ask mode: the user approves each change and command before it runs.";
+const SERVERS = "Connected MCP servers: notes, crm. To use their tools, find them with search_tools.";
+
+test("with no reminder in view, one says the mode, and the servers when there are any", () => {
+  expect(buildReminder({ mode: "plan", mcpServers: [] }, [user(1)])).toEqual({
     kind: "reminder",
-    content: { text: "You're in Plan mode: you can read and run commands, but not change anything." },
-    metadata: { mode: "plan" },
+    content: { text: PLAN },
+    metadata: { mode: "plan", mcpServers: [] },
   });
 
-  expect(buildReminder({ mode: "ask", view: [user(1), reminder(2, "ask")] })).toBeNull();
-  expect(buildReminder({ mode: "ask", view: [reminder(1, "ask"), reminder(2, "auto")] })).toMatchObject({
-    metadata: { mode: "ask" },
+  expect(buildReminder({ mode: "plan", mcpServers: ["notes", "crm"] }, [user(1)])).toEqual({
+    kind: "reminder",
+    content: { text: `${PLAN}\n${SERVERS}` },
+    metadata: { mode: "plan", mcpServers: ["notes", "crm"] },
   });
-  expect(buildReminder({ mode: "auto", view: [reminder(1, "ask"), reminder(2, "auto")] })).toBeNull();
+});
+
+test("a reminder says only what changed since the latest one, which holds everything told so far", () => {
+  const view = [user(1), reminder(2, "plan", ["notes", "crm"])];
+
+  expect(buildReminder({ mode: "plan", mcpServers: ["notes", "crm"] }, view)).toBeNull();
+  expect(buildReminder({ mode: "ask", mcpServers: ["notes", "crm"] }, view)).toEqual({
+    kind: "reminder",
+    content: { text: ASK },
+    metadata: { mode: "ask", mcpServers: ["notes", "crm"] },
+  });
+  expect(buildReminder({ mode: "plan", mcpServers: ["crm", "notes"] }, view)).toMatchObject({
+    content: { text: "Connected MCP servers: crm, notes. To use their tools, find them with search_tools." },
+  });
+  // Tool search turned off on a resume: the servers' tools are offered directly, so none are left to search.
+  expect(buildReminder({ mode: "plan", mcpServers: [] }, view)).toMatchObject({
+    content: { text: "No MCP servers can be searched for tools now." },
+  });
+
+  // Only the latest counts: an older reminder's mode was replaced.
+  expect(buildReminder({ mode: "plan", mcpServers: [] }, [reminder(1, "ask"), reminder(2, "plan")])).toBeNull();
 });
 
 const prompt = { protegeVersion: "0.0.0-test", instructions: "", tools: [] };
@@ -187,16 +211,16 @@ test("an empty or cut-off summary is a provider error, and nothing is compacted"
 test("what earlier searches added is read from the view: knowledge pages and tool names", () => {
   const view = [
     stored(1, { kind: "knowledge", content: { text: "Check the bank feed date" }, metadata: { summary: "s", pages: ["bank", "close"] } }),
-    stored(2, { kind: "added_tools", content: { tools: [{ name: "post_entry", description: "", parameters: {} }] }, metadata: { summary: "s" } }),
+    stored(2, { kind: "added_tools", content: { tools: [{ name: "post_entry", description: "", parameters: {} }] }, metadata: null }),
   ];
 
   expect(searchedFor(view)).toEqual({ pages: ["bank", "close"], tools: ["post_entry"] });
 });
 
-test("a search result is over its limit past 50,000 characters, counting tools as the JSON the model reads", () => {
+test("a search result is over Protege's limit past 50,000 characters, counting tools as the JSON the model reads", () => {
   const knowledge = (length: number): ItemBody => ({ kind: "knowledge", content: { text: "x".repeat(length) }, metadata: { summary: "", pages: [] } });
   const tool = { name: "t", description: "", parameters: {} };
-  const toolsOf = (count: number): ItemBody => ({ kind: "added_tools", content: { tools: Array(count).fill(tool) }, metadata: { summary: "" } });
+  const toolsOf = (count: number): ItemBody => ({ kind: "added_tools", content: { tools: Array(count).fill(tool) }, metadata: null });
 
   expect(overSearchLimit(knowledge(MAX_KNOWLEDGE_CHARS))).toBe(false);
   expect(overSearchLimit(knowledge(MAX_KNOWLEDGE_CHARS + 1))).toBe(true);
@@ -205,29 +229,16 @@ test("a search result is over its limit past 50,000 characters, counting tools a
   expect(overSearchLimit(toolsOf(1300))).toBe(true);
 });
 
-test("tools gathered over several searches keep the latest that fit one search's limit, in order", () => {
-  const tool = (name: string) => ({ name, description: "d".repeat(9_000), parameters: {} });
-  const tools = ["a", "b", "c", "d", "e", "f", "g"].map(tool);
-
-  const kept = latestToolsWithinLimit(tools);
-
-  expect(kept.map((found) => found.name)).toEqual(["c", "d", "e", "f", "g"]);
-  expect(overSearchLimit({ kind: "added_tools", content: { tools: kept }, metadata: { summary: null } })).toBe(false);
-  expect(overSearchLimit({ kind: "added_tools", content: { tools: tools.slice(1) }, metadata: { summary: null } })).toBe(true);
-  expect(latestToolsWithinLimit(tools.slice(5))).toEqual(tools.slice(5));
-  expect(latestToolsWithinLimit([])).toEqual([]);
-});
-
-test("counting from the first, tools fit one search's limit, stopping at the first that doesn't", () => {
+test("counting from the first, tools fit the limit as the JSON the model reads, stopping at the first that doesn't", () => {
   const tool = (name: string, size = 9_000) => ({ name, description: "d".repeat(size), parameters: {} });
   const tools = ["a", "b", "c", "d", "e", "f", "g"].map((name) => tool(name));
-  const added = (some: ToolDefinition[]): ItemBody => ({ kind: "added_tools", content: { tools: some }, metadata: { summary: null } });
+  const chars = (some: ToolDefinition[]) => JSON.stringify(some).length;
 
   const count = countToolsWithinLimit(tools);
 
   expect(count).toBe(5);
-  expect(overSearchLimit(added(tools.slice(0, count)))).toBe(false);
-  expect(overSearchLimit(added(tools.slice(0, count + 1)))).toBe(true);
+  expect(chars(tools.slice(0, count))).toBeLessThanOrEqual(MAX_ADDED_TOOLS_CHARS);
+  expect(chars(tools.slice(0, count + 1))).toBeGreaterThan(MAX_ADDED_TOOLS_CHARS);
 
   // A small tool after one that doesn't fit is left out too, so the ones left out are always the last.
   expect(countToolsWithinLimit([tool("a"), tool("huge", MAX_ADDED_TOOLS_CHARS), tool("small", 10)])).toBe(1);

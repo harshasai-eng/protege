@@ -3,7 +3,8 @@ import {
   compactionText,
   cutNote,
   outputTooLargeText,
-  reminderText,
+  mcpServersText,
+  modeText,
   SUMMARY_INSTRUCTION,
   TASK_SUMMARY_INSTRUCTION,
 } from "../prompts/index.ts";
@@ -122,8 +123,8 @@ export async function summarize(request: ModelRequest, callModel: CallModelForRu
   return { text, responseInfo: response.info };
 }
 
-/** The task the user is on now, in a sentence or two: the query for knowledge and tool search. The same
- *  request as the next model call plus an instruction, so its prefix is cached. */
+/** The task the user is on now, in a sentence or two: the query for knowledge. The same request as the next model
+ *  call plus an instruction, so its prefix is cached. */
 export async function taskSummary(request: ModelRequest, callModel: CallModelForRun): Promise<string> {
   return (await summarize(request, callModel, TASK_SUMMARY_INSTRUCTION)).text;
 }
@@ -137,7 +138,9 @@ export function searchedFor(view: StoredItem[]): { pages: string[]; tools: strin
   };
 }
 
-/** Whether a search's result is over its limit, which would be a bug in the search. */
+/** Whether a search's result is over Protege's limit for it. Each search keeps within its limit itself, so this is a
+ *  bug in the search, or a service behind it that doesn't: checked where results enter the view, as every tool
+ *  output is capped there, whoever produced it. */
 export function overSearchLimit(item: ItemBody): boolean {
   switch (item.kind) {
     case "knowledge":
@@ -147,13 +150,6 @@ export function overSearchLimit(item: ItemBody): boolean {
     default:
       return false;
   }
-}
-
-/** The most recently added of these tools that fit within MAX_ADDED_TOOLS_CHARS together, in their order.
- *  For tools gathered over several searches, such as a sub-agent's from its parent: each search kept its own
- *  result within the limit, but together they can pass it. */
-export function latestToolsWithinLimit(tools: ToolDefinition[]): ToolDefinition[] {
-  return tools.slice(tools.length - countToolsWithinLimit([...tools].reverse()));
 }
 
 /** How many of these tools, from the first, fit within MAX_ADDED_TOOLS_CHARS together. Stops at the first that
@@ -178,27 +174,35 @@ export type ContextSummary = {
   responseInfo: ModelResponseInfo;
 };
 
-/** A reminder of the mode, when the view has none or its latest one shows another mode. */
-export function buildReminder(state: { mode: Mode; view: StoredItem[] }): ItemBody | null {
-  const { mode, view } = state;
+/** What a reminder tells the model about the session's current state. */
+export type ReminderState = { mode: Mode; mcpServers: string[] };
+
+/** A reminder of what changed since the model was last told, or null when nothing did. The latest reminder in view
+ *  holds everything told so far; with none, as at the start or after a compaction, nothing has been. */
+export function buildReminder(state: ReminderState, view: StoredItem[]): ItemBody | null {
   const latest = view.findLast((item) => item.kind === "reminder");
+  const told = latest?.kind === "reminder" ? latest.metadata : { mode: null, mcpServers: [] };
+  const lines: string[] = [];
 
-  if (latest?.kind === "reminder" && latest.metadata.mode === mode) {
-    return null;
-  }
+  if (state.mode !== told.mode) lines.push(modeText(state.mode));
+  if (!sameNames(state.mcpServers, told.mcpServers)) lines.push(mcpServersText(state.mcpServers));
 
-  return { kind: "reminder", content: { text: reminderText(mode) }, metadata: { mode } };
+  return lines.length > 0 ? { kind: "reminder", content: { text: lines.join("\n") }, metadata: state } : null;
+}
+
+function sameNames(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((name, index) => name === b[index]);
 }
 
 /** The most characters of one tool output the model sees. */
 export const MAX_TOOL_OUTPUT_CHARS = 50_000;
 
-/** The most a knowledge search adds: one item the model reads, the same scale as a tool output, so the
- *  view after a compaction (kept message, summary, knowledge, tools) stays well under the budget. */
+/** The most one knowledge search adds: one item the model reads, the same scale as a tool output, so the view after
+ *  a compaction (kept message, summary, knowledge, tools) stays well under the budget. */
 export const MAX_KNOWLEDGE_CHARS = 50_000;
 
-/** The most a tool search adds, as the model reads the definitions (JSON): the same scale as a tool output.
- *  How many tools that is, the search decides. */
+/** The most one batch of added tools takes, as the model reads the definitions (JSON): the same scale as a tool
+ *  output. The engine's tools without tool search are chosen to fit; a search keeps within it by finding a few. */
 export const MAX_ADDED_TOOLS_CHARS = 50_000;
 
 /** Per call. Over the threshold, "artifact" cuts the output and Session saves it in full;

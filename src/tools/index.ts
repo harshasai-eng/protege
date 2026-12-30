@@ -1,5 +1,5 @@
 import type { UserAnswer, Mode, ToolError, UserRequest } from "../protocol/index.ts";
-import { declinedText, PLAN_MODE_BLOCKED } from "../prompts/index.ts";
+import { declinedText, PLAN_MODE_BLOCKED, toolQuestion } from "../prompts/index.ts";
 import type { Image, SessionKind, ToolDefinition } from "../storage/index.ts";
 import type { Workspace } from "../workspace/index.ts";
 import type { PreparedCall, Tool } from "./define.ts";
@@ -25,7 +25,8 @@ export interface Tools {
   overflow(name: string): "artifact" | "error";
   /** Checks the call's arguments, asks the permission gate, runs it. Never throws: a failure is ToolResult.error */
   run(call: ToolCall, context: ToolContext): Promise<ToolResult>;
-  /** The tools beyond the built-ins, which reach the model through added_tools rather than the prompt */
+  /** The tools beyond the built-ins, which reach the model through added_tools rather than the prompt: all of them
+   *  at the start without tool search, or those search_tools finds */
   available: ToolDefinition[];
 }
 
@@ -47,15 +48,44 @@ export function createTools(extra: Tool[] = []): Tools {
   };
 }
 
-/** The tools this task needs that the view lacks, from the tools Protege can run. summary: the task summary.
- *  knowledge: what the knowledge search just found, whose text may name tools as advice. toolsInView: the names
- *  of the tools already added. Stays within context's MAX_ADDED_TOOLS_CHARS. Today a placeholder: no tools */
-export async function searchTools(_input: {
-  summary: string;
-  knowledge: string | null;
+/** Yes/no questions about the context, answered with the probability of yes for each, in order. Session binds the
+ *  provider's classify to the run, as it does for knowledge. */
+export type ClassifyForSearch = (request: { context: string; questions: string[] }) => Promise<number[]>;
+
+/** The probability of yes at which a tool is found, as for a knowledge page. */
+const CUTOFF = 0.5;
+/** The most tools one search finds: a few sharp matches, as other harnesses' searches return by default. */
+export const MAX_TOOLS_FOUND = 5;
+/** The most tools one search asks about: classify takes at most 400 questions (provider's MAX_QUESTIONS, which tools
+ *  can't import). api offers no more than these, so none is left unsearched without the user being told. */
+export const MAX_TOOLS_ASKED = 400;
+/** How much of a tool's description its question carries, as much as a knowledge page's description may have. An
+ *  MCP server's can run long. */
+const MAX_QUESTION_DESCRIPTION_CHARS = 1_024;
+
+/** The tools the query needs that aren't in view yet, best first, at most MAX_TOOLS_FOUND. */
+export async function searchTools(input: {
+  query: string;
+  tools: ToolDefinition[];
   toolsInView: string[];
+  classify: ClassifyForSearch;
 }): Promise<ToolDefinition[]> {
-  return [];
+  const { query, toolsInView, classify } = input;
+  const tools = input.tools.slice(0, MAX_TOOLS_ASKED);
+  const questions = tools.map((tool) => toolQuestion(tool.name, tool.description.slice(0, MAX_QUESTION_DESCRIPTION_CHARS)));
+
+  // Every tool is asked about, those in view too, and dropped after, as knowledge does with its pages.
+  const answers = await classify({ context: query, questions });
+
+  return (
+    tools
+      .map((tool, index) => ({ tool, probability: answers[index] ?? 0 }))
+      .filter(({ tool, probability }) => probability >= CUTOFF && !toolsInView.includes(tool.name))
+      // Highest first; sort is stable, so ties stay in the engine's order.
+      .sort((a, b) => b.probability - a.probability)
+      .slice(0, MAX_TOOLS_FOUND)
+      .map(({ tool }) => tool)
+  );
 }
 
 /** Only interactive sessions ask the user. Sub-agents don't start sub-agents of their own. */
@@ -152,6 +182,8 @@ export interface ToolContext {
   readArtifact(name: string): Promise<Uint8Array | null>;
   /** call_agent: runs a sub-agent on the task to its end and gives back its final reply */
   runSubagent(task: string): Promise<ToolResult>;
+  /** search_tools: finds the tools the query needs, which the model sees from its next call */
+  searchTools(query: string): Promise<ToolResult>;
   /** Records an error the tool swallowed, for whoever looks into it later. Never throws */
   logError(error: unknown, where: string): void;
 }
