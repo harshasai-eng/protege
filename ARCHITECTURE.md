@@ -1417,33 +1417,44 @@ so the welcome screen always stays at least a row shorter.
   to 8 rows, fewer in a short terminal; a longer list scrolls, and typing
   filters it by title or domain. Its height never changes, so nothing moves.
   While a session opens, which waits for the MCP servers, the picker gives way
-  to "Opening session…", so a second Enter can't open another. Ctrl-C leaves
+  to "Opening session…" beside the spinner's wings, so a second Enter can't
+  open another. Ctrl-C leaves
   at once, since nothing is held yet.
 - **Chat.** Finished entries go into `<Static>` and stay in scrollback: the
-  header, your messages on a gray band after a gray `›`, replies rendered from
-  Markdown, each finished tool call (`✓` or `✗`, its title and two lines of
-  output), the knowledge pages used and the tools added, and notices in
-  yellow. A resumed session replays its last run the same way, after "(N
+  header, your messages on a gray band after a gray `›` (wrapped lines start
+  under the first word), replies rendered from Markdown, each finished tool
+  call (`✓` or `✗`, its title cut to one line, and two lines of output), the
+  knowledge pages used and the tools added, notices in yellow, and after each
+  completed run a dim "Worked for 2m 10s", timed in the CLI from sending your
+  message until the run returns. A stopped run has its "Stopped:" line
+  instead, and a replayed run neither, since the engine doesn't keep how long
+  a run took. A resumed session replays its last run the same way, after "(N
   earlier messages)". The live area holds tool calls still running (`●`), then
-  the spinner (the activity's word and elapsed time) or a request, then the
-  input and a footer with the mode, the domain and the folder. `chat-state.ts`
-  turns each run event into state, a pure reducer tested on its own; a resumed
-  session's items go through it too, so they show as they did live. Enter
-  during a run waits and keeps the draft. Esc or Ctrl-C stops a run; Ctrl-C
-  again while it stops leaves, once disconnecting has saved the run's end.
-  Shift+Tab cycles Ask, Auto and Plan. Only `/finish` and `/exit` are
-  commands; another `/word` is explained, not sent. A refused message comes
-  back to the input.
-- **Requests** replace the spinner and the input with one prompt in a box.
+  the spinner (beating wings, the activity's word and elapsed time) or a
+  request, then the input and a footer with the mode, the domain and the
+  folder. `chat-state.ts` turns each run event into state, a pure reducer
+  tested on its own; a resumed session's items go through it too, so they show
+  as they did live. Enter during a run waits and keeps the draft. Esc or
+  Ctrl-C stops a run; Ctrl-C again while it stops leaves, once disconnecting
+  has saved the run's end. Shift+Tab cycles Ask, Auto and Plan. Only `/finish`
+  and `/exit` are commands; another `/word` is explained, not sent. A refused
+  message comes back to the input.
+- **Requests** replace the spinner and the input with one prompt in a box,
+  titled with Protege's mark `⠕⠪`: the wings at rest, the up and down strokes
+  at once, which also starts "Worked for".
   Approval shows at most four detail lines, and each request has an option
   that opens a one-line input for the user's own words. Questions go one at a
   time: ←/→ move between them, and Enter on the last sends them all. Esc
   answers "no" rather than stopping the run: approval declines, a plan isn't
   approved, and every question is skipped (`null`). Ctrl-C stops the run.
 - **Leaving.** `/finish` asks how it went (worked, didn't, or keep it open),
-  then for an optional note, finishes and exits; during a run it is refused.
-  `/exit`, or Ctrl-D on an empty input, leaves the session open to resume.
-  Ctrl-C at idle asks for a second press within two seconds.
+  then for an optional note, finishes and exits; during a run it is refused,
+  and Esc goes back to the chat. Keep it open, `/exit`, or Ctrl-D on an empty
+  input leaves the session open to resume. Ctrl-C at idle asks for a second
+  press within two seconds. Either way the input and footer give way to one
+  closing line, "Session finished. Protege will learn from how it went." or
+  "Session kept open. Run protege in ~/clients/acme to pick it up.", which is
+  what's left above the shell prompt.
 
 Colors are the terminal's named colors, so they suit light and dark themes:
 cyan for Protege, yellow for attention, green and red for results, magenta for
@@ -1451,7 +1462,8 @@ what Protege gains (knowledge and tools), and dim for detail. `markdown.ts`
 renders replies with headings and code names in cyan, links in blue, and
 tables with one line, under the header, and numbers on the right. The message
 band is the exception: one dark gray from the 256-color palette, since most
-terminals are dark; on a light one it shows as a darker bar.
+terminals are dark, with near-white text from the same palette, so it reads on
+any theme; on a light one it shows as a darker bar.
 
 Tests render components with `ink-testing-library`, typing keys into a fake
 stdin against a fake engine or session. Each key, event and first render goes

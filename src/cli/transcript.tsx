@@ -1,8 +1,9 @@
 import { Box, Text } from "ink";
 import type { Entry } from "./chat-state.ts";
-import { nameLines, OUTPUT_LINES, preview } from "./format.ts";
+import { nameLines, OUTPUT_LINES, preview, took } from "./format.ts";
 import { Header, HEADER_GAP } from "./header.tsx";
 import { toTerminal } from "./markdown.ts";
+import { MARK } from "./spinner.tsx";
 
 /** One finished entry. `spaced` puts a blank line before it; consecutive tool calls stay together. */
 export function EntryView(props: { entry: Entry; spaced: boolean; folder: string; columns: number }) {
@@ -13,6 +14,8 @@ export function EntryView(props: { entry: Entry; spaced: boolean; folder: string
 /** A dark gray behind your messages, from the 256-color palette, which no theme changes. Most terminals are dark;
  *  on a light one it shows as a darker bar. */
 const BAND = "ansi256(236)";
+/** Near white, from the same palette, so your words stay readable on the band whatever the theme's own text color. */
+const BAND_TEXT = "ansi256(255)";
 
 function content(entry: Entry, folder: string, columns: number) {
   switch (entry.kind) {
@@ -27,13 +30,13 @@ function content(entry: Entry, folder: string, columns: number) {
     case "earlier":
       return <Text dimColor>({entry.count} earlier {entry.count === 1 ? "message" : "messages"})</Text>;
     case "you":
-      // The band runs the full width.
+      // The band runs the full width; lines that wrap start under the first word, not under the ›.
       return (
         <Box width={columns} paddingX={1} backgroundColor={BAND}>
-          <Text>
-            <Text color="gray">› </Text>
-            {entry.text}
-          </Text>
+          <Box flexShrink={0} marginRight={1}>
+            <Text color="gray">›</Text>
+          </Box>
+          <Text color={BAND_TEXT}>{entry.text}</Text>
         </Box>
       );
     case "reply":
@@ -55,6 +58,13 @@ function content(entry: Entry, folder: string, columns: number) {
       );
     case "notice":
       return <Text color="yellow">{entry.text}</Text>;
+    case "worked":
+      // The spinner's wings, come to rest.
+      return (
+        <Text dimColor>
+          {MARK} Worked for {took(entry.ms)}
+        </Text>
+      );
   }
 }
 
@@ -73,7 +83,8 @@ function namesWidth(columns: number): number {
 function CallView({ title, output, failed }: { title: string; output: string; failed: boolean }) {
   return (
     <Box flexDirection="column" paddingLeft={CALL_INDENT}>
-      <Text>
+      {/* One line, as it was while running. */}
+      <Text wrap="truncate-end">
         <Text color={failed ? "red" : "green"}>{failed ? "✗ " : "✓ "}</Text>
         {title}
       </Text>

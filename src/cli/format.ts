@@ -98,6 +98,16 @@ export function modeColor(mode: Mode): "yellow" | "cyan" | undefined {
   return mode === "auto" ? "yellow" : mode === "plan" ? "cyan" : undefined;
 }
 
+/** How long a run took, as "Worked for" says it: seconds, then minutes and seconds, then hours and minutes. */
+export function took(ms: number): string {
+  // Never "0s": a run that finished took some time.
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
 /** What Protege is doing, as the spinner and a worker's progress say it. */
 export const ACTIVITY_WORDS: Record<RunActivity, string> = {
   working: "Working…",

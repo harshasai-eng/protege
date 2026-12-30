@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import type { SessionOutcome, UserAnswer, UserRequest } from "../api/index.ts";
 import { DETAIL_LINES, fit, preview } from "./format.ts";
 import { Picker } from "./picker.tsx";
+import { MARK } from "./spinner.tsx";
 
 /** What Protege is waiting on, as a prompt; every way out answers the request. */
 export function RequestPrompt({ request, onAnswer }: { request: UserRequest; onAnswer: (answer: UserAnswer) => void }) {
@@ -156,13 +157,15 @@ function PlanPrompt({ onAnswer }: { onAnswer: (answer: UserAnswer) => void }) {
 
 const OUTCOMES: Record<SessionOutcome, string> = { success: "It worked", failure: "It didn't work" };
 
-/** /finish: how it went, then an optional note. Esc keeps the session open. */
-export function FinishPrompt({ onFinish, onCancel }: { onFinish: (outcome: SessionOutcome, note: string) => void; onCancel: () => void }) {
+/** /finish: how it went, then an optional note. Keep it open leaves with the session open to resume; Esc goes back
+ *  to the chat. */
+export function FinishPrompt(props: { onFinish: (outcome: SessionOutcome, note: string) => void; onKeep: () => void; onCancel: () => void }) {
+  const { onFinish, onKeep, onCancel } = props;
   const [outcome, setOutcome] = useState<SessionOutcome | null>(null);
 
   if (outcome === null) {
     return (
-      <PromptBox title="Finish this session?" hint="↑↓ choose · enter select · esc keep it open">
+      <PromptBox title="Finish this session?" hint="↑↓ choose · enter select · esc back">
         <Text dimColor>This closes it for good, and Protege learns from how it went.</Text>
         <Box marginTop={1}>
           <Picker
@@ -171,7 +174,7 @@ export function FinishPrompt({ onFinish, onCancel }: { onFinish: (outcome: Sessi
               { key: "failure", label: OUTCOMES.failure },
               { key: "keep", label: "Keep it open" },
             ]}
-            onSelect={(key) => (key === "success" || key === "failure" ? setOutcome(key) : onCancel())}
+            onSelect={(key) => (key === "success" || key === "failure" ? setOutcome(key) : onKeep())}
             onBack={onCancel}
           />
         </Box>
@@ -186,13 +189,13 @@ export function FinishPrompt({ onFinish, onCancel }: { onFinish: (outcome: Sessi
   );
 }
 
-/** The gray rounded box every prompt shares: resting wings, a bold title, and a hint underneath. */
+/** The gray rounded box every prompt shares: Protege's mark, a bold title, and a hint underneath. */
 function PromptBox({ title, subtitle, hint, children }: { title: string; subtitle?: string; hint: string; children: ReactNode }) {
   return (
     <Box flexDirection="column">
       <Box borderStyle="round" borderColor="gray" flexDirection="column" paddingX={1}>
         <Text>
-          <Text color="cyan">⠒⠒ </Text>
+          <Text color="cyan">{MARK} </Text>
           <Text bold>{title}</Text>
           {subtitle !== undefined && <Text dimColor> · {subtitle}</Text>}
         </Text>

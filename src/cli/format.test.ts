@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { fit, fitFolder, homeRelative, modeColor, nextMode, preview, scrollTo, sessionRows, when } from "./format.ts";
+import { fit, fitFolder, homeRelative, modeColor, nextMode, preview, scrollTo, sessionRows, took, when } from "./format.ts";
 
 test("the window scrolls only when the selection leaves it", () => {
   // Moving within rows 0–7 of a window of 8 keeps it where it is.
@@ -25,6 +25,14 @@ test("session rows line up, cut long titles, and drop the domain when narrow", (
   expect(short?.detail).toBe("  Finance             yesterday");
 
   expect(sessionRows(sessions, 50, now)[0]?.detail).toBe("  yesterday");
+});
+
+test("a run's time reads in seconds, then minutes, then hours, and never as nothing", () => {
+  expect(took(200)).toBe("1s");
+  expect(took(59_000)).toBe("59s");
+  expect(took(60_000)).toBe("1m 0s");
+  expect(took(130_000)).toBe("2m 10s");
+  expect(took(3_725_000)).toBe("1h 2m");
 });
 
 test("fit cuts with an ellipsis or pads", () => {

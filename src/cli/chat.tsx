@@ -11,6 +11,9 @@ import { CALL_INDENT, EntryView, isSpaced } from "./transcript.tsx";
 /** How long "Press Ctrl-C again to exit" waits for the second press. */
 export const EXIT_WARNING_MS = 2000;
 
+/** How you left: the session finished, or kept open to resume. */
+type Leaving = "finished" | "kept";
+
 /** The conversation: finished entries in scrollback, and below them what's live, the input and the footer. */
 export function Chat({ session, folder }: { session: Session; folder: string }) {
   const { exit } = useApp();
@@ -21,10 +24,16 @@ export function Chat({ session, folder }: { session: Session; folder: string }) 
   const [inputKey, setInputKey] = useState(0);
   const [finishing, setFinishing] = useState(false);
   const [warning, setWarning] = useState(false);
+  const [leaving, setLeaving] = useState<Leaving | null>(null);
 
   function fail(cause: unknown) {
     exit(cause instanceof Error ? cause : new Error(String(cause)));
   }
+
+  // Exits once the closing line has replaced the input and footer, so it's the last thing left on screen.
+  useEffect(() => {
+    if (leaving !== null) exit();
+  }, [leaving]);
 
   function setInput(text: string) {
     setDraft(text);
@@ -42,7 +51,7 @@ export function Chat({ session, folder }: { session: Session; folder: string }) 
       dispatch({ type: "notice", text: cause.message });
       setInput(text);
     } finally {
-      dispatch({ type: "ended" });
+      dispatch({ type: "ended", at: Date.now() });
     }
   }
 
@@ -63,7 +72,7 @@ export function Chat({ session, folder }: { session: Session; folder: string }) 
   }
 
   function command(word: string) {
-    if (word === "/exit") return exit();
+    if (word === "/exit") return setLeaving("kept");
 
     if (word === "/finish") {
       if (state.run) dispatch({ type: "notice", text: "Finish after the run ends" });
@@ -89,7 +98,7 @@ export function Chat({ session, folder }: { session: Session; folder: string }) 
   async function finish(outcome: SessionOutcome, note: string) {
     try {
       await session.finish(outcome, note === "" ? undefined : note);
-      exit();
+      setLeaving("finished");
     } catch (cause) {
       // Nothing run yet, or a note that's too long: the session stays open.
       if (!(cause instanceof ApiError)) return fail(cause);
@@ -101,11 +110,11 @@ export function Chat({ session, folder }: { session: Session; folder: string }) 
   useInput((input, key) => {
     if (key.ctrl && input === "c") {
       // During a run: stop it; pressed again while it stops, leave (resume repairs the run).
-      if (state.run) return state.run.stopping ? exit() : stop();
-      return warning ? exit() : setWarning(true);
+      if (state.run) return state.run.stopping ? setLeaving("kept") : stop();
+      return warning ? setLeaving("kept") : setWarning(true);
     }
 
-    if (key.ctrl && input === "d" && draft === "" && !state.run && !finishing) return exit();
+    if (key.ctrl && input === "d" && draft === "" && !state.run && !finishing) return setLeaving("kept");
     // Esc in a prompt answers the prompt; otherwise it stops the run.
     if (key.escape && state.run && !state.run.stopping && !state.request) return stop();
 
@@ -122,22 +131,41 @@ export function Chat({ session, folder }: { session: Session; folder: string }) 
     return () => clearTimeout(timer);
   }, [warning]);
 
+  const statics = (
+    <Static items={state.entries}>
+      {(entry, index) => (
+        <EntryView key={entry.key} entry={entry} spaced={isSpaced(state.entries, index)} folder={folder} columns={columns} />
+      )}
+    </Static>
+  );
+
+  if (leaving !== null) {
+    return (
+      <>
+        {statics}
+        <Box marginTop={1}>
+          <Text>
+            {leaving === "finished"
+              ? "Session finished. Protege will learn from how it went."
+              : `Session kept open. Run protege in ${folder} to pick it up.`}
+          </Text>
+        </Box>
+      </>
+    );
+  }
+
   const showInput = state.request === null && !finishing;
   // Whatever sits above the input keeps a blank line between them.
   const aboveInput = showInput && (state.calls.length > 0 || state.run !== null);
 
   return (
     <>
-      <Static items={state.entries}>
-        {(entry, index) => (
-          <EntryView key={entry.key} entry={entry} spaced={isSpaced(state.entries, index)} folder={folder} columns={columns} />
-        )}
-      </Static>
+      {statics}
       <Box flexDirection="column" marginTop={1} marginBottom={aboveInput ? 1 : 0} rowGap={1}>
         {state.calls.length > 0 && (
           <Box flexDirection="column" paddingLeft={CALL_INDENT}>
             {state.calls.map((call) => (
-              <Text key={call.id}>
+              <Text key={call.id} wrap="truncate-end">
                 <Text color="cyan">● </Text>
                 {call.title}
               </Text>
@@ -148,7 +176,11 @@ export function Chat({ session, folder }: { session: Session; folder: string }) 
           <Spinner activity={state.run.activity} stopping={state.run.stopping} startedAt={state.run.startedAt} />
         )}
         {state.request && <RequestPrompt key={state.request.callItemId} request={state.request.request} onAnswer={answer} />}
-        {finishing && <FinishPrompt onFinish={(outcome, note) => void finish(outcome, note)} onCancel={() => setFinishing(false)} />}
+        {finishing && <FinishPrompt
+            onFinish={(outcome, note) => void finish(outcome, note)}
+            onKeep={() => setLeaving("kept")}
+            onCancel={() => setFinishing(false)}
+          />}
       </Box>
       {showInput && (
         <>

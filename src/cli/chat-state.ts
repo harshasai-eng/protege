@@ -1,4 +1,4 @@
-import type { ClientItem, Mode, RunActivity, RunEvent, SessionInfo, UserRequest } from "../api/index.ts";
+import type { ClientItem, Mode, RunActivity, RunEndReason, RunEvent, SessionInfo, UserRequest } from "../api/index.ts";
 import { STOP_REASONS } from "./format.ts";
 
 /** One finished thing in the transcript. Once printed it never changes. */
@@ -11,14 +11,17 @@ export type Entry =
   | { key: string; kind: "summarized" }
   | { key: string; kind: "knowledge"; pages: string[] }
   | { key: string; kind: "added_tools"; tools: string[] }
-  | { key: string; kind: "notice"; text: string };
+  | { key: string; kind: "notice"; text: string }
+  /** How long a completed run took, from your message to its result. */
+  | { key: string; kind: "worked"; ms: number };
 
 export type ChatState = {
   entries: Entry[];
   /** Tool calls still running: they wait in the live area until their output arrives. */
   calls: { id: number; title: string }[];
   mode: Mode;
-  run: { startedAt: number; activity: RunActivity; stopping: boolean } | null;
+  /** endReason: how the run ended, once its result has come. */
+  run: { startedAt: number; activity: RunActivity; stopping: boolean; endReason?: RunEndReason } | null;
   request: { callItemId: number; request: UserRequest } | null;
 };
 
@@ -26,7 +29,7 @@ export type ChatAction =
   | { type: "event"; event: RunEvent }
   | { type: "started"; at: number }
   | { type: "stopping" }
-  | { type: "ended" }
+  | { type: "ended"; at: number }
   | { type: "answered" }
   | { type: "mode"; mode: Mode }
   | { type: "notice"; text: string };
@@ -92,8 +95,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, run: { startedAt: action.at, activity: "working", stopping: false } };
     case "stopping":
       return state.run ? { ...state, run: { ...state.run, stopping: true }, request: null } : state;
-    case "ended":
-      return { ...state, run: null, calls: [], request: null };
+    case "ended": {
+      // A stopped run already says so in its "Stopped:" line.
+      const run = state.run;
+      const ended = { ...state, run: null, calls: [], request: null };
+      return run?.endReason === "completed"
+        ? withEntry(ended, { key: `worked:${state.entries.length}`, kind: "worked", ms: action.at - run.startedAt })
+        : ended;
+    }
     case "answered":
       return { ...state, request: null };
     case "mode":
@@ -136,7 +145,7 @@ function applyEvent(state: ChatState, event: RunEvent): ChatState {
     case "notice":
       return withNotice(state, event.text);
     case "run_result":
-      // The run's end is "ended", dispatched once run() returns, refused or not.
-      return state;
+      // Kept for "ended", dispatched once run() returns, refused or not.
+      return state.run ? { ...state, run: { ...state.run, endReason: event.endReason } } : state;
   }
 }

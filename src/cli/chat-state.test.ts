@@ -91,7 +91,21 @@ test("stopping drops a waiting request, and the run's end clears what was live",
 
   expect(stopping.request).toBeNull();
   expect(stopping.run?.stopping).toBe(true);
-  expect(chatReducer(stopping, { type: "ended" }).run).toBeNull();
+  expect(chatReducer(stopping, { type: "ended", at: 0 }).run).toBeNull();
+});
+
+test("a completed run ends with how long it took; a stopped or refused one doesn't", () => {
+  const worked = (state: ChatState) => state.entries.filter(({ kind }) => kind === "worked");
+
+  const completed = apply(running(), { kind: "run_result", endReason: "completed" });
+  expect(worked(chatReducer(completed, { type: "ended", at: 130_000 }))).toEqual([{ key: "worked:1", kind: "worked", ms: 130_000 }]);
+
+  // Its "Stopped:" line says how it ended.
+  const cancelled = apply(running(), { kind: "run_result", endReason: "cancelled" });
+  expect(worked(chatReducer(cancelled, { type: "ended", at: 5_000 }))).toEqual([]);
+
+  // Refused before it started: no result came.
+  expect(worked(chatReducer(running(), { type: "ended", at: 5_000 }))).toEqual([]);
 });
 
 test("a resumed session shows its last run, with how many messages came before", () => {

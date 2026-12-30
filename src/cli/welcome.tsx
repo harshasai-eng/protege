@@ -5,6 +5,7 @@ import { ApiError, type Domain, type Engine, type Session, type SessionSummary }
 import { homeRelative, sessionRows } from "./format.ts";
 import { Header, HEADER_GAP } from "./header.tsx";
 import { ListPicker } from "./list-picker.tsx";
+import { Flapping } from "./spinner.tsx";
 
 type Step =
   | { kind: "loading" }
@@ -161,7 +162,7 @@ export function Welcome({ engine, workspaceId, animate, onOpen }: WelcomeProps) 
         );
 
       case "opening":
-        return <Text dimColor>Opening session…</Text>;
+        return <Flapping word="Opening session…" />;
 
       case "naming":
         return (

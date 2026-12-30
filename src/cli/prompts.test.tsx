@@ -110,7 +110,7 @@ test("a plan is carried out in Ask or Auto mode, or sent back with what to chang
 
 test("finishing asks how it went, then for an optional note; Esc goes back", async () => {
   const onFinish = vi.fn();
-  const { lastFrame, stdin } = render(<FinishPrompt onFinish={onFinish} onCancel={vi.fn()} />);
+  const { lastFrame, stdin } = render(<FinishPrompt onFinish={onFinish} onKeep={vi.fn()} onCancel={vi.fn()} />);
   await press(stdin, keys.enter);
   expect(lastFrame()).toContain("Finish this session? · It worked");
   expect(lastFrame()).toContain("Anything to note for next time?");
@@ -122,11 +122,18 @@ test("finishing asks how it went, then for an optional note; Esc goes back", asy
   expect(onFinish).toHaveBeenCalledWith("failure", "");
 });
 
-test("Esc on how it went keeps the session open", async () => {
+test("Keep it open leaves the session open; Esc goes back to the chat", async () => {
+  const onKeep = vi.fn();
   const onCancel = vi.fn();
-  const { stdin } = render(<FinishPrompt onFinish={vi.fn()} onCancel={onCancel} />);
+  const { lastFrame, stdin } = render(<FinishPrompt onFinish={vi.fn()} onKeep={onKeep} onCancel={onCancel} />);
+  // Titled with Protege's mark, as every prompt is.
+  expect(lastFrame()).toContain("⠕⠪ Finish this session?");
 
   await settle(() => stdin.write(keys.escape));
+  expect(onCancel).toHaveBeenCalledTimes(1);
+  expect(onKeep).not.toHaveBeenCalled();
 
+  await press(stdin, keys.down, keys.down, keys.enter);
+  expect(onKeep).toHaveBeenCalledTimes(1);
   expect(onCancel).toHaveBeenCalledTimes(1);
 });

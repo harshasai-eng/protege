@@ -63,7 +63,14 @@ async function chat(fake: ReturnType<typeof fakeSession>) {
     );
   });
 
-  return { ...screen, exited, press: (...sequence: string[]) => press(screen.stdin, ...sequence), screenText: () => screen.frames.join("\n") };
+  return {
+    ...screen,
+    exited,
+    press: (...sequence: string[]) => press(screen.stdin, ...sequence),
+    screenText: () => screen.frames.join("\n"),
+    // What's left on screen after leaving: the test renderer ends on blank frames once unmounted.
+    leftOnScreen: () => screen.frames.filter((frame) => frame.trim() !== "").at(-1) ?? "",
+  };
 }
 
 test("a resumed session shows the header and its last run with the earlier count", async () => {
@@ -232,7 +239,7 @@ test("a request replaces the spinner and the input, and the answer goes back to 
 
 test("/finish asks how it went, finishes the session, and leaves", async () => {
   const fake = fakeSession();
-  const { exited, lastFrame, press } = await chat(fake);
+  const { exited, lastFrame, leftOnScreen, press } = await chat(fake);
 
   await press("/finish", keys.enter);
   expect(lastFrame()).toContain("Finish this session?");
@@ -241,6 +248,10 @@ test("/finish asks how it went, finishes the session, and leaves", async () => {
 
   expect(fake.session.finish).toHaveBeenCalledWith("success", "Bank feed was late");
   expect(exited).toHaveBeenCalled();
+  // One closing line in place of the input and footer.
+  expect(leftOnScreen()).toContain("Session finished. Protege will learn from how it went.");
+  expect(leftOnScreen()).not.toContain("Tell Protege");
+  expect(leftOnScreen()).not.toContain("Ask mode");
 });
 
 test("/finish during a run is refused until it ends", async () => {
@@ -255,7 +266,7 @@ test("/finish during a run is refused until it ends", async () => {
 
 test("Ctrl-C at idle warns first; a second press within two seconds leaves", async () => {
   const fake = fakeSession();
-  const { exited, lastFrame, press } = await chat(fake);
+  const { exited, lastFrame, leftOnScreen, press } = await chat(fake);
 
   await press(keys.ctrlC);
   expect(lastFrame()).toContain("Press Ctrl-C again to exit");
@@ -263,6 +274,7 @@ test("Ctrl-C at idle warns first; a second press within two seconds leaves", asy
 
   await press(keys.ctrlC);
   expect(exited).toHaveBeenCalled();
+  expect(leftOnScreen()).toContain("Session kept open. Run protege in ~/books to pick it up.");
 });
 
 test("the Ctrl-C warning clears after two seconds", async () => {
@@ -289,11 +301,24 @@ test("Ctrl-C during a run stops it; pressed again while it stops, it leaves", as
   expect(exited).toHaveBeenCalled();
 });
 
-test("/exit leaves", async () => {
+test("/exit leaves, saying how to pick the session up", async () => {
   const fake = fakeSession();
-  const { exited, press } = await chat(fake);
+  const { exited, leftOnScreen, press } = await chat(fake);
 
   await press("/exit", keys.enter);
 
   expect(exited).toHaveBeenCalled();
+  expect(leftOnScreen()).toContain("Session kept open. Run protege in ~/books to pick it up.");
+  expect(leftOnScreen()).not.toContain("Ask mode");
+});
+
+test("a finished run leaves the mark and how long it worked", async () => {
+  const fake = fakeSession();
+  const { press, screenText } = await chat(fake);
+
+  await press("Go", keys.enter);
+  expect(screenText()).not.toContain("Worked for");
+
+  await fake.end();
+  expect(screenText()).toMatch(/⠕⠪ Worked for \d+s/);
 });
