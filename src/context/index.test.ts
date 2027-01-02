@@ -183,7 +183,7 @@ test("over the budget, the model summarizes and the compaction keeps only the la
   expect(model.calls).toEqual([{ ...over, summaryInstruction: SUMMARY_INSTRUCTION }]);
   expect(compaction).toEqual({
     kind: "compaction",
-    content: { summary: "Earlier work in this conversation was summarized to save space:\n\nGoal: fix the bug." },
+    content: { summary: "Earlier work in this conversation was summarized to save space.\nIf you found tools with search_tools, they were removed. Search again for any you need.\n\nGoal: fix the bug." },
     metadata: { keep: [4], responseInfo: info, estimateBefore: estimateRequestTokens(over) },
   });
 });

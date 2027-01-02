@@ -26,13 +26,14 @@ import {
 } from "../context/index.ts";
 import {
   instructionsFor,
+  knowledgeText,
   NO_TOOLS_FOUND,
+  searchFailedText,
   stoppedText,
   SUBAGENT_NO_REPLY,
   subagentStoppedText,
   TOOL_NOT_RUN,
   TOOL_SEARCH_OFF,
-  toolSearchFailedText,
   toolsFoundText,
 } from "../prompts/index.ts";
 import {
@@ -53,8 +54,8 @@ import {
   type StoredItem,
   type ToolDefinition,
 } from "../storage/index.ts";
-import type { ClassifyForRun, Knowledge } from "../knowledge/index.ts";
-import { listBuiltInTools, searchTools, type ToolContext, type ToolResult, type Tools } from "../tools/index.ts";
+import type { ClassifyForRun, FoundPage, Knowledge } from "../knowledge/index.ts";
+import { listBuiltInTools, type ToolContext, type ToolResult, type Tools } from "../tools/index.ts";
 import { firstLine } from "../utils/index.ts";
 import { createWorkspace, type Workspace } from "../workspace/index.ts";
 
@@ -79,7 +80,6 @@ export type SessionDependencies = {
 };
 
 type ToolCallItem = Extract<StoredItem, { kind: "tool_call" }>;
-type KnowledgeItem = Extract<ItemBody, { kind: "knowledge" }>;
 
 /** A tool paused on a question to the user; respond() resumes it. */
 type WaitingRequest = { request: UserRequest; resolve: (answer: UserAnswer) => void };
@@ -322,28 +322,23 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
       // When to search: once a run starts, and again after a compaction drops what search added.
       let needsSearch = true;
 
-      // What search_tools found this turn, added before the next model call: after any compaction, so it's never
-      // compacted straight away, and with the reminder, so it lands in one known place after the turn's outputs.
-      let foundTools: ToolDefinition[] = [];
-
-      /** A lesson over Protege's limit is a bug in the search: logged and left out whole, so it never threatens the
-       *  budget, and the user told. */
-      function withinLimit(lesson: KnowledgeItem): boolean {
-        if (!overSearchLimit(lesson)) return true;
-        void logError(deps.paths.home, new Error("A knowledge result was over its limit"), `search ${id}`);
-        emit({ kind: "notice", text: "Past work wasn't used for this task: an error in Protege." });
-        return false;
-      }
-
       /** Lessons for the task that the view lacks, or none. A failure is logged, the user told, and the run goes
        *  on without them: missing lessons never stop the work. A cancel still stops the run. */
-      async function findLessons(summary: string, pagesInView: string[]): Promise<KnowledgeItem | null> {
+      async function findLessons(task: string, exclude: string[]): Promise<ItemBody | null> {
         try {
-          return await deps.knowledge.search({ domain: options.domain.name, summary, pagesInView, classify });
+          const { pages } = await deps.knowledge.search({ task, domain: options.domain.name, exclude }, classify);
+
+          if (pages.length === 0) {
+            return null;
+          }
+
+          const lessons = knowledgeItem(task, pages);
+          checkSearchLimit(lessons);
+          return lessons;
         } catch (error) {
           if (signal.aborted) throw error;
           void logError(deps.paths.home, error, `search ${id}`);
-          emit({ kind: "notice", text: `Past work wasn't used for this task: ${failureReason(error)}.` });
+          emit({ kind: "notice", text: searchFailedText("Knowledge", failureReason(error)) });
           return null;
         }
       }
@@ -357,9 +352,9 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
 
         if (deps.config.knowledge === "on" && !parent) {
           emit({ kind: "activity", activity: "learning" });
-          const summary = await taskSummary(modelRequest(), callModel);
-          const lesson = await findLessons(summary, inView.pages);
-          if (lesson && withinLimit(lesson)) found.push(lesson);
+          const task = await taskSummary(modelRequest(), callModel);
+          const lessons = await findLessons(task, inView.pages);
+          if (lessons) found.push(lessons);
         }
 
         if (deps.config.tool_search === "off") {
@@ -370,33 +365,27 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
         return found;
       }
 
-      /** search_tools: the tools the query needs that the view and this turn's earlier searches lack, as many as the
-       *  search returns. A failure, or a result over Protege's limit, goes back to the model, logged like a knowledge
-       *  failure; a cancel still stops the run. */
+      /** search_tools: the tools the query needs that the view lacks, which the loop saves with the output. A failure is
+       *  logged and goes back to the model; a cancel still stops the run. */
       async function findTools(query: string): Promise<ToolResult> {
         if (deps.config.tool_search === "off") {
           return { output: TOOL_SEARCH_OFF, error: "failed", image: null };
         }
 
-        const toolsInView = [...searchedFor(history).tools, ...foundTools.map((tool) => tool.name)];
-        let found: ToolDefinition[];
-
         try {
-          found = await searchTools({ query, tools: deps.tools.available, toolsInView, classify });
+          const { tools } = await deps.tools.search({ query, exclude: searchedFor(history).tools }, classify);
+
+          if (tools.length === 0) {
+            return { output: NO_TOOLS_FOUND, error: null, image: null };
+          }
+
+          checkSearchLimit(addedTools(tools));
+          return { output: toolsFoundText(tools.map((tool) => tool.name)), error: null, image: null, addedTools: tools };
         } catch (error) {
           if (signal.aborted) throw error;
           void logError(deps.paths.home, error, `search_tools ${id}`);
-          return { output: toolSearchFailedText(failureReason(error)), error: "failed", image: null };
+          return { output: searchFailedText("Tool", failureReason(error)), error: "failed", image: null };
         }
-
-        // Left out whole, as a lesson over its limit is: the model hears the search failed.
-        if (overSearchLimit(addedTools(found))) {
-          void logError(deps.paths.home, new Error("A tool search result was over its limit"), `search_tools ${id}`);
-          return { output: toolSearchFailedText("an error in Protege"), error: "failed", image: null };
-        }
-
-        foundTools.push(...found);
-        return { output: found.length > 0 ? toolsFoundText(found.length) : NO_TOOLS_FOUND, error: null, image: null };
       }
 
       async function loop(): Promise<RunEndReason> {
@@ -419,11 +408,10 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
 
           // Shown before the call whenever the session's state differs from what the model was last told.
           const reminder = buildReminder({ mode: currentMode(), mcpServers: deps.mcpServers }, history);
-          const added = [...found, ...(foundTools.length > 0 ? [addedTools(foundTools)] : []), ...(reminder ? [reminder] : [])];
+          const added = [...found, ...(reminder ? [reminder] : [])];
 
           if (added.length > 0) {
             await save(added.map((item) => ({ ...item, turnIndex: turn, providerItem: null })));
-            foundTools = [];
           }
 
           // The client's word goes back to working for the loop's own call, after a search, compaction or retry.
@@ -469,7 +457,10 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
                   }
                 : null;
 
-            await save([toToolOutput(call, { ...result, output: capped.output, error }, artifact, turn)]);
+            // The tools a search found are saved with its output, so neither is ever there without the other.
+            const added: NewItem[] = result.addedTools ? [{ ...addedTools(result.addedTools), turnIndex: turn, providerItem: null }] : [];
+
+            await save([toToolOutput(call, { ...result, output: capped.output, error }, artifact, turn), ...added]);
             unanswered.shift();
           }
 
@@ -497,14 +488,12 @@ function liveSession(deps: SessionDependencies, options: CreateLiveSessionOption
         }
       }
 
-      // The one place a run ends. A stop answers every unanswered call, keeps the tools a search found before the
-      // next call could see them, then says why it stopped. Items are sent only once saved, since their ids come
-      // from the save.
+      // The one place a run ends. A stop answers every unanswered call, then says why it stopped. Items are sent
+      // only once saved, since their ids come from the save.
       const stopReason = endReason === "completed" ? null : endReason;
-      const kept: NewItem[] = foundTools.length > 0 ? [{ ...addedTools(foundTools), turnIndex: turn, providerItem: null }] : [];
       const last: NewItem[] = stopReason
-        ? [...unanswered.map((call) => notRunOutput(call, stopReason, turn)), ...kept, stoppedItem(stopReason, turn)]
-        : kept;
+        ? [...unanswered.map((call) => notRunOutput(call, stopReason, turn)), stoppedItem(stopReason, turn)]
+        : [];
 
       try {
         publish(await deps.storage.endRun({ sessionId: id, runIndex, endReason, items: last }));
@@ -773,8 +762,22 @@ function toToolOutput(
   };
 }
 
-/** Why a search failed, for a notice, in the words a stopped run uses for the same cause. */
+/** A search's result was over Protege's limit: a bug in the search, or a service that doesn't keep its word. */
+class SearchTooLargeError extends Error {
+  override name = "SearchTooLargeError";
+}
+
+/** Throws when a search's item is over Protege's limit: it's left out whole, since half a page or half a tool is worse
+ *  than none. */
+function checkSearchLimit(item: ItemBody): void {
+  if (overSearchLimit(item)) {
+    throw new SearchTooLargeError("The search's result was over Protege's limit");
+  }
+}
+
+/** Why a search failed, with provider failures in the words a stopped run uses. */
 function failureReason(error: unknown): string {
+  if (error instanceof SearchTooLargeError) return "the result was too large";
   if (error instanceof ProviderError && error.endReason === "provider_unavailable") return "the model provider couldn't be reached";
   if (error instanceof ProviderError && error.endReason === "provider_error") return "the model provider returned an error";
   return "an error in Protege";
@@ -849,6 +852,10 @@ function toClientItem(item: StoredItem): ClientItem {
     case "other":
       return { id, kind: item.kind };
   }
+}
+
+function knowledgeItem(task: string, pages: FoundPage[]): ItemBody {
+  return { kind: "knowledge", content: { text: knowledgeText(pages) }, metadata: { summary: task, pages: pages.map((page) => page.id) } };
 }
 
 function addedTools(tools: ToolDefinition[]): ItemBody {

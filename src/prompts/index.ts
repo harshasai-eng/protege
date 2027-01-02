@@ -95,9 +95,15 @@ File paths, names, numbers and anything else needed to continue.
 
 Be concise. Answer in text only; don't call any tools.`;
 
-/** What the model reads in place of the conversation a compaction summarized. */
+/** What the model reads in place of the conversation a compaction summarized: what it must know about the compaction,
+ *  then the summary. */
 export function compactionText(summary: string): string {
-  return `Earlier work in this conversation was summarized to save space:\n\n${summary}`;
+  return [
+    "Earlier work in this conversation was summarized to save space.",
+    "If you found tools with search_tools, they were removed. Search again for any you need.",
+    "",
+    summary,
+  ].join("\n");
 }
 
 /** What knowledge asks about each page, for the task summary. */
@@ -106,8 +112,8 @@ export function knowledgeQuestion(description: string): string {
 }
 
 /** The lessons a search found, each page tagged with its id. A lesson may come from a session with other tools. */
-export function knowledgeText(pages: { id: string; body: string }[]): string {
-  const lessons = pages.map((page) => `<page id="${page.id}">\n${page.body}\n</page>`);
+export function knowledgeText(pages: { id: string; text: string }[]): string {
+  const lessons = pages.map((page) => `<page id="${page.id}">\n${page.text}\n</page>`);
   const intro = "Lessons from past work that apply to this task. A lesson may name a tool you don't have.";
   return [intro, ...lessons].join("\n\n");
 }
@@ -149,9 +155,10 @@ export function toolQuestion(name: string, description: string): string {
   return `Does the task need this tool? ${name}: ${description}`;
 }
 
-/** search_tools' output: how many tools it added, whose definitions the model sees from its next step. */
-export function toolsFoundText(count: number): string {
-  return count === 1 ? "Found 1 tool. It's available now." : `Found ${count} tools. They're available now.`;
+/** search_tools' output: the tools it added, whose definitions the model sees from its next step. */
+export function toolsFoundText(names: string[]): string {
+  const list = names.join(", ");
+  return names.length === 1 ? `Found 1 tool: ${list}. It's available now.` : `Found ${names.length} tools: ${list}. They're available now.`;
 }
 
 /** search_tools' output when nothing new matched; what's already in view isn't found again. */
@@ -160,9 +167,9 @@ export const NO_TOOLS_FOUND = "No new tools matched.";
 /** search_tools' output with tool search off: the engine's tools were all added at the start. */
 export const TOOL_SEARCH_OFF = "Tool search is off: every tool you can use is already available.";
 
-/** search_tools' output when the search itself failed, in the words a failed knowledge search uses. */
-export function toolSearchFailedText(reason: string): string {
-  return `The search failed: ${reason}. Try again, or go on without it.`;
+/** What a failed search says, whoever hears it: the user for knowledge, the model for tools. */
+export function searchFailedText(search: "Knowledge" | "Tool", reason: string): string {
+  return `${search} search failed: ${reason}. The task can continue without it.`;
 }
 
 /** Marks where a command's output was cut; the full output is in the named artifact. */

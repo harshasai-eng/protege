@@ -14,7 +14,7 @@ const allowedImports: Record<string, string[]> = {
 
   mcp: ["protocol", "utils"],
   prompts: ["protocol"],
-  knowledge: ["protocol", "storage", "prompts"],
+  knowledge: ["protocol", "prompts"],
   context: ["protocol", "storage", "provider", "prompts"],
   tools: ["protocol", "storage", "prompts", "workspace", "mcp", "utils"],
 

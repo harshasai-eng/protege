@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { knowledgeQuestion, knowledgeText } from "../prompts/index.ts";
 import { MAX_KNOWLEDGE_CHARS } from "../context/index.ts";
-import { createKnowledge, MAX_DESCRIPTION_CHARS, MAX_PAGE_CHARS, parsePage, readPages, type ClassifyForRun } from "./index.ts";
+import { createKnowledge, MAX_DESCRIPTION_CHARS, MAX_PAGE_CHARS, parsePage, readPages, type ClassifyForRun, type FoundPage } from "./index.ts";
 
 let home: string;
 let folder: string;
@@ -111,7 +111,7 @@ describe("a domain's pages", () => {
 });
 
 describe("a search", () => {
-  const summary = "Reconcile the March bank feed";
+  const task = "Reconcile the March bank feed";
 
   /** A classify that answers each page's question with the probability given for its description. */
   function answering(probabilities: Record<string, number>) {
@@ -119,85 +119,83 @@ describe("a search", () => {
     return vi.fn<ClassifyForRun>(async ({ questions }) => questions.map((question) => byQuestion.get(question) ?? 0));
   }
 
-  const search = (classify: ClassifyForRun, pagesInView: string[] = [], domain = "Finance") =>
-    createKnowledge(home).search({ domain, summary, pagesInView, classify });
+  const search = (classify: ClassifyForRun, exclude: string[] = [], domain = "Finance") =>
+    createKnowledge(home).search({ task, domain, exclude }, classify);
 
-  test("asks about every page and adds those likely needed, highest first, as one item", async () => {
+  const ids = ({ pages }: { pages: FoundPage[] }) => pages.map((found) => found.id);
+
+  test("asks about every page and returns those likely needed, highest first, by id and text", async () => {
     await write("a.md", page("Accruals", "Accrue at month end."));
     await write("b.md", page("Bank reconciliation", "Match by date."));
     await write("c.md", page("Cash forecasting", "Forecast weekly."));
     const classify = answering({ Accruals: 0.5, "Bank reconciliation": 0.97, "Cash forecasting": 0.49 });
 
-    const item = await search(classify);
+    const found = await search(classify);
 
     expect(classify).toHaveBeenCalledWith({
-      context: summary,
+      context: task,
       questions: ["Accruals", "Bank reconciliation", "Cash forecasting"].map(knowledgeQuestion),
     });
-    expect(item).toEqual({
-      kind: "knowledge",
-      content: {
-        text: knowledgeText([
-          { id: "b", body: "Match by date." },
-          { id: "a", body: "Accrue at month end." },
-        ]),
-      },
-      metadata: { summary, pages: ["b", "a"] },
+    expect(found).toEqual({
+      pages: [
+        { id: "b", text: "Match by date." },
+        { id: "a", text: "Accrue at month end." },
+      ],
     });
   });
 
-  test("still asks about the pages in view, so the rest are judged beside them, but never adds them again", async () => {
+  test("still asks about excluded pages, so the rest are judged beside them, but never returns them", async () => {
     await write("a.md", page("Accruals", "Accrue at month end."));
     await write("b.md", page("Bank reconciliation", "Match by date."));
     const classify = answering({ Accruals: 0.6, "Bank reconciliation": 0.97 });
 
-    const item = await search(classify, ["b"]);
+    const found = await search(classify, ["b"]);
 
     expect(classify.mock.calls[0]?.[0].questions).toHaveLength(2);
-    expect(item?.metadata.pages).toEqual(["a"]);
+    expect(ids(found)).toEqual(["a"]);
   });
 
-  test("adds at most 5 pages, keeping ties in id order", async () => {
+  test("returns at most 5 pages, keeping ties in id order", async () => {
     for (const id of ["a", "b", "c", "d", "e", "f", "g"]) await write(`${id}.md`, page(`Topic ${id}`, `Lesson ${id}.`));
     const classify = answering({ "Topic a": 0.8, "Topic b": 0.8, "Topic c": 0.8, "Topic d": 0.8, "Topic e": 0.9, "Topic f": 0.8, "Topic g": 0.8 });
 
-    expect((await search(classify))?.metadata.pages).toEqual(["e", "a", "b", "c", "d"]);
+    expect(ids(await search(classify))).toEqual(["e", "a", "b", "c", "d"]);
   });
 
   test("keeps within Protege's limit by construction: 5 of the largest pages, with the longest ids, fit", async () => {
-    const ids = ["a", "b", "c", "d", "e"].map((letter) => letter.repeat(200));
-    for (const id of ids) await write(`${id}.md`, page(`Topic ${id}`, "x".repeat(MAX_PAGE_CHARS)));
+    const longest = ["a", "b", "c", "d", "e"].map((letter) => letter.repeat(200));
+    for (const id of longest) await write(`${id}.md`, page(`Topic ${id}`, "x".repeat(MAX_PAGE_CHARS)));
     const classify = vi.fn<ClassifyForRun>(async ({ questions }) => questions.map(() => 1));
 
-    const item = await search(classify);
+    const { pages } = await search(classify);
 
-    expect(item?.metadata.pages).toHaveLength(5);
-    expect(item?.content.text.length).toBeLessThanOrEqual(MAX_KNOWLEDGE_CHARS);
+    expect(pages).toHaveLength(5);
+    expect(knowledgeText(pages).length).toBeLessThanOrEqual(MAX_KNOWLEDGE_CHARS);
   });
 
   test("asks about at most the first 400 pages, by id, which is all classify takes", async () => {
-    const ids = Array.from({ length: 401 }, (_, n) => `p${String(n).padStart(3, "0")}`);
-    for (const id of ids) await write(`${id}.md`, page(`Topic ${id}`, `Lesson ${id}.`));
+    const all = Array.from({ length: 401 }, (_, n) => `p${String(n).padStart(3, "0")}`);
+    for (const id of all) await write(`${id}.md`, page(`Topic ${id}`, `Lesson ${id}.`));
     const classify = answering({ "Topic p399": 0.9, "Topic p400": 0.9 });
 
-    const item = await search(classify);
+    const found = await search(classify);
 
     expect(classify.mock.calls[0]?.[0].questions).toHaveLength(400);
-    expect(item?.metadata.pages).toEqual(["p399"]);
+    expect(ids(found)).toEqual(["p399"]);
   });
 
-  test("adds nothing when no page is likely needed", async () => {
+  test("returns none when no page is likely needed", async () => {
     await write("a.md", page("Accruals", "Accrue at month end."));
 
-    expect(await search(answering({ Accruals: 0.2 }))).toBeNull();
+    expect(await search(answering({ Accruals: 0.2 }))).toEqual({ pages: [] });
   });
 
-  test("makes no call when there are no pages, or all are in view", async () => {
+  test("makes no call when there are no pages, or all are excluded", async () => {
     const classify = answering({});
-    expect(await search(classify)).toBeNull();
+    expect(await search(classify)).toEqual({ pages: [] });
 
     await write("a.md", page("Accruals", "Accrue at month end."));
-    expect(await search(classify, ["a"])).toBeNull();
+    expect(await search(classify, ["a"])).toEqual({ pages: [] });
     expect(classify).not.toHaveBeenCalled();
   });
 
@@ -207,8 +205,8 @@ describe("a search", () => {
     await writeFile(join(home, "secrets", "keys.md"), page("Keys", "sk-…"));
     const classify = answering({ Accruals: 1, Keys: 1 });
 
-    expect(await search(classify, [], "Hiring")).toBeNull();
-    expect(await search(classify, [], "../secrets")).toBeNull();
+    expect(await search(classify, [], "Hiring")).toEqual({ pages: [] });
+    expect(await search(classify, [], "../secrets")).toEqual({ pages: [] });
     expect(classify).not.toHaveBeenCalled();
   });
 

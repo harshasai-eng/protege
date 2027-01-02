@@ -1,39 +1,38 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDomainName } from "../protocol/index.ts";
-import { knowledgeQuestion, knowledgeText } from "../prompts/index.ts";
-import type { ItemBody } from "../storage/index.ts";
-
-type KnowledgeItem = Extract<ItemBody, { kind: "knowledge" }>;
+import { knowledgeQuestion } from "../prompts/index.ts";
 
 /** Yes/no questions about the context, answered with the probability of yes for each, in order. Session binds the
  *  provider's classify to the run; a knowledge service of its own would bring its own. */
 export type ClassifyForRun = (request: { context: string; questions: string[] }) => Promise<number[]>;
 
 export type KnowledgeSearch = {
+  /** What the user is working on, in a sentence or two */
+  task: string;
   domain: string;
-  /** The task summary */
-  summary: string;
-  /** The ids of the pages the model can already see, which a search never adds again */
-  pagesInView: string[];
-  classify: ClassifyForRun;
+  /** The ids of pages not to return, such as those the model can already see */
+  exclude: string[];
 };
 
-/** What Protege has learned, kept by domain. How it's kept is knowledge's business: Protege gives it a domain and a
- *  task, and gets back lessons and the ids of the pages they came from. */
+/** A page a search found: text is its lessons. */
+export type FoundPage = { id: string; text: string };
+
+/** What Protege has learned, kept by domain. How it's kept is knowledge's business: Protege gives it a task and a
+ *  domain, and gets back the pages that apply. */
 export type Knowledge = {
-  /** The lessons the task needs that aren't in view, or none. Knows nothing of tools: a lesson may name one, as
+  /** The pages the task needs that aren't excluded, best first. Knows nothing of tools: a lesson may name one, as
    *  advice. Stays within context's MAX_KNOWLEDGE_CHARS, which session checks. */
-  search(input: KnowledgeSearch): Promise<KnowledgeItem | null>;
+  search(input: KnowledgeSearch, classify: ClassifyForRun): Promise<{ pages: FoundPage[] }>;
 };
 
 /** A page is one self-contained topic, chosen or skipped whole, so it's kept short. */
 export const MAX_PAGE_CHARS = 8_000;
 /** As the Agent Skills format caps a skill's description. Every description goes into every search. */
 export const MAX_DESCRIPTION_CHARS = 1_024;
-/** The most pages one search adds: with MAX_PAGE_CHARS, well within context's MAX_KNOWLEDGE_CHARS. */
+/** The most pages one search finds: with MAX_PAGE_CHARS, well within context's MAX_KNOWLEDGE_CHARS. */
 const MAX_PAGES_FOUND = 5;
-/** The probability of yes at which a page is added. */
+/** The probability of yes at which a page is found. */
 const CUTOFF = 0.5;
 /** The most pages one search asks about: classify takes at most 400 questions (provider's MAX_QUESTIONS, which
  *  knowledge can't import). The rest are never found; a knowledge service may hold more than Protege can count. */
@@ -46,31 +45,27 @@ export function createKnowledge(home: string): Knowledge {
   const root = join(home, "knowledge");
 
   return {
-    async search({ domain, summary, pagesInView, classify }) {
+    async search({ task, domain, exclude }, classify) {
       // Checked here too, so no name can lead outside knowledge's folder.
       const pages = isDomainName(domain) ? (await readPages(join(root, domain))).slice(0, MAX_PAGES_ASKED) : [];
 
-      if (pages.every((page) => pagesInView.includes(page.id))) {
-        return null;
+      if (pages.every((page) => exclude.includes(page.id))) {
+        return { pages: [] };
       }
 
-      // Every page is asked about, those in view too, and dropped after: judged next to the strong ones, a weak page
+      // Every page is asked about, those excluded too, and dropped after: judged next to the strong ones, a weak page
       // can't look good for being the best of what's left.
-      const answers = await classify({ context: summary, questions: pages.map((page) => knowledgeQuestion(page.description)) });
+      const answers = await classify({ context: task, questions: pages.map((page) => knowledgeQuestion(page.description)) });
 
-      const chosen = pages
+      const found = pages
         .map((page, index) => ({ page, probability: answers[index] ?? 0 }))
-        .filter(({ page, probability }) => probability >= CUTOFF && !pagesInView.includes(page.id))
+        .filter(({ page, probability }) => probability >= CUTOFF && !exclude.includes(page.id))
         // Highest first; sort is stable, so ties stay in id order.
         .sort((a, b) => b.probability - a.probability)
         .slice(0, MAX_PAGES_FOUND)
-        .map(({ page }) => page);
+        .map(({ page }) => ({ id: page.id, text: page.body }));
 
-      if (chosen.length === 0) {
-        return null;
-      }
-
-      return { kind: "knowledge", content: { text: knowledgeText(chosen) }, metadata: { summary, pages: chosen.map((page) => page.id) } };
+      return { pages: found };
     },
   };
 }

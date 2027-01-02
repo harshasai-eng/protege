@@ -70,7 +70,7 @@ test("a worker in this workspace and domain prints each finished call as progres
       { kind: "item", item: { id: 5, kind: "tool_output", callItemId: 3, output: "a.md:3" } },
       { kind: "item", item: { id: 6, kind: "tool_output", callItemId: 4, output: "", error: "failed" } },
       { kind: "activity", activity: "compacting" },
-      { kind: "notice", text: "Past work wasn't used for this task: the model provider returned an error." },
+      { kind: "notice", text: "Knowledge search failed: the model provider returned an error. The task can continue without it." },
       { kind: "item", item: { id: 7, kind: "assistant", text: "Two rows don't match." } },
       { kind: "run_result", endReason: "completed" },
     ],
@@ -87,7 +87,7 @@ test("a worker in this workspace and domain prints each finished call as progres
     '✓ Search files: "March"',
     "✗ Read feed.csv",
     "Compacting…",
-    "Past work wasn't used for this task: the model provider returned an error.",
+    "Knowledge search failed: the model provider returned an error. The task can continue without it.",
   ]);
   expect(out.replies).toEqual(["Two rows don't match."]);
 });

@@ -63,14 +63,14 @@ test("only what's for you is printed: messages, replies, recalled knowledge, sum
 
 test("the engine's notices show under the header, and later notices, a run's or the CLI's, keep keys of their own", () => {
   const opened = openChat({ ...info, notices: ["MCP server github didn't start", "MCP server notes didn't start"] });
-  const during = apply(chatReducer(opened, { type: "started", at: 0 }), { kind: "notice", text: "Past work wasn't used for this task: an error in Protege." });
+  const during = apply(chatReducer(opened, { type: "started", at: 0 }), { kind: "notice", text: "Knowledge search failed: an error in Protege. The task can continue without it." });
   const later = chatReducer(during, { type: "notice", text: "Unknown command: /mode" });
 
   expect(later.entries).toEqual([
     { key: "header", kind: "header" },
     { key: "notice:1", kind: "notice", text: "MCP server github didn't start" },
     { key: "notice:2", kind: "notice", text: "MCP server notes didn't start" },
-    { key: "notice:3", kind: "notice", text: "Past work wasn't used for this task: an error in Protege." },
+    { key: "notice:3", kind: "notice", text: "Knowledge search failed: an error in Protege. The task can continue without it." },
     { key: "notice:4", kind: "notice", text: "Unknown command: /mode" },
   ]);
 });

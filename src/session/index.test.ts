@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Config } from "../config/index.ts";
 import { ApiError, type RunEvent, type Session } from "../protocol/index.ts";
-import { instructionsFor, stoppedText, TASK_SUMMARY_INSTRUCTION, TOOL_NOT_RUN } from "../prompts/index.ts";
+import { knowledgeText, instructionsFor, stoppedText, TASK_SUMMARY_INSTRUCTION, TOOL_NOT_RUN } from "../prompts/index.ts";
 import { ProviderError, type CallModel, type Classify, type ModelRequest, type ModelResponse } from "../provider/index.ts";
 import { openStorage, prepareDatabase, type DomainRow, type Storage, type StoredItem } from "../storage/index.ts";
 import { createTools, mcpTools, type RunTool, type ToolCall, type Tools } from "../tools/index.ts";
@@ -102,9 +102,9 @@ const classify = vi.fn<Classify>(async ({ questions }) => questions.map(() => 1)
 
 /** The lesson these tests' knowledge finds for any task, from one page, until that page is in view. */
 const LESSON = "Check the bank feed date";
-const searchKnowledge = vi.fn<Knowledge["search"]>(async ({ summary, pagesInView }) =>
-  pagesInView.includes("bank") ? null : { kind: "knowledge", content: { text: LESSON }, metadata: { summary, pages: ["bank"] } },
-);
+const searchKnowledge = vi.fn<Knowledge["search"]>(async ({ exclude }) => ({
+  pages: exclude.includes("bank") ? [] : [{ id: "bank", text: LESSON }],
+}));
 
 /** What a session is built from, for these tests. */
 function deps(callModel: CallModel, runTool: RunTool = ranTool) {
@@ -886,12 +886,12 @@ test("once the view is over the budget, the model summarizes it and carries on f
   // Then the model sees the message, the summary and a fresh reminder.
   expect(requests[3]?.items.map((item) => item.kind)).toEqual(["user", "compaction", "reminder"]);
   expect(requests[3]?.items.at(-2)).toMatchObject({
-    content: { summary: "Earlier work in this conversation was summarized to save space:\n\nRead 17 files so far." },
+    content: { summary: "Earlier work in this conversation was summarized to save space.\nIf you found tools with search_tools, they were removed. Search again for any you need.\n\nRead 17 files so far." },
   });
 
   // The client sees the summary too, as the start of what it can show.
   expect(events[compactionEvent]).toMatchObject({
-    item: { kind: "compaction", text: "Earlier work in this conversation was summarized to save space:\n\nRead 17 files so far." },
+    item: { kind: "compaction", text: "Earlier work in this conversation was summarized to save space.\nIf you found tools with search_tools, they were removed. Search again for any you need.\n\nRead 17 files so far." },
   });
 
   // A resumed session loads only what the model can still see, so it carries on from the same view.
@@ -1286,12 +1286,12 @@ test("with knowledge on, a run starts by summarizing the task and learning, and 
   expect(activities(events)).toEqual(["learning", "working"]);
   expect(taskSummaries.map((request) => request.items.map((item) => item.kind))).toEqual([["user"]]);
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "knowledge", "reminder"]);
-  expect(requests[0]?.items[1]).toMatchObject({ content: { text: LESSON }, metadata: { summary: "Closing March", pages: ["bank"] } });
+  expect(requests[0]?.items[1]).toMatchObject({ content: { text: knowledgeText([{ id: "bank", text: LESSON }]) }, metadata: { summary: "Closing March", pages: ["bank"] } });
 
   // The next run searches again, but the knowledge already in view isn't added twice.
   await runToEnd(session, "And April");
   expect(taskSummaries).toHaveLength(2);
-  expect(searchKnowledge.mock.lastCall?.[0]).toEqual({ domain: "Work", summary: "Closing March", pagesInView: ["bank"], classify: expect.any(Function) });
+  expect(searchKnowledge.mock.lastCall).toEqual([{ task: "Closing March", domain: "Work", exclude: ["bank"] }, expect.any(Function)]);
   expect(requests[1]?.items.filter((item) => item.kind === "knowledge")).toHaveLength(1);
 });
 
@@ -1321,14 +1321,14 @@ test("after a compaction drops what search added, the next call searches again",
 });
 
 test("a lesson over Protege's limit, from a knowledge search that doesn't keep within it, is logged, the user told, and left out", async () => {
-  searchKnowledge.mockResolvedValueOnce({ kind: "knowledge", content: { text: "x".repeat(50_001) }, metadata: { summary: "", pages: ["big"] } });
+  searchKnowledge.mockResolvedValueOnce({ pages: [{ id: "big", text: "x".repeat(50_001) }] });
   const session = await startSearchingSession(knowledgeOn, model(text("Hi")));
 
   const events = await runToEnd(session, "Hello");
 
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
-  expect(notices(events)).toEqual(["Past work wasn't used for this task: an error in Protege."]);
-  await expectLogged(`search ${session.info.id}\n  Error: A knowledge result was over its limit`);
+  expect(notices(events)).toEqual(["Knowledge search failed: the result was too large. The task can continue without it."]);
+  await expectLogged(`search ${session.info.id}\n  SearchTooLargeError: The search's result was over Protege's limit`);
 });
 
 test("knowledge asks the provider's questions within the run, so a retry shows", async () => {
@@ -1336,9 +1336,9 @@ test("knowledge asks the provider's questions within the run, so a retry shows",
     onRetry();
     return [1];
   });
-  searchKnowledge.mockImplementationOnce(async ({ summary, classify: ask }) => {
-    await ask({ context: summary, questions: ["Does the task need this?"] });
-    return null;
+  searchKnowledge.mockImplementationOnce(async ({ task }, ask) => {
+    await ask({ context: task, questions: ["Does the task need this?"] });
+    return { pages: [] };
   });
   const session = await startSearchingSession(knowledgeOn, model(text("Hi")));
 
@@ -1357,7 +1357,7 @@ test("a knowledge failure is logged, the user told, and the run goes on without 
   // Told as it happens: after the message, before the run's work.
   const kinds = events.map((event) => (event.kind === "activity" ? event.activity : event.kind === "item" ? event.item.kind : event.kind));
   expect(kinds).toEqual(["user", "learning", "notice", "reminder", "working", "assistant", "run_result"]);
-  expect(notices(events)).toEqual(["Past work wasn't used for this task: an error in Protege."]);
+  expect(notices(events)).toEqual(["Knowledge search failed: an error in Protege. The task can continue without it."]);
   expect(events.at(-1)).toEqual({ kind: "run_result", endReason: "completed" });
   expect(requests[0]?.items.map((item) => item.kind)).toEqual(["user", "reminder"]);
   await expectLogged(`search ${session.info.id}\n  Error: The pages couldn't be read`);
@@ -1369,9 +1369,9 @@ test("a cancel while learning ends the run cancelled, not as a knowledge failure
     void session.cancel();
     return untilCancelled(signal);
   });
-  searchKnowledge.mockImplementationOnce(async ({ summary, classify: ask }) => {
-    await ask({ context: summary, questions: ["Does the task need this?"] });
-    return null;
+  searchKnowledge.mockImplementationOnce(async ({ task }, ask) => {
+    await ask({ context: task, questions: ["Does the task need this?"] });
+    return { pages: [] };
   });
   session = await startSearchingSession(knowledgeOn, model(text("Hi")));
 
@@ -1391,8 +1391,8 @@ test("a knowledge failure from the provider is told in the words a stopped run u
   const events = [...(await runToEnd(session, "Hello")), ...(await runToEnd(session, "Hello again"))];
 
   expect(notices(events)).toEqual([
-    "Past work wasn't used for this task: the model provider couldn't be reached.",
-    "Past work wasn't used for this task: the model provider returned an error.",
+    "Knowledge search failed: the model provider couldn't be reached. The task can continue without it.",
+    "Knowledge search failed: the model provider returned an error. The task can continue without it.",
   ]);
 });
 
@@ -1500,7 +1500,7 @@ test("with tool search on, the reminder names the servers, and search_tools adds
     expect.any(Function),
   );
   expect(requests[1]?.items.map((item) => item.kind)).toEqual(["user", "reminder", "tool_call", "tool_output", "added_tools"]);
-  expect(outputs(requests[1])).toEqual(["Found 1 tool. It's available now."]);
+  expect(outputs(requests[1])).toEqual(["Found 1 tool: mcp__notes__search. It's available now."]);
   expect(addedNames(requests[1])).toEqual([["mcp__notes__search"]]);
   expect(activities(events)).toEqual(["working", "working"]);
   expect(taskSummaries).toEqual([]);
@@ -1512,10 +1512,38 @@ test("search_tools finds nothing already in view or found earlier in the turn, a
   await runToEnd(session, "Look at my notes");
 
   // Every question is answered yes: the first search finds both, and the rest nothing new.
-  expect(outputs(requests[1])).toEqual(["Found 2 tools. They're available now.", "No new tools matched."]);
+  expect(outputs(requests[1])).toEqual(["Found 2 tools: mcp__notes__search, mcp__notes__add. They're available now.", "No new tools matched."]);
   expect(addedNames(requests[1])).toEqual([["mcp__notes__search", "mcp__notes__add"]]);
   expect(outputs(requests[2]).at(-1)).toBe("No new tools matched.");
   expect(addedNames(requests[2])).toEqual([["mcp__notes__search", "mcp__notes__add"]]);
+});
+
+test("a search's output and the tools it found are saved in one write, so a crash can't part them", async () => {
+  const addItems = vi.spyOn(storage, "addItems");
+  const session = await startOfferingSession(toolSearchOn, model(searchFor("notes"), text("Done")), notesRunTool);
+
+  await runToEnd(session, "Look at my notes");
+
+  const writes = addItems.mock.calls.map(([, , items]) => items.map((item) => item.kind));
+  addItems.mockRestore();
+  expect(writes).toContainEqual(["tool_output", "added_tools"]);
+});
+
+test("a compaction drops the tools a search found, says so, and a later search finds them again", async () => {
+  const searchAndRead = callWith(
+    { name: "search_tools", arguments: JSON.stringify({ query: "notes" }) },
+    ...Array.from({ length: 13 }, () => ({ name: "read_file", arguments: "{}" })),
+  );
+  const session = await startOfferingSession(toolSearchOn, model(searchAndRead, text("Read 13 files."), searchFor("notes"), text("Done")), async (call, context) =>
+    call.name === "read_file" ? { output: "x".repeat(50_000), error: null, image: null } : notesRunTool(call, context),
+  );
+
+  await runToEnd(session, "Read everything");
+
+  // After the summary call: the definitions are gone, and the model is told.
+  expect(requests[2]?.items.map((item) => item.kind)).toEqual(["user", "compaction", "reminder"]);
+  expect(requests[2]?.items[1]).toMatchObject({ content: { summary: expect.stringContaining("If you found tools with search_tools, they were removed.") } });
+  expect(addedNames(requests[3])).toEqual([["mcp__notes__search", "mcp__notes__add"]]);
 });
 
 test("a search_tools failure goes back to the model, logged, and the run goes on", async () => {
@@ -1524,14 +1552,30 @@ test("a search_tools failure goes back to the model, logged, and the run goes on
 
   const events = await runToEnd(session, "Look at my notes");
 
-  expect(outputs(requests[1])).toEqual(["The search failed: the model provider couldn't be reached. Try again, or go on without it."]);
+  expect(outputs(requests[1])).toEqual(["Tool search failed: the model provider couldn't be reached. The task can continue without it."]);
   expect(requests[1]?.items.at(-1)).toMatchObject({ kind: "tool_output", metadata: { error: "failed" } });
   expect(notices(events)).toEqual([]);
   expect(events.at(-1)).toEqual({ kind: "run_result", endReason: "completed" });
   await expectLogged(`search_tools ${session.info.id}\n  ProviderError: busy`);
 });
 
-test("the tools a search found are kept when the run stops before the next call, after the calls it never ran", async () => {
+test("a cancel during search_tools ends the run cancelled, not as a tool search failure", async () => {
+  let session!: Session;
+  classify.mockImplementationOnce((_request, signal) => {
+    void session.cancel();
+    return untilCancelled(signal);
+  });
+  session = await startOfferingSession(toolSearchOn, model(searchFor("notes")), notesRunTool);
+
+  const events = await runToEnd(session, "Look at my notes");
+
+  expect(events.at(-1)).toEqual({ kind: "run_result", endReason: "cancelled" });
+  const saved = await storage.listItemsSinceCompaction(session.info.id);
+  expect(saved.filter((item) => item.kind === "tool_output").map((item) => item.content.output)).toEqual(["Cancelled."]);
+  expect(await errorLog()).not.toContain("search_tools");
+});
+
+test("the tools a search found are kept, right after its output, when the run stops before the next call", async () => {
   let session!: Session;
   const calls = callWith(
     { name: "search_tools", arguments: JSON.stringify({ query: "notes" }) },
@@ -1547,9 +1591,9 @@ test("the tools a search found are kept when the run stops before the next call,
 
   expect(events.at(-1)).toEqual({ kind: "run_result", endReason: "cancelled" });
   const saved = await storage.listItemsSinceCompaction(session.info.id);
-  expect(saved.slice(-5).map((item) => item.kind)).toEqual(["tool_output", "tool_output", "tool_output", "added_tools", "stopped"]);
-  expect(saved.at(-3)).toMatchObject({ content: { output: TOOL_NOT_RUN } });
-  expect(saved.at(-2)).toMatchObject({ content: { tools: [{ name: "mcp__notes__search" }, { name: "mcp__notes__add" }] } });
+  expect(saved.slice(-5).map((item) => item.kind)).toEqual(["tool_output", "added_tools", "tool_output", "tool_output", "stopped"]);
+  expect(saved.at(-2)).toMatchObject({ content: { output: TOOL_NOT_RUN } });
+  expect(saved.at(-4)).toMatchObject({ content: { tools: [{ name: "mcp__notes__search" }, { name: "mcp__notes__add" }] } });
 });
 
 test("a tool search result over Protege's limit is logged and left out whole, and the model hears the search failed", async () => {
@@ -1567,10 +1611,10 @@ test("a tool search result over Protege's limit is logged and left out whole, an
   const events = await runToEnd(session, "Look at my notes");
 
   // Every question is answered yes: the three tools together are over the limit, so none is added.
-  expect(outputs(requests[1])).toEqual(["The search failed: an error in Protege. Try again, or go on without it."]);
+  expect(outputs(requests[1])).toEqual(["Tool search failed: the result was too large. The task can continue without it."]);
   expect(addedNames(requests[1])).toEqual([]);
   expect(notices(events)).toEqual([]);
-  await expectLogged(`search_tools ${session.info.id}\n  Error: A tool search result was over its limit`);
+  await expectLogged(`search_tools ${session.info.id}\n  SearchTooLargeError: The search's result was over Protege's limit`);
 });
 
 test("with tool search off, search_tools says every tool is already available, without asking", async () => {

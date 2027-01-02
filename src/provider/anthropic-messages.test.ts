@@ -143,6 +143,17 @@ describe("the request", () => {
     expect(body.messages[1]?.content).toEqual([{ type: "text", text: "Check the feed date." }, addition, { type: "text", text: "You're in Ask mode." }]);
   });
 
+  test("tools a search found, saved between two outputs, go after both", () => {
+    const second = item(3, { kind: "tool_call", content: { name: "grep", arguments: "{}" }, metadata: { title: "Search", responseInfo: null } }, native({ ...toolUse, id: "toolu_2" }));
+
+    const { messages } = buildRequestBody(request([user(1, "Look"), call(2), second, output(4, 2), added(5), output(6, 3)]));
+
+    expect(messages.slice(2)).toMatchObject([
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1" }, { type: "tool_result", tool_use_id: "toolu_2" }] },
+      { role: "system", content: [addition] },
+    ]);
+  });
+
   test("a compaction's summary is the user's text after the message it kept", () => {
     const compaction = item(2, { kind: "compaction", content: { summary: "So far…" }, metadata: { keep: [1], responseInfo: { model: "m", tokens: null }, estimateBefore: 0 } });
 
@@ -483,7 +494,7 @@ test.skipIf(!apiKey)("smoke: a tool a search found, added after the search's out
   const { signal } = new AbortController();
   const lookup: ToolDefinition = { name: "lookup_city", description: "Facts about a city, by name", parameters: { type: "object", properties: { name: { type: "string" } } }, strict: false };
 
-  // As session saves a search: the call, its output, then the tools it found before the next model call.
+  // As session saves a search: the call, its output, then the tools it found.
   const reply = await attempt(
     {
       prompt: smokePrompt,
@@ -491,7 +502,7 @@ test.skipIf(!apiKey)("smoke: a tool a search found, added after the search's out
         user(1, "Look up Paris. Search for a tool that can."),
         reminder(2),
         item(3, { kind: "tool_call", content: { name: "search_tools", arguments: '{"query":"look up a city"}' }, metadata: { title: "Search for tools", responseInfo: null } }),
-        item(4, { kind: "tool_output", callItemId: 3, content: { output: "Found 1 tool. It's available now." }, metadata: null }),
+        item(4, { kind: "tool_output", callItemId: 3, content: { output: "Found 1 tool: lookup_city. It's available now." }, metadata: null }),
         item(5, { kind: "added_tools", content: { tools: [lookup] }, metadata: null }),
       ],
       cacheKey: "smoke-searched",

@@ -118,6 +118,23 @@ describe("the request", () => {
     expect(buildRequestBody(request([user, added([])])).input).toEqual([{ role: "user", content: "Close March" }]);
   });
 
+  test("the tools each of a reply's searches found follow that search's output", () => {
+    const searched = (itemId: number) => item(itemId, { kind: "tool_call", content: { name: "search_tools", arguments: "{}" }, metadata: { title: "Search for tools", responseInfo: null } });
+    const output = (itemId: number, callItemId: number) => item(itemId, { kind: "tool_output", callItemId, content: { output: "Found 1 tool" }, metadata: null });
+    const added = (itemId: number, name: string) => item(itemId, { kind: "added_tools", content: { tools: [{ name, description: name, parameters: {} }] }, metadata: null });
+
+    const body = buildRequestBody(request([searched(1), searched(2), output(3, 1), added(4, "a"), output(5, 2), added(6, "b")]));
+
+    expect(body.input).toMatchObject([
+      { type: "function_call" },
+      { type: "function_call" },
+      { type: "function_call_output" },
+      { type: "additional_tools", tools: [{ name: "a" }] },
+      { type: "function_call_output" },
+      { type: "additional_tools", tools: [{ name: "b" }] },
+    ]);
+  });
+
   test("a tool that turns strict off, as MCP tools do, is sent with strict off", () => {
     const tool = { name: "mcp__notes__search", description: "Search the notes", parameters: { type: "object" }, strict: false };
     const body = buildRequestBody(
@@ -463,14 +480,14 @@ test.skipIf(!apiKey)("smoke: a tool a search found, added after the search's out
   const smokePrompt = { protegeVersion: "smoke", instructions: "Use tools when they help.", tools: [search] };
   const weather = { name: "get_weather", description: "Today's weather in a city", parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"], additionalProperties: false } };
 
-  // As session saves a search: the call, its output, then the tools it found before the next model call.
+  // As session saves a search: the call, its output, then the tools it found.
   const reply = await attempt(
     {
       prompt: smokePrompt,
       items: [
         item(1, { kind: "user", content: { text: "What's the weather in Paris? Search for a tool that can tell." }, metadata: null }),
         item(2, { kind: "tool_call", content: { name: "search_tools", arguments: '{"query":"weather in a city"}' }, metadata: { title: "Search for tools", responseInfo: null } }),
-        item(3, { kind: "tool_output", callItemId: 2, content: { output: "Found 1 tool. It's available now." }, metadata: null }),
+        item(3, { kind: "tool_output", callItemId: 2, content: { output: "Found 1 tool: get_weather. It's available now." }, metadata: null }),
         item(4, { kind: "added_tools", content: { tools: [weather] }, metadata: null }),
       ],
       cacheKey: "smoke-searched",
@@ -479,6 +496,37 @@ test.skipIf(!apiKey)("smoke: a tool a search found, added after the search's out
   );
 
   expect(reply.items.some((answer) => answer.kind === "tool_call" && answer.content.name === "get_weather")).toBe(true);
+});
+
+test.skipIf(!apiKey)("smoke: tools two searches in one reply found, each added between the outputs, can be called", { timeout: 300_000 }, async () => {
+  const attempt = createOpenAIAttempt(apiKey ?? "");
+  const { signal } = new AbortController();
+  const params = (field: string) => ({ type: "object", properties: { [field]: { type: "string" } }, required: [field], additionalProperties: false });
+  const search = { name: "search_tools", description: "Finds tools for a task", parameters: params("query") };
+  const weather = { name: "get_weather", description: "Today's weather in a city", parameters: params("city") };
+  const time = { name: "get_time", description: "The time now in a city", parameters: params("city") };
+  const searched = (itemId: number, query: string) =>
+    item(itemId, { kind: "tool_call", content: { name: "search_tools", arguments: JSON.stringify({ query }) }, metadata: { title: "Search for tools", responseInfo: null } });
+
+  const reply = await attempt(
+    {
+      prompt: { protegeVersion: "smoke", instructions: "Use tools when they help.", tools: [search] },
+      items: [
+        item(1, { kind: "user", content: { text: "What's the weather in Paris, and what time is it there? Search for tools that can tell, then call both." }, metadata: null }),
+        searched(2, "weather in a city"),
+        searched(3, "time in a city"),
+        item(4, { kind: "tool_output", callItemId: 2, content: { output: "Found 1 tool: get_weather. It's available now." }, metadata: null }),
+        item(5, { kind: "added_tools", content: { tools: [weather] }, metadata: null }),
+        item(6, { kind: "tool_output", callItemId: 3, content: { output: "Found 1 tool: get_time. It's available now." }, metadata: null }),
+        item(7, { kind: "added_tools", content: { tools: [time] }, metadata: null }),
+      ],
+      cacheKey: "smoke-searched-twice",
+    },
+    signal,
+  );
+
+  const called = reply.items.flatMap((answer) => (answer.kind === "tool_call" ? [answer.content.name] : []));
+  expect(called.some((name) => name === "get_weather" || name === "get_time")).toBe(true);
 });
 
 const relevance = {
