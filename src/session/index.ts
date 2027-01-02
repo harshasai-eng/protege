@@ -1,14 +1,12 @@
 import { randomUUID } from "node:crypto";
 import {
   ApiError,
-  type ClientItem,
   type CreateSessionOptions,
   MAX_MESSAGE_CHARS,
   type Mode,
   type ResumeSessionOptions,
   type RunEndReason,
   type RunEvent,
-  type RunStopReason,
   type Session,
   type UserAnswer,
   type UserRequest,
@@ -26,13 +24,10 @@ import {
 } from "../context/index.ts";
 import {
   instructionsFor,
-  knowledgeText,
   NO_TOOLS_FOUND,
   searchFailedText,
-  stoppedText,
   SUBAGENT_NO_REPLY,
   subagentStoppedText,
-  TOOL_NOT_RUN,
   TOOL_SEARCH_OFF,
   toolsFoundText,
 } from "../prompts/index.ts";
@@ -40,24 +35,32 @@ import {
   ProviderError,
   type Provider,
   type ModelRequest,
-  type ModelResponseItem,
 } from "../provider/index.ts";
 import {
   logError,
   type DomainRow,
   type ItemBody,
-  type ModelResponseInfo,
   type NewItem,
   type SessionKind,
   type SessionPrompt,
   type Storage,
   type StoredItem,
-  type ToolDefinition,
 } from "../storage/index.ts";
-import type { ClassifyForRun, FoundPage, Knowledge } from "../knowledge/index.ts";
+import type { ClassifyForRun, Knowledge } from "../knowledge/index.ts";
 import { listBuiltInTools, type ToolContext, type ToolResult, type Tools } from "../tools/index.ts";
 import { firstLine } from "../utils/index.ts";
 import { createWorkspace, type Workspace } from "../workspace/index.ts";
+import {
+  type ToolCallItem,
+  isToolCall,
+  toNewItem,
+  toToolOutput,
+  notRunOutput,
+  stoppedItem,
+  toClientItem,
+  knowledgeItem,
+  addedTools,
+} from "./items.ts";
 
 /** Each turn is one model call and the tools it asks for. A run stops with turn_limit after this many. */
 const MAX_TURNS = 50;
@@ -78,8 +81,6 @@ export type SessionDependencies = {
   /** For the user, in each session's info */
   notices: string[];
 };
-
-type ToolCallItem = Extract<StoredItem, { kind: "tool_call" }>;
 
 /** A tool paused on a question to the user; respond() resumes it. */
 type WaitingRequest = { request: UserRequest; resolve: (answer: UserAnswer) => void };
@@ -715,53 +716,6 @@ function answerFits(request: UserRequest, answer: UserAnswer): boolean {
   return answer.kind === request.kind;
 }
 
-function isToolCall(item: StoredItem): item is ToolCallItem {
-  return item.kind === "tool_call";
-}
-
-/** Only the first item of a response carries usage. */
-function toNewItem(item: ModelResponseItem, turnIndex: number, info: ModelResponseInfo | null, title: Tools["title"]): NewItem {
-  const metadata = info ? { responseInfo: info } : null;
-  const { providerItem } = item;
-
-  switch (item.kind) {
-    case "assistant":
-      return { kind: "assistant", content: item.content, metadata, turnIndex, providerItem };
-    case "tool_call":
-      return {
-        kind: "tool_call",
-        content: item.content,
-        metadata: { title: title(item.content), responseInfo: info },
-        turnIndex,
-        providerItem,
-      };
-    case "reasoning":
-    case "other":
-      return { kind: item.kind, content: null, metadata, turnIndex, providerItem };
-  }
-}
-
-function toToolOutput(
-  call: ToolCallItem,
-  result: ToolResult,
-  artifact: { name: string; mediaType: string } | null,
-  turnIndex: number,
-): NewItem {
-  return {
-    kind: "tool_output",
-    callItemId: call.itemId,
-    // An image is saved inline, so history alone can rebuild any request.
-    content: {
-      output: result.output,
-      ...(artifact && { artifact }),
-      ...(result.image && { image: result.image }),
-    },
-    metadata: result.error ? { error: result.error } : null,
-    turnIndex,
-    providerItem: null,
-  };
-}
-
 /** A search's result was over Protege's limit: a bug in the search, or a service that doesn't keep its word. */
 class SearchTooLargeError extends Error {
   override name = "SearchTooLargeError";
@@ -796,68 +750,3 @@ function subagentResult(endReason: RunEndReason, reply: string | null): ToolResu
   };
 }
 
-/** Every tool call gets an output, even one the run stopped before. */
-function notRunOutput(call: ToolCallItem, endReason: RunStopReason, turnIndex: number): NewItem {
-  return {
-    kind: "tool_output",
-    callItemId: call.itemId,
-    content: { output: TOOL_NOT_RUN },
-    metadata: { error: endReason === "cancelled" ? "cancelled" : "interrupted" },
-    turnIndex,
-    providerItem: null,
-  };
-}
-
-function stoppedItem(endReason: RunStopReason, turnIndex: number): NewItem {
-  return {
-    kind: "stopped",
-    content: { text: stoppedText(endReason) },
-    metadata: { endReason },
-    turnIndex,
-    providerItem: null,
-  };
-}
-
-function toClientItem(item: StoredItem): ClientItem {
-  const id = item.itemId;
-
-  switch (item.kind) {
-    case "user":
-    case "assistant":
-      return { id, kind: item.kind, text: item.content.text };
-    case "tool_call":
-      return { id, kind: "tool_call", tool: item.content.name, title: item.metadata.title };
-    case "tool_output":
-      return {
-        id,
-        kind: "tool_output",
-        callItemId: item.callItemId,
-        output: item.content.output,
-        ...(item.content.artifact && { artifact: item.content.artifact }),
-        ...(item.metadata && { error: item.metadata.error }),
-      };
-    case "stopped":
-      return { id, kind: "stopped", endReason: item.metadata.endReason };
-    case "reminder":
-      return { id, kind: "reminder", text: item.content.text };
-    case "knowledge":
-      // Only the page ids: the lessons are for the model.
-      return { id, kind: "knowledge", pages: item.metadata.pages };
-    case "added_tools":
-      // Only the names: the definitions are for the model.
-      return { id, kind: "added_tools", tools: item.content.tools.map((tool) => tool.name) };
-    case "compaction":
-      return { id, kind: "compaction", text: item.content.summary };
-    case "reasoning":
-    case "other":
-      return { id, kind: item.kind };
-  }
-}
-
-function knowledgeItem(task: string, pages: FoundPage[]): ItemBody {
-  return { kind: "knowledge", content: { text: knowledgeText(pages) }, metadata: { summary: task, pages: pages.map((page) => page.id) } };
-}
-
-function addedTools(tools: ToolDefinition[]): ItemBody {
-  return { kind: "added_tools", content: { tools }, metadata: null };
-}

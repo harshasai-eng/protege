@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import type { Decision, DecisionCreateParams } from "openai/resources/decisions";
-import { ProviderError, type AnswerAttempt, type ClassifyRequest } from "./index.ts";
+import { ProviderError, type ClassifyRequest } from "./index.ts";
+import type { AnswerAttempt } from "./classify.ts";
 import { classifyError } from "./openai-responses.ts";
 
 const BASE_URL = "https://api.openai.com/v1";

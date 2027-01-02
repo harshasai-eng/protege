@@ -17,14 +17,13 @@ import type { Message, MessageStreamParams } from "@anthropic-ai/sdk/resources/m
 import type { StoredItem, ToolDefinition } from "../storage/index.ts";
 import {
   ProviderError,
-  type ClassifyAttempt,
-  type ClassifyPrompt,
   type ModelAttempt,
   type ModelRequest,
   type ModelResponse,
   type ModelResponseItem,
   type ModelStopReason,
 } from "./index.ts";
+import type { ClassifyAttempt, ClassifyPrompt } from "./classify.ts";
 
 const BASE_URL = "https://api.anthropic.com";
 /** The middle tier, priced as the OpenAI adapter's gpt-6.2-sol: Opus and Fable cost two to four times as much. */

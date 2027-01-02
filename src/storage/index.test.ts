@@ -1,16 +1,12 @@
-import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { sinceCompaction } from "../context/index.ts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
-  checkDatabase,
-  checkHome,
-  logError,
   openStorage,
   prepareDatabase,
-  prepareHome,
   type NewItem,
   type NewSession,
   type Storage,
@@ -228,86 +224,6 @@ test("updates only the session fields it's given", async () => {
   await expect(storage.updateSession("missing", { mode: "ask" })).rejects.toThrow("No session");
 });
 
-test("a missing or shared home is a problem until prepareHome fixes it", async () => {
-  const missing = join(home, "protege-home");
-  expect(await checkHome(missing)).toContain("is missing. Run protege setup.");
-
-  await prepareHome(missing);
-  expect(await checkHome(missing)).toBeNull();
-
-  // Doesn't apply on Windows, which has no permission bits.
-  if (process.platform !== "win32") {
-    await chmod(missing, 0o755);
-    expect(await checkHome(missing)).toContain("can be read by other users");
-
-    await prepareHome(missing);
-    expect(await checkHome(missing)).toBeNull();
-  }
-});
-
-test("a database is a problem when missing, behind or ahead, and fine when current", async () => {
-  expect(await checkDatabase(home)).toBeNull();
-
-  const empty = await mkdtemp(join(tmpdir(), "protege-storage-"));
-
-  try {
-    expect(await checkDatabase(empty)).toBe("The database is missing. Run protege setup.");
-    // The check opens read-only, so it creates nothing.
-    expect(await readdir(empty)).toEqual([]);
-
-    await writeFile(join(empty, "protege.db"), "");
-    expect(await checkDatabase(empty)).toBe("The database needs updating. Run protege setup.");
-  } finally {
-    await rm(empty, { recursive: true, force: true });
-  }
-
-  storage.close();
-  const db = new DatabaseSync(join(home, "protege.db"));
-  // A migration this Protege doesn't know: the database is ahead of it.
-  db.exec("INSERT INTO __drizzle_migrations (hash, created_at) VALUES ('future', 0)");
-  db.close();
-  storage = await openStorage(home);
-
-  expect(await checkDatabase(home)).toBe("The database was made by a newer Protege. Update Protege.");
-});
-
-test("prepareDatabase builds a new database from the migrations, and a second run changes nothing", async () => {
-  const fresh = await mkdtemp(join(tmpdir(), "protege-storage-"));
-
-  try {
-    await prepareDatabase(fresh);
-    expect(await checkDatabase(fresh)).toBeNull();
-
-    const db = new DatabaseSync(join(fresh, "protege.db"), { readOnly: true });
-    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
-    const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name").all();
-    const applied = db.prepare("SELECT count(*) AS count FROM __drizzle_migrations").get();
-    db.close();
-
-    expect(tables.map((table) => table.name)).toEqual(["__drizzle_migrations", "domains", "holds", "items", "runs", "sessions"]);
-    expect(indexes.map((index) => index.name)).toEqual(["domains_name_nocase", "items_session"]);
-    expect(applied).toEqual({ count: (await readdir(join(import.meta.dirname, "migrations"))).length });
-
-    // Already current: no backup, nothing applied again.
-    await prepareDatabase(fresh);
-    expect(await readdir(fresh)).toEqual(["protege.db"]);
-  } finally {
-    await rm(fresh, { recursive: true, force: true });
-  }
-});
-
-test("prepareDatabase refuses a database made by a newer Protege, changing nothing", async () => {
-  storage.close();
-  const db = new DatabaseSync(join(home, "protege.db"));
-  db.exec("INSERT INTO __drizzle_migrations (hash, created_at) VALUES ('future', 0)");
-  db.close();
-
-  await expect(prepareDatabase(home)).rejects.toThrow("made by a newer Protege");
-  expect(await readdir(home)).toEqual(["protege.db"]);
-
-  storage = await openStorage(home);
-});
-
 /** Every hold, as rows of the holds table. */
 function holdRows(): { session_id: string; holder: string; pid: number }[] {
   const db = new DatabaseSync(join(home, "protege.db"), { readOnly: true });
@@ -522,12 +438,6 @@ test("finishSession records the outcome and when, once, and only for a session t
   expect(sessionColumns("s1")).toMatchObject({ outcome });
 });
 
-test("the database runs in WAL mode, so readers and the writer don't block each other", async () => {
-  const db = new DatabaseSync(join(home, "protege.db"), { readOnly: true });
-  expect(db.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
-  db.close();
-});
-
 test("a storage call that finds the database locked past the wait asks the caller to try again", async () => {
   // Shorten storage's own 5 s wait so the test doesn't sit through it; what happens after the wait is what's tested.
   (storage as unknown as { sqlite: DatabaseSync }).sqlite.exec("PRAGMA busy_timeout = 50");
@@ -542,37 +452,4 @@ test("a storage call that finds the database locked past the wait asks the calle
   }
 
   expect(await storage.createDomain("Work")).toBe(true);
-});
-
-test("logError appends the time, where, the stack and what the error wraps, privately", async () => {
-  const failure = new Error("Failed query: insert", { cause: new Error("database is locked") });
-
-  await logError(home, failure, "run s1");
-  await logError(home, "a plain string", "listener");
-
-  const path = join(home, "logs", "error.log");
-  const log = await readFile(path, "utf8");
-  expect(log).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z run s1\n  Error: Failed query: insert\n      at /);
-  expect(log).toContain("  Caused by: Error: database is locked\n");
-  expect(log).toMatch(/Z listener\n  a plain string\n\n$/);
-  expect((await stat(path)).mode & 0o777).toBe(0o600);
-});
-
-test("logError writes nothing, and doesn't throw, when the home folder is gone", async () => {
-  const gone = join(home, "gone");
-
-  await expect(logError(gone, new Error("x"), "test")).resolves.toBeUndefined();
-  expect((await readdir(home)).includes("gone")).toBe(false);
-});
-
-test("past 1 MB the log moves to error.log.1, replacing the older one, and a new log starts", async () => {
-  const folder = join(home, "logs");
-  await logError(home, new Error("first"), "test");
-  await writeFile(join(folder, "error.log"), "x".repeat(1_000_001));
-  await writeFile(join(folder, "error.log.1"), "oldest");
-
-  await logError(home, new Error("after"), "test");
-
-  expect((await readFile(join(folder, "error.log.1"), "utf8")).length).toBe(1_000_001);
-  expect(await readFile(join(folder, "error.log"), "utf8")).toContain("Error: after");
 });

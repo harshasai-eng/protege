@@ -9,14 +9,13 @@ import type {
 import type { StoredItem, ToolDefinition } from "../storage/index.ts";
 import {
   ProviderError,
-  type ClassifyAttempt,
-  type ClassifyPrompt,
   type ModelAttempt,
   type ModelRequest,
   type ModelResponse,
   type ModelResponseItem,
   type ModelStopReason,
 } from "./index.ts";
+import type { ClassifyAttempt, ClassifyPrompt } from "./classify.ts";
 
 const BASE_URL = "https://api.openai.com/v1";
 const MODEL = "gpt-6.2-sol";

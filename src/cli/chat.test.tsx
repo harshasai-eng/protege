@@ -2,7 +2,8 @@ import { render } from "ink-testing-library";
 import { useEffect, type ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { ApiError, type RunEvent, type Session, type SessionInfo } from "../api/index.ts";
-import { Chat, EXIT_WARNING_MS, Footer } from "./chat.tsx";
+import { Chat, EXIT_WARNING_MS } from "./chat.tsx";
+import { Footer } from "./footer.tsx";
 import { TAGLINE } from "./header.tsx";
 import { keys, press, settle } from "./keys.ts";
 

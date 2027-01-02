@@ -9,7 +9,8 @@ import {
 import type { Response } from "openai/resources/responses/responses";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ItemBody, ProviderItem, SessionPrompt, StoredItem } from "../storage/index.ts";
-import { createClassify, createModelAnswer, MAX_QUESTIONS, ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
+import { createClassify, createModelAnswer, MAX_QUESTIONS } from "./classify.ts";
+import { ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
 import {
   buildClassifyBody,
   buildRequestBody,

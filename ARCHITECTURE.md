@@ -1015,9 +1015,9 @@ classification and retry hints. The shared `withRetries` owns retry timing,
 cancellation and retry notifications for all of them. Only the adapter knows
 the provider SDK. Each adapter is one file in `provider` named for its API,
 `openai-responses.ts`, `anthropic-messages.ts` and `openai-decisions.ts`, and
-`provider/index.ts` holds what they share. Each client gets only the key
-Protege loaded, sent to the provider's official address, with the SDK's
-retries off.
+`provider/index.ts` holds what they share, with the yes/no questions put to a
+general model in `classify.ts`. Each client gets only the key Protege loaded,
+sent to the provider's official address, with the SDK's retries off.
 
 `createProvider(name, key, classifier)` gives `api` a `Provider`: its
 `callModel`, its `classify` and `compactAboveTokens`, the estimate above which

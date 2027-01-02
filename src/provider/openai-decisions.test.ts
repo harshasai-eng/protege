@@ -1,6 +1,6 @@
 import type { Decision } from "openai/resources/decisions";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { createClassify, MAX_QUESTIONS } from "./index.ts";
+import { createClassify, MAX_QUESTIONS } from "./classify.ts";
 import { buildDecisionsBody, createDecisionsAnswer, readDecision } from "./openai-decisions.ts";
 
 const usage = { input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: 0, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 10 };

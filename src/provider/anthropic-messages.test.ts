@@ -13,7 +13,8 @@ import type { Message } from "@anthropic-ai/sdk/resources/messages/messages";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ItemBody, ProviderItem, SessionPrompt, StoredItem, ToolDefinition } from "../storage/index.ts";
 import { listBuiltInTools } from "../tools/index.ts";
-import { createClassify, createModelAnswer, MAX_QUESTIONS, ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
+import { createClassify, createModelAnswer, MAX_QUESTIONS } from "./classify.ts";
+import { ProviderError, type ModelRequest, type ModelResponseItem } from "./index.ts";
 import {
   buildClassifyBody,
   buildRequestBody,
