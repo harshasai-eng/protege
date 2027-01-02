@@ -766,15 +766,21 @@ no pages, and subfolders and other files are ignored. Nothing makes the folder
 yet; while pages are written by hand, the user does. A page's id is its
 filename without `.md`, made of the characters a domain name may use, which
 keeps it safe in text and on screen and leaves out dotfiles; a link to a page
-kept elsewhere works. Its frontmatter, between `---` lines, holds a
-`description` line of at most 1,024 characters: what the page covers and when
-it applies, since it's all selection sees. The frontmatter is read as lines,
-not YAML: the description is everything after `description:` on its line, so a
-colon, a `#` or a leading `[` can't make a page vanish or be misjudged. Other
-lines are ignored for now. The body is one self-contained topic of specific
-lessons ("when X, do Y, because Z"), at most 8,000 characters. A page that
-isn't usable (no frontmatter or description, or a description or body that's
-empty or too long) is left out, never trimmed. A page is chosen or skipped
+kept elsewhere works. Its frontmatter, between `---` lines, is YAML, as Agent
+Skills' is, and holds a `description` of at most 1,024 characters: what the
+page covers and when it applies, since it's all selection sees. A page written
+by hand follows YAML's rules: a description holding a colon followed by a
+space or the end of the line, or starting with a mark such as `[`, `*`, `@` or
+`- `, must be quoted, and an unquoted ` #` starts a comment, which cuts the
+description there. Aliases are followed. However it's written, a description
+is read as one line: every run of whitespace, line breaks included, becomes
+one space, so it fits the one line a page gets in a listing. Other fields are
+ignored for now.
+The body is one self-contained topic of specific lessons ("when X, do Y,
+because Z"), at most 8,000 characters. A page that isn't usable (no
+frontmatter, frontmatter that isn't valid YAML, a description that's missing
+or isn't text, such as `42` or `true`, or a description or body that's empty or
+too long) is left out, never trimmed. A page is chosen or skipped
 whole, so what isn't always relevant together belongs on separate pages, and
 pages whose descriptions overlap belong on one.
 

@@ -41,24 +41,33 @@ describe("a page", () => {
     });
   });
 
-  test("takes its description as written, whatever's on the line, and only that line", () => {
-    const written = [
-      "Bank reconciliation: matching feed rows",
-      "Use when closing the books #month-end",
-      "[Draft] Bank reconciliation",
-      "- matching feed rows, *carefully*, @team",
-      '"Bank reconciliation',
-      "42",
+  test("reads its frontmatter as YAML: quoted text as written, a comment dropped, aliases followed, other fields ignored", () => {
+    const read: [written: string, description: string][] = [
+      ['"Bank reconciliation: matching feed rows"', "Bank reconciliation: matching feed rows"],
+      ["'[Draft] Bank reconciliation'", "[Draft] Bank reconciliation"],
+      ['"Use when closing the books #month-end"', "Use when closing the books #month-end"],
+      ["Use when closing the books # month-end", "Use when closing the books"],
+      ["yes", "yes"],
     ];
 
-    for (const description of written) {
-      expect(parsePage("bank", page(description, "Match by date."))?.description).toBe(description);
+    for (const [written, description] of read) {
+      expect(parsePage("bank", page(written, "Match by date."))?.description).toBe(description);
     }
 
     expect(parsePage("bank", "---\ndescription: Bank reconciliation,\n  and unmatched rows\nowner: me\n---\nMatch by date.")).toMatchObject({
-      description: "Bank reconciliation,",
+      description: "Bank reconciliation, and unmatched rows",
       body: "Match by date.",
     });
+
+    expect(parsePage("bank", "---\nsummary: &s Bank reconciliation\ndescription: *s\n---\nMatch by date.")?.description).toBe("Bank reconciliation");
+  });
+
+  test("has a description of one line, however it's written", () => {
+    const written = ["|\n  Bank reconciliation\n  and unmatched rows", '"Bank reconciliation\\n\\tand unmatched rows"'];
+
+    for (const description of written) {
+      expect(parsePage("bank", page(description, "Match by date."))?.description).toBe("Bank reconciliation and unmatched rows");
+    }
   });
 
   test("is left out, never trimmed, when it isn't usable", () => {
@@ -68,6 +77,14 @@ describe("a page", () => {
       "---\n---\nMatch by date.",
       "---\njust words\n---\nMatch by date.",
       "---\nowner: me\n---\ndescription: Bank\nMatch by date.",
+      "---\n- description: Bank\n---\nMatch by date.",
+      "---\ndescription: A\ndescription: B\n---\nMatch by date.",
+      page("Bank reconciliation: matching feed rows", "Match by date."),
+      page("[Draft] Bank reconciliation", "Match by date."),
+      page("Read this when:", "Match by date."),
+      page("- matching feed rows", "Match by date."),
+      page("42", "Match by date."),
+      page("true", "Match by date."),
       page("   ", "Match by date."),
       page("Bank", "   "),
       page("Bank", "x".repeat(MAX_PAGE_CHARS + 1)),

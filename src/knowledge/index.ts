@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isMap, parseDocument } from "yaml";
 import { isDomainName } from "../protocol/index.ts";
 import { knowledgeQuestion } from "../prompts/index.ts";
 
@@ -110,9 +111,9 @@ function isPageId(id: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9 _-]*$/.test(id);
 }
 
-/** A page from its file: frontmatter between --- lines holding a description line, then the lessons. Null when it
- *  isn't a usable page: no frontmatter, no description line, or a description or body that's empty or too long. Never
- *  trimmed to fit. */
+/** A page from its file: YAML frontmatter between --- lines holding a description, then the lessons. Null when it
+ *  isn't a usable page: no frontmatter, frontmatter that isn't valid YAML or isn't a mapping, a description that isn't
+ *  text, or a description or body that's empty or too long. Never trimmed to fit. */
 export function parsePage(id: string, text: string): Page | null {
   // An editor may start the file with a byte order mark and end lines with \r\n.
   const match = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/.exec(text);
@@ -121,10 +122,14 @@ export function parsePage(id: string, text: string): Page | null {
     return null;
   }
 
-  // Read as lines, not YAML: the description is everything after "description:" on its line, as written, so a colon,
-  // a # or a leading [ can't make a page vanish or cut its description short.
-  const line = (match[1] ?? "").split(/\r?\n/).find((candidate) => candidate.startsWith("description:"));
-  const description = line?.slice("description:".length).trim() ?? "";
+  // YAML, as Agent Skills' frontmatter is. A description holding a colon followed by a space or the end of the line, or
+  // starting with a mark such as [ * @ or "- ", must be quoted, and an unquoted " #" starts a comment. Other fields
+  // are ignored for now. toJS follows aliases, within the library's limit on how far they expand, as config reads it.
+  const frontmatter = parseDocument(match[1] ?? "");
+  const value: unknown = frontmatter.errors.length === 0 && isMap(frontmatter.contents) ? frontmatter.toJS().description : null;
+  // One line however it's written, as plain continuation lines already are: a block scalar or an escaped \n can't split
+  // the line the page gets in a listing.
+  const description = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
   const body = (match[2] ?? "").trim();
 
   if (description === "" || description.length > MAX_DESCRIPTION_CHARS || body === "" || body.length > MAX_PAGE_CHARS) {
